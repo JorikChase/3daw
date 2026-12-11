@@ -2506,3 +2506,133 @@ test "app D119: unsaved work is backed up with its undo history, recovered after
     }
     try testing.expect(!exists(io, own));
 }
+
+// ------------------------------------------------------------------ D120 missing media
+
+fn writeTone(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, name: []const u8, frames: usize, f: f64) !void {
+    const x = try gpa.alloc(f32, frames);
+    defer gpa.free(x);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.2 * @sin(@as(f64, @floatFromInt(i)) * f * 2 * std.math.pi / 48_000.0));
+    try io_mod.wav.writeFile(gpa, io, dir, name, &.{x}, 48_000, .f32);
+}
+
+fn missIdle(app: *App) bool {
+    return !app_mod.missing_ctl.searching(app);
+}
+
+fn missRow(app: *App, id: core.MediaId) ?*app_mod.missing_ctl.Row {
+    for (app.miss.rows.items) |*r| if (r.id == id) return r;
+    return null;
+}
+
+test "app D120: missing media found by hash (moved, renamed), candidates to pick, replace, offline, missing plug-in state kept" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const song = try std.fmt.allocPrint(arena, "{s}/proj/Song.3daw", .{base});
+    try tmp.dir.createDirPath(io, "src");
+    try writeTone(gpa, io, tmp.dir, "src/kick.wav", 4800, 60);
+    try writeTone(gpa, io, tmp.dir, "src/vox.wav", 9600, 300);
+    try writeTone(gpa, io, tmp.dir, "src/pad.wav", 14400, 220);
+    try writeTone(gpa, io, tmp.dir, "src/fx.wav", 2400, 900);
+    var mailbox: mcp.Mailbox = .{};
+    var ids: [4]core.MediaId = undefined;
+    var plug_dev: core.Id = 0;
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = song, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .missing_search_home = false });
+        defer app.destroy();
+        const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
+        for ([_][]const u8{ "kick", "vox", "pad", "fx" }, &ids, 0..) |n, *id, i| {
+            id.* = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/src/{s}.wav", .{ base, n }));
+            _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id.*, .start = @as(core.Tick, @intCast(i)) * 4 * q, .length = 2 * q } });
+        }
+        // a plug-in that is not installed here, with a saved state
+        plug_dev = (try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = .clap, .uid = core.Name.from("com.example.not-installed"), .name = core.Name.from("Ghost Synth") } })).created;
+        try tmp.dir.createDirPath(io, "proj/Song.3daw/plugins");
+        try tmp.dir.writeFile(io, .{ .sub_path = "proj/Song.3daw/plugins/ghost.bin", .data = "GHOST-STATE" });
+        _ = try app.applyCommand(.{ .set_plugin_state = .{ .device = plug_dev, .state_path = core.Name.from("plugins/ghost.bin") } });
+        try app.saveProject(song);
+        for (app.project.media.items) |m| try testing.expect(m.hash != 0 and m.bytes > 0); // fingerprints saved
+    }
+    // the files wander off: kick moves deep, vox is renamed, pad goes missing with two
+    // look-alikes around (a tie), fx is gone
+    for ([_][]const u8{ "kick", "vox", "pad", "fx" }) |n| try tmp.dir.deleteFile(io, try std.fmt.allocPrint(arena, "src/{s}.wav", .{n})); // the import sources
+    try tmp.dir.createDirPath(io, "moved/a/b");
+    try tmp.dir.createDirPath(io, "lib1");
+    try tmp.dir.createDirPath(io, "lib2");
+    try tmp.dir.rename("proj/Song.3daw/media/0001-kick.wav", tmp.dir, "moved/a/b/0001-kick.wav", io);
+    try tmp.dir.rename("proj/Song.3daw/media/0002-vox.wav", tmp.dir, "moved/lead vocal.wav", io);
+    try tmp.dir.deleteFile(io, "proj/Song.3daw/media/0003-pad.wav");
+    try writeTone(gpa, io, tmp.dir, "lib1/pad.wav", 14400, 330);
+    try writeTone(gpa, io, tmp.dir, "lib2/pad.wav", 14400, 440);
+    try tmp.dir.deleteFile(io, "proj/Song.3daw/media/0004-fx.wav");
+    try writeTone(gpa, io, tmp.dir, "src/new fx.wav", 7200, 1200);
+
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = song, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .missing_search_home = false });
+        defer app.destroy();
+        // opened with 4 missing: offline, silent, a search running (project folder, around it)
+        try testing.expectEqual(@as(usize, 4), app.miss.rows.items.len);
+        try testing.expectEqual(@as(usize, 1), app.miss.plugins);
+        // the automatic search looks around the project folder (proj/, depth 4): moved/ and
+        // lib*/ are next to it under base, so search base itself like "Search Folder…"
+        try pump(app, &mailbox, missIdle);
+        try app_mod.missing_ctl.startSearch(app, base);
+        try pump(app, &mailbox, missIdle);
+        try testing.expect(missRow(app, ids[0]).?.state == .found);
+        try testing.expectEqual(io_mod.media_search.Match.hash, missRow(app, ids[0]).?.by.?);
+        try testing.expect(missRow(app, ids[1]).?.state == .found); // renamed: by hash
+        try testing.expectEqual(io_mod.media_search.Match.hash, missRow(app, ids[1]).?.by.?);
+        try testing.expect(std.mem.endsWith(u8, missRow(app, ids[1]).?.found, "moved/lead vocal.wav"));
+        const pad = missRow(app, ids[2]).?;
+        try testing.expect(pad.state == .choose);
+        try testing.expectEqual(@as(usize, 2), pad.cands.len);
+        try testing.expect(missRow(app, ids[3]).?.state == .missing);
+        try testing.expectEqual(@as(u32, 2), app.status().project.?.missing_media);
+        try testing.expect(app.media.get(ids[0]) != null and app.media.get(ids[1]) != null);
+        // found files were copied back under their own names (Collect)
+        try tmp.dir.access(io, "proj/Song.3daw/media/0001-kick.wav", .{});
+        try tmp.dir.access(io, "proj/Song.3daw/media/0002-vox.wav", .{});
+        // a render with offline media plays silence for them, no crash
+        try app.renderOffline(.{ .start = 0, .end = 16 * q }, try std.fmt.allocPrint(arena, "{s}/r.wav", .{base}));
+        // pick the second pad, replace fx with a longer file
+        try app_mod.missing_ctl.pick(app, ids[2], 1);
+        try testing.expect(std.mem.endsWith(u8, missRow(app, ids[2]).?.found, "lib2/pad.wav"));
+        const rev = app.project.revision;
+        try app_mod.missing_ctl.relink(app, ids[3], try std.fmt.allocPrint(arena, "{s}/src/new fx.wav", .{base}), .replace);
+        const fx = app.project.findMedia(ids[3]).?;
+        try testing.expectEqualStrings("media/0004-new fx.wav", fx.path.slice());
+        try testing.expectEqual(@as(u64, 7200), fx.frames);
+        try testing.expect(app.project.revision > rev); // unsaved until saved
+        try testing.expectEqual(@as(usize, 0), app.miss.offline.items.len);
+        try testing.expectEqual(@as(u32, 0), app.status().project.?.missing_media);
+        // MCP state
+        var aw: Io.Writer.Allocating = .init(arena);
+        var js: Stringify = .{ .writer = &aw.writer };
+        try app_mod.missing_ctl.writeState(app, &js);
+        try testing.expect(std.mem.indexOf(u8, aw.written(), "\"Ghost Synth\"") != null);
+        // Save As elsewhere carries the missing plug-in's state file
+        const other = try std.fmt.allocPrint(arena, "{s}/Other.3daw", .{base});
+        var j: mcp.Job = .{ .req = .{ .save = other }, .arena = arena };
+        try mailbox.post(io, &j);
+        try pumpJob(app, &mailbox, &j);
+        try tmp.dir.access(io, "Other.3daw/plugins/ghost.bin", .{});
+        try tmp.dir.access(io, "Other.3daw/media/0004-new fx.wav", .{});
+    }
+    // reopened: nothing missing but the plug-in, whose state path is still recorded
+    {
+        const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Other.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .missing_search_home = false });
+        defer app.destroy();
+        try testing.expectEqual(@as(usize, 0), app.miss.rows.items.len);
+        try testing.expectEqual(@as(usize, 1), app.miss.plugins);
+        const loc = app.project.findDevice(plug_dev).?;
+        try testing.expectEqualStrings("plugins/ghost.bin", app.project.tracks.items[loc.track].devices.items[loc.device].plugin.state_path.slice());
+        for (ids) |id| try testing.expect(app.media.get(id) != null);
+    }
+}

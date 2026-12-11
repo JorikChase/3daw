@@ -318,6 +318,56 @@ pub const JobView = struct { kind: []const u8 = "", progress: f32 = 0 };
 /// or cancel the running render. `go.tracks` points into View memory (valid until next frame).
 pub const RenderDialogReq = union(enum) { load, go: core.render_opts.Request, cancel };
 
+/// D120 missing media dialog (missing_ui.zig): what the app shows, one row per missing file.
+pub const MissingRow = struct {
+    media: core.MediaId = 0,
+    name_buf: [48]u8 = undefined,
+    name_len: u8 = 0,
+    /// missing: not found yet; choose: several candidates (`sel` of `n`); found: relinked.
+    state: enum { missing, choose, found } = .missing,
+    n: u16 = 0,
+    sel: u16 = 0,
+    /// The candidate / found file (shown cut to fit).
+    detail_buf: [160]u8 = undefined,
+    detail_len: u8 = 0,
+
+    pub fn name(r: *const MissingRow) []const u8 {
+        return r.name_buf[0..r.name_len];
+    }
+    pub fn detail(r: *const MissingRow) []const u8 {
+        return r.detail_buf[0..r.detail_len];
+    }
+};
+
+pub const max_missing_rows = 24;
+
+pub const MissingView = struct {
+    rows: [max_missing_rows]MissingRow = undefined,
+    n: usize = 0,
+    /// All missing media (rows show the first `max_missing_rows`) and missing plug-ins.
+    total: usize = 0,
+    found: usize = 0,
+    plugins: usize = 0,
+    searching: bool = false,
+    files_seen: u64 = 0,
+};
+
+pub const MissingReq = union(enum) {
+    /// The folder panel, then a recursive search there.
+    search_folder,
+    /// Project folder and around it, the user library, recent folders.
+    auto_search,
+    /// The open panel for one file: it becomes that media (Locate keeps its name).
+    locate: core.MediaId,
+    /// Another file in its place (any name or length).
+    replace: core.MediaId,
+    /// Use candidate `idx` of a row that has several.
+    pick: struct { media: core.MediaId, idx: u16 },
+    /// Show candidate `idx` of a row (‹ ›).
+    select: struct { media: core.MediaId, idx: u16 },
+    close,
+};
+
 /// D119: the answer to "recover the unsaved work of the session that crashed?".
 pub const RecoveryAnswer = enum { recover, discard };
 
@@ -388,6 +438,8 @@ pub const Request = union(enum) {
     render_dialog: RenderDialogReq,
     /// D119 crash recovery dialog: recover or discard the crashed session's unsaved work.
     recovery: RecoveryAnswer,
+    /// D120 missing media dialog.
+    missing_media: MissingReq,
     /// Sampler Rack: a browser row (local sample) dropped on the rack: like a file drop.
     rack_item: struct { device: core.Id, note: ?u8 = null, start: u8 = 36, section: PaletteSection, key: u64 },
 

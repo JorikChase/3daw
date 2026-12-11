@@ -356,6 +356,7 @@ pub fn answer(app: *App, a: Answer) !void {
         },
         .recover => {
             try restore(app, &f);
+            @import("test_hooks.zig").hit("recover");
             // our own snapshot now holds it all: only then the crashed one goes
             flushNow(app) catch |e| {
                 std.log.warn("recovery: recovered, but the new backup failed ({t}); the old one is kept", .{e});
@@ -472,6 +473,8 @@ pub fn mcpStatus(app: *const App) mcp.host.ProjectStatus {
         .backup_current = upToDate(app),
         .backup_ms = s.last_ms,
         .backups = s.snapshots,
+        .missing_media = @import("missing_ctl.zig").counts(app).media,
+        .missing_plugins = @import("missing_ctl.zig").counts(app).plugins,
     };
     if (s.offer) |*f| out.offer = .{ .name = f.manifest().name, .saved_ms = f.manifest().saved_ms, .undo_steps = @intCast(f.manifest().undo.len) };
     return out;

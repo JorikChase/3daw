@@ -693,6 +693,10 @@ pub const Media = struct {
     sample_rate: f64,
     channels: u8,
     frames: u64,
+    /// D120 fingerprint of the file for finding it again when it goes missing (0 = unknown):
+    /// its size and a quick hash (io/media_search.zig: size + first and last 256 KiB).
+    bytes: u64 = 0,
+    hash: u64 = 0,
 };
 
 pub const Command = union(enum) {
@@ -999,6 +1003,18 @@ pub const Project = struct {
         const id: MediaId = @intCast(p.media.items.len + 1);
         try p.media.append(gpa, .{ .id = id, .path = Name.from(path), .sample_rate = sample_rate, .channels = channels, .frames = frames });
         return id;
+    }
+
+    /// D120: point media `id` at another file (found again, or replaced). Not undoable, like
+    /// `addMedia`: clips keep their positions; the revision moves so the change is saved.
+    pub fn relinkMedia(p: *Project, id: MediaId, path: []const u8, sample_rate: f64, channels: u8, frames: u64, bytes: u64, hash: u64) !void {
+        for (p.media.items) |*m| if (m.id == id) {
+            if (path.len > m.path.buf.len) return error.NameTooLong;
+            m.* = .{ .id = id, .path = Name.from(path), .sample_rate = sample_rate, .channels = channels, .frames = frames, .bytes = bytes, .hash = hash };
+            p.revision += 1;
+            return;
+        };
+        return error.NotFound;
     }
 
     pub fn findMedia(p: *const Project, id: MediaId) ?*const Media {

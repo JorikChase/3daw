@@ -268,6 +268,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .mix_xfade => |a| F(buf, "mixer.track.{d}.xfade_{s}", .{ a.track, @tagName(a.side) }) catch "",
         .mix_crossfader => "mixer.main.crossfader",
         .warp_marker => |id| F(buf, "arrangement.warp_marker.{d}", .{id}) catch "",
+        .clip_offline => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.offline", .{ p.tracks.items[loc.track].id, id }) catch "" else "",
         .cv => |h| switch (h.part) { // Clip View editor handles (clip_view_ui.writeTree)
             .marker => F(buf, "clip_view.marker.{d}", .{h.id}) catch "",
             .trans_user => F(buf, "clip_view.transient.{d}", .{h.id}) catch "",

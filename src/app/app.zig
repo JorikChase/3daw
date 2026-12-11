@@ -55,6 +55,12 @@ pub const update = @import("update");
 /// D119 crash recovery: backup snapshots of unsaved work, the offer after a crash.
 pub const recovery = @import("recovery.zig");
 pub const recovery_ctl = @import("recovery_ctl.zig");
+/// D120 missing media: find files again, relink, replace (io/media_search.zig does the matching).
+pub const missing_ctl = @import("missing_ctl.zig");
+pub const test_hooks = @import("test_hooks.zig");
+fn testHook(point: []const u8) void {
+    test_hooks.hit(point);
+}
 
 test {
     _ = audiofile;
@@ -108,6 +114,9 @@ pub const Options = struct {
     settings_dir: ?[]const u8 = null,
     /// D119 crash-recovery backups (`<prefs>/recovery`); null = off (tests).
     recovery_dir: ?[]const u8 = null,
+    /// D120 automatic search for missing media also looks in ~/Music, ~/Desktop, ~/Downloads
+    /// (tests turn it off: they must not walk the user's folders).
+    missing_search_home: bool = true,
 };
 
 pub const Role = enum { none, host, guest };
@@ -226,6 +235,8 @@ pub const App = struct {
     upd: update_ctl.State = .{},
     /// D119 crash recovery (recovery_ctl.zig).
     rec: recovery_ctl.State = .{},
+    /// D120 missing media (missing_ctl.zig).
+    miss: missing_ctl.State = .{},
     /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
     dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
@@ -266,7 +277,12 @@ pub const App = struct {
         e.setPluginLoader(app.live_loader.loader());
         if (opt.plugins.scan) app.plugs.startScan();
         update_ctl.init(app, st.update_auto, opt.test_run, opt.args);
+        if (opt.test_run) {
+            test_hooks.enabled = true; // D119 crash tests (TDAW_TEST_CRASH)
+            recovery.hook = test_hooks.hit;
+        }
         app.starter_tracks = opt.starter_tracks;
+        app.miss.search_home = opt.missing_search_home;
         app.collab_network = opt.collab_network;
         {
             const uid = opt.user_id orelse blk: {
@@ -301,6 +317,7 @@ pub const App = struct {
         app.reverser.deinit(); // joins reverse renders reading the media store
         devtools_ctl.deinit(app); // joins a ticket upload
         recovery_ctl.deinit(app, true); // clean quit: this session's backup goes
+        missing_ctl.deinit(app); // joins a media search
         // Finish (cancel) long jobs first: their workers may read the media store.
         if (app.long) |l| {
             l.cancel();
@@ -386,6 +403,7 @@ pub const App = struct {
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
         recovery_ctl.poll(app);
+        missing_ctl.poll(app);
     }
 
     /// Free replaced MediaStores the audio thread can no longer reach.
@@ -408,6 +426,11 @@ pub const App = struct {
         if (app.published_rev) |r| if (r == app.project.revision) return;
         try app.engine.publish(&app.project, app.media);
         app.published_rev = app.project.revision;
+    }
+
+    /// Publish now even if the revision did not move (media relinked in place).
+    pub fn forcePublishPub(app: *App) !void {
+        return app.forcePublish();
     }
 
     fn forcePublish(app: *App) !void {
@@ -661,6 +684,7 @@ pub const App = struct {
                 else => return e,
             };
         };
+        io_mod.media_search.fingerprintAll(path, &app.project); // D120: to find them again
         try io_mod.project_file.save(gpa, app.io, cwd, path, &app.project);
         if (!same) try app.setFolder(path);
         recovery_ctl.markSaved(app, app.project.revision);
@@ -714,6 +738,12 @@ pub const App = struct {
             app.retiring.appendAssumeCapacity(.{ .store = old, .seq = std.math.maxInt(u64) });
         }
         app.freeRetired();
+        missing_ctl.afterOpen(app); // D120: media that did not load
+    }
+
+    /// mcp.Host `media_missing` (D120).
+    pub fn mediaMissing(app: *App, r: mcp.host.MissingRequest, s: *Stringify) !void {
+        return missing_ctl.mcpRequest(app, r, s);
     }
 
     /// D119: a recovered project (recovery_ctl.restore) swapped in like an open.
@@ -862,6 +892,13 @@ pub const App = struct {
                     err = e;
                 };
                 if (err == null) recovery_ctl.markSaved(app, l.project.revision);
+                // D120: the fingerprints the save computed (not a change of the project)
+                if (err == null) for (l.project.media.items) |sm| for (app.project.media.items) |*am| {
+                    if (am.id == sm.id and am.hash == 0 and std.mem.eql(u8, am.path.slice(), sm.path.slice())) {
+                        am.bytes = sm.bytes;
+                        am.hash = sm.hash;
+                    }
+                };
                 if (app.session) |sess| if (l.same_folder) sess.save() catch {}; // project.loro with history
             },
             .open, .aaf => if (blk: {
@@ -2162,6 +2199,7 @@ pub const App = struct {
             },
             .render_dialog => |rd| try app.renderDialog(rd),
             .recovery => |x| recovery_ctl.answer(app, x) catch |e| app.sayErr("Recovery failed: {t}", .{e}),
+            .missing_media => |x| missing_ctl.uiRequest(app, x) catch |e| app.sayErr("Missing files: {t}", .{e}),
             .file_action => |fa| {
                 app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
                 const act: palette.Action = switch (fa) {
@@ -3008,6 +3046,7 @@ const Long = struct {
         const cwd = Io.Dir.cwd();
         switch (l.kind) {
             .render => {
+                testHook("render"); // D119 crash tests
                 _ = try l.offline.?.renderTo(l.io, l.range, cwd, l.path, &l.render_progress);
                 try l.credits();
             },
@@ -3053,6 +3092,8 @@ const Long = struct {
                         else => return e,
                     };
                 };
+                io_mod.media_search.fingerprintAll(l.path, &l.project); // D120
+                testHook("save"); // D119 tests: a crash during a save
                 try io_mod.project_file.save(l.gpa, l.io, cwd, l.path, &l.project);
                 _ = l.done_steps.fetchAdd(1, .release);
             },

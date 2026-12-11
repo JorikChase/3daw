@@ -248,6 +248,10 @@ pub const Target = union(enum) {
     render_ctl: struct { ctl: u8, val: u8 },
     /// D119 recovery dialog buttons.
     recovery_ctl: T.RecoveryAnswer,
+    /// D120 missing media dialog controls (missing_ui.Op) for one media (0 = the whole dialog).
+    missing_ctl: struct { op: u8, media: core.MediaId = 0 },
+    /// D120: an audio clip whose file is missing ("Offline" label; MCP tree).
+    clip_offline: Id,
     dialog,
     dialog_field,
     dialog_copy,
@@ -907,7 +911,8 @@ const Drag = union(enum) {
 
 /// D103: `collab` is the one Share + Join dialog.
 /// D119 `recovery`: recover unsaved work after a crash (recovery_ui.zig).
-pub const Dialog = enum { none, collab, chat, audio, render, recovery };
+/// D120 `missing`: audio files not found / plug-ins not installed (missing_ui.zig).
+pub const Dialog = enum { none, collab, chat, audio, render, recovery, missing };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -1021,6 +1026,10 @@ pub const View = struct {
     render: @import("render_ui.zig").State = .{},
     /// D119 crash recovery offer (recovery_ui.zig).
     recovery: T.RecoveryOffer = .{},
+    /// D120: media whose file is missing (app-owned; their clips draw as offline) and the
+    /// missing media dialog's rows.
+    offline: []const core.MediaId = &.{},
+    missing: T.MissingView = .{},
     /// Developer panels: Inspector, Command line, System log (devtools/panels.zig)
     dt: devtools.State = .{},
     /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
@@ -2045,6 +2054,7 @@ pub const View = struct {
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
+            .missing_ctl => @import("missing_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
             else => {},
@@ -2498,6 +2508,7 @@ pub const View = struct {
         @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
         @import("render_ui.zig").emit(v, &e, L); // D111 ⌘R render dialog
         @import("recovery_ui.zig").emit(v, &e, L); // D119 crash recovery
+        @import("missing_ui.zig").emit(v, &e, L); // D120 missing media
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
         states.refreshHover(v); // the UI may have moved under a still pointer
@@ -2995,6 +3006,16 @@ pub const View = struct {
     fn emitAudioBody(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, c: *const core.Clip, r: Rect, body: Rect, mode: core.ViewMode, col: tk.Rgba, framed: bool) void {
         const t = &v.tok;
         const lc = L.lanes;
+        // D120: the file is missing: silence, drawn as offline (hatched, labelled)
+        if (std.mem.indexOfScalar(core.MediaId, v.offline, c.media) != null) {
+            const bc = body.intersect(lc);
+            e.rect(body, tk.withAlpha(t.state_warn, 40), 0, bc);
+            var x = body.x - body.h;
+            while (x < body.x + body.w) : (x += 10) e.rect(.{ .x = x + body.h * 0.5, .y = body.y, .w = 2, .h = body.h }, tk.withAlpha(t.state_warn, 60), 0, bc);
+            if (body.h >= 12 and body.w > 40) e.text(.micro, "Offline: file missing", body.x + 6, body.y + @min(body.h - 3, 14), t.state_warn, bc);
+            v.node(.{ .clip_offline = c.id }, .{ .x = r.x, .y = body.y, .w = r.w, .h = @min(body.h, 16) }, bc);
+            return;
+        }
         const wm = warpView(p, tr, c);
         if (body.h >= 4) if (v.media) |ml| if (ml.get(ml.ctx, c.media)) |mg| {
             const sec = @as(f64, @floatFromInt(c.length)) / @as(f64, @floatFromInt(tpq)) * 60.0 / p.tempo_bpm;
