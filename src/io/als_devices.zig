@@ -13,7 +13,7 @@
 const std = @import("std");
 const core = @import("core");
 
-pub const Kind = enum { none, eq8, utility, compressor, glue, delay, reverb, limiter, saturator, midi_pitch, midi_note_length };
+pub const Kind = enum { none, eq8, utility, compressor, glue, delay, reverb, limiter, saturator, midi_pitch, midi_note_length, cabinet };
 
 pub fn kindOf(tag: []const u8) Kind {
     if (std.mem.eql(u8, tag, "Eq8")) return .eq8;
@@ -26,6 +26,7 @@ pub fn kindOf(tag: []const u8) Kind {
     if (std.mem.eql(u8, tag, "Reverb")) return .reverb;
     if (std.mem.eql(u8, tag, "Limiter")) return .limiter;
     if (std.mem.eql(u8, tag, "Saturator")) return .saturator;
+    if (std.mem.eql(u8, tag, "Cabinet")) return .cabinet; // D100 live-devices
     // D100: Live MIDI effects kept as placeholders that the engine also plays
     if (std.mem.eql(u8, tag, "MidiPitcher")) return .midi_pitch;
     if (std.mem.eql(u8, tag, "MidiNoteLength")) return .midi_note_length;
@@ -103,7 +104,7 @@ pub fn field(b: *Builtin, rel: []const []const u8, value: ?[]const u8) void {
                 if (eq(f, "IsOn")) bd.on = yes(value) else if (eq(f, "Mode")) bd.mode = @intFromFloat(num(value)) else if (eq(f, "Freq")) bd.freq = num(value) else if (eq(f, "Gain")) bd.gain = num(value) else if (eq(f, "Q")) bd.q = num(value);
             }
         },
-        .compressor, .glue, .delay, .reverb, .limiter, .saturator, .midi_pitch, .midi_note_length => {
+        .compressor, .glue, .delay, .reverb, .limiter, .saturator, .midi_pitch, .midi_note_length, .cabinet => {
             if ((b.kind == .compressor or b.kind == .glue) and R >= 3 and eq(rel[0], "SideChain")) {
                 if (R == 3 and eq(rel[1], "OnOff") and eq(rel[2], "Manual")) b.sc_on = yes(value);
                 if (R == 3 and eq(rel[1], "DryWet") and eq(rel[2], "Manual")) b.sc_mix = num(value);
@@ -505,6 +506,45 @@ pub fn utilityLoss(b: *const Builtin) ?[]const u8 {
     return null;
 }
 
+
+// ---- D100 live-devices: Cabinet → 3DAW EQ
+//
+// Cabinet is linear (a 1 kHz staircase comes out in exact 4 dB steps) and has no latency, so it
+// imports as a 3DAW EQ whose bands were fitted (tools/live-devices/eqfit.zig, matched design) to
+// Live 12.2.7's measured response of each setting to our own sweep (§3e). Fit error is the RMS dB
+// over 1/6-octave points, 30 Hz–16 kHz; settings not measured use the nearest one (reported).
+pub const CabBand = struct { kind: core.project.EqBandKind, freq: f32, gain: f32, q: f32, slope: u8 };
+pub const CabFit = struct { cab: u8, pos: u8, dynamic: bool, wet: f32, rms_db: f32, bands: []const CabBand };
+pub const cabinet_fits = [_]CabFit{
+    .{ .cab = 0, .pos = 0, .dynamic = false, .wet = 1.0, .rms_db = 0.47, .bands = &.{ .{ .kind = .low_cut, .freq = 121.7, .gain = 0.00, .q = 0.707, .slope = 12 }, .{ .kind = .high_cut, .freq = 3251.6, .gain = 0.00, .q = 0.786, .slope = 24 }, .{ .kind = .bell, .freq = 20.0, .gain = -0.21, .q = 0.530, .slope = 12 }, .{ .kind = .bell, .freq = 38.1, .gain = 11.77, .q = 1.439, .slope = 12 }, .{ .kind = .bell, .freq = 127.9, .gain = -4.12, .q = 0.971, .slope = 12 }, .{ .kind = .bell, .freq = 122.9, .gain = 0.95, .q = 2.162, .slope = 12 }, .{ .kind = .bell, .freq = 41.7, .gain = -2.92, .q = 6.018, .slope = 12 }, .{ .kind = .bell, .freq = 1471.4, .gain = -4.83, .q = 0.841, .slope = 12 }, .{ .kind = .bell, .freq = 228.2, .gain = 1.20, .q = 0.298, .slope = 12 }, .{ .kind = .bell, .freq = 5775.5, .gain = 11.07, .q = 4.428, .slope = 12 }, .{ .kind = .bell, .freq = 8261.2, .gain = 7.81, .q = 4.516, .slope = 12 }, .{ .kind = .bell, .freq = 19015.2, .gain = 16.10, .q = 2.204, .slope = 12 } } },
+    .{ .cab = 4, .pos = 2, .dynamic = false, .wet = 1.0, .rms_db = 0.85, .bands = &.{ .{ .kind = .low_cut, .freq = 119.7, .gain = 0.00, .q = 1.048, .slope = 12 }, .{ .kind = .high_cut, .freq = 2976.4, .gain = 0.00, .q = 2.697, .slope = 12 }, .{ .kind = .bell, .freq = 139.0, .gain = -5.88, .q = 0.121, .slope = 12 }, .{ .kind = .bell, .freq = 23.2, .gain = 9.90, .q = 1.564, .slope = 12 }, .{ .kind = .bell, .freq = 156.0, .gain = 7.30, .q = 0.698, .slope = 12 }, .{ .kind = .bell, .freq = 37.7, .gain = 4.59, .q = 3.272, .slope = 12 }, .{ .kind = .bell, .freq = 1153.0, .gain = -11.84, .q = 0.634, .slope = 12 }, .{ .kind = .bell, .freq = 2144.9, .gain = -6.22, .q = 1.318, .slope = 12 }, .{ .kind = .bell, .freq = 1214.4, .gain = 6.00, .q = 0.220, .slope = 12 }, .{ .kind = .bell, .freq = 1862.9, .gain = -6.76, .q = 1.357, .slope = 12 }, .{ .kind = .bell, .freq = 7667.7, .gain = -16.06, .q = 1.259, .slope = 12 }, .{ .kind = .bell, .freq = 13506.9, .gain = -28.03, .q = 4.083, .slope = 12 } } },
+    .{ .cab = 4, .pos = 2, .dynamic = true, .wet = 0.6904761791, .rms_db = 0.72, .bands = &.{ .{ .kind = .low_cut, .freq = 120.0, .gain = 0.00, .q = 0.546, .slope = 12 }, .{ .kind = .high_cut, .freq = 3866.9, .gain = 0.00, .q = 1.633, .slope = 12 }, .{ .kind = .bell, .freq = 125.4, .gain = -0.03, .q = 0.101, .slope = 12 }, .{ .kind = .bell, .freq = 397.9, .gain = 6.18, .q = 0.375, .slope = 12 }, .{ .kind = .bell, .freq = 36.3, .gain = 10.30, .q = 1.017, .slope = 12 }, .{ .kind = .bell, .freq = 158.9, .gain = 7.85, .q = 2.245, .slope = 12 }, .{ .kind = .bell, .freq = 118.4, .gain = 11.39, .q = 7.033, .slope = 12 }, .{ .kind = .bell, .freq = 61.1, .gain = -12.62, .q = 8.966, .slope = 12 }, .{ .kind = .bell, .freq = 3152.3, .gain = -11.40, .q = 1.545, .slope = 12 }, .{ .kind = .bell, .freq = 2521.5, .gain = -5.11, .q = 0.258, .slope = 12 }, .{ .kind = .bell, .freq = 1280.5, .gain = -7.19, .q = 0.819, .slope = 12 }, .{ .kind = .bell, .freq = 14407.2, .gain = 18.02, .q = 0.934, .slope = 12 } } },
+    .{ .cab = 1, .pos = 0, .dynamic = false, .wet = 1.0, .rms_db = 0.88, .bands = &.{ .{ .kind = .low_cut, .freq = 46.7, .gain = 0.00, .q = 0.707, .slope = 24 }, .{ .kind = .high_cut, .freq = 3287.7, .gain = 0.00, .q = 1.958, .slope = 12 }, .{ .kind = .bell, .freq = 932.6, .gain = -6.00, .q = 0.100, .slope = 12 }, .{ .kind = .bell, .freq = 982.3, .gain = 2.72, .q = 0.316, .slope = 12 }, .{ .kind = .bell, .freq = 48.6, .gain = -8.07, .q = 1.363, .slope = 12 }, .{ .kind = .bell, .freq = 285.1, .gain = 5.41, .q = 0.564, .slope = 12 }, .{ .kind = .bell, .freq = 94.6, .gain = -1.62, .q = 1.268, .slope = 12 }, .{ .kind = .bell, .freq = 364.0, .gain = -6.26, .q = 2.432, .slope = 12 }, .{ .kind = .bell, .freq = 70.3, .gain = -3.72, .q = 1.712, .slope = 12 }, .{ .kind = .bell, .freq = 10376.9, .gain = -13.37, .q = 0.405, .slope = 12 }, .{ .kind = .bell, .freq = 6130.1, .gain = 18.25, .q = 11.513, .slope = 12 }, .{ .kind = .bell, .freq = 2775.6, .gain = -9.14, .q = 12.000, .slope = 12 } } },
+    .{ .cab = 2, .pos = 0, .dynamic = false, .wet = 1.0, .rms_db = 1.24, .bands = &.{ .{ .kind = .low_cut, .freq = 60.0, .gain = 0.00, .q = 0.743, .slope = 12 }, .{ .kind = .high_cut, .freq = 3000.0, .gain = 0.00, .q = 0.487, .slope = 24 }, .{ .kind = .bell, .freq = 5327.2, .gain = -7.10, .q = 0.100, .slope = 12 }, .{ .kind = .bell, .freq = 31.7, .gain = 6.19, .q = 2.855, .slope = 12 }, .{ .kind = .bell, .freq = 22.5, .gain = -5.87, .q = 0.609, .slope = 12 }, .{ .kind = .bell, .freq = 373.6, .gain = -4.97, .q = 3.140, .slope = 12 }, .{ .kind = .bell, .freq = 2588.5, .gain = 5.49, .q = 1.084, .slope = 12 }, .{ .kind = .bell, .freq = 61.1, .gain = -3.05, .q = 2.465, .slope = 12 }, .{ .kind = .bell, .freq = 4131.7, .gain = 6.75, .q = 9.595, .slope = 12 }, .{ .kind = .bell, .freq = 231.2, .gain = 2.43, .q = 2.348, .slope = 12 }, .{ .kind = .bell, .freq = 5293.1, .gain = 14.50, .q = 1.411, .slope = 12 }, .{ .kind = .bell, .freq = 12260.3, .gain = 30.00, .q = 5.821, .slope = 12 } } },
+    .{ .cab = 3, .pos = 0, .dynamic = false, .wet = 1.0, .rms_db = 0.48, .bands = &.{ .{ .kind = .low_cut, .freq = 60.0, .gain = 0.00, .q = 0.766, .slope = 24 }, .{ .kind = .high_cut, .freq = 3000.0, .gain = 0.00, .q = 1.001, .slope = 12 }, .{ .kind = .bell, .freq = 194.2, .gain = 4.02, .q = 0.231, .slope = 12 }, .{ .kind = .bell, .freq = 67.8, .gain = -11.26, .q = 0.776, .slope = 12 }, .{ .kind = .bell, .freq = 33.7, .gain = 12.58, .q = 1.563, .slope = 12 }, .{ .kind = .bell, .freq = 276.4, .gain = 2.08, .q = 0.400, .slope = 12 }, .{ .kind = .bell, .freq = 1043.7, .gain = -6.59, .q = 0.537, .slope = 12 }, .{ .kind = .bell, .freq = 3013.6, .gain = 8.30, .q = 6.933, .slope = 12 }, .{ .kind = .bell, .freq = 149.3, .gain = -4.04, .q = 0.884, .slope = 12 }, .{ .kind = .bell, .freq = 12318.1, .gain = -24.49, .q = 0.847, .slope = 12 }, .{ .kind = .bell, .freq = 6979.4, .gain = 14.98, .q = 1.703, .slope = 12 }, .{ .kind = .bell, .freq = 9709.5, .gain = -21.77, .q = 4.100, .slope = 12 } } },
+    .{ .cab = 0, .pos = 1, .dynamic = false, .wet = 1.0, .rms_db = 0.95, .bands = &.{ .{ .kind = .low_cut, .freq = 60.0, .gain = 0.00, .q = 0.708, .slope = 24 }, .{ .kind = .high_cut, .freq = 3000.0, .gain = 0.00, .q = 0.586, .slope = 24 }, .{ .kind = .bell, .freq = 1598.8, .gain = -10.87, .q = 1.706, .slope = 12 }, .{ .kind = .bell, .freq = 86.9, .gain = -10.06, .q = 0.737, .slope = 12 }, .{ .kind = .bell, .freq = 261.1, .gain = 10.21, .q = 0.359, .slope = 12 }, .{ .kind = .bell, .freq = 398.2, .gain = -7.74, .q = 0.926, .slope = 12 }, .{ .kind = .bell, .freq = 27.4, .gain = 18.72, .q = 1.857, .slope = 12 }, .{ .kind = .bell, .freq = 59.8, .gain = -4.36, .q = 1.530, .slope = 12 }, .{ .kind = .bell, .freq = 1891.4, .gain = -23.79, .q = 9.533, .slope = 12 }, .{ .kind = .bell, .freq = 12100.0, .gain = 12.10, .q = 0.685, .slope = 12 }, .{ .kind = .bell, .freq = 7748.4, .gain = -8.00, .q = 3.348, .slope = 12 }, .{ .kind = .bell, .freq = 7752.3, .gain = -12.26, .q = 1.793, .slope = 12 } } },
+    .{ .cab = 0, .pos = 0, .dynamic = true, .wet = 1.0, .rms_db = 0.54, .bands = &.{ .{ .kind = .low_cut, .freq = 60.0, .gain = 0.00, .q = 0.707, .slope = 12 }, .{ .kind = .high_cut, .freq = 3494.3, .gain = 0.00, .q = 1.757, .slope = 12 }, .{ .kind = .bell, .freq = 111.9, .gain = 0.00, .q = 0.367, .slope = 12 }, .{ .kind = .bell, .freq = 35.9, .gain = 1.60, .q = 3.752, .slope = 12 }, .{ .kind = .bell, .freq = 241.6, .gain = 3.36, .q = 0.684, .slope = 12 }, .{ .kind = .bell, .freq = 71.5, .gain = -3.26, .q = 0.985, .slope = 12 }, .{ .kind = .bell, .freq = 852.4, .gain = 2.86, .q = 5.141, .slope = 12 }, .{ .kind = .bell, .freq = 90.0, .gain = 0.00, .q = 0.117, .slope = 12 }, .{ .kind = .bell, .freq = 1925.4, .gain = -10.01, .q = 1.209, .slope = 12 }, .{ .kind = .bell, .freq = 9583.4, .gain = -13.63, .q = 1.864, .slope = 12 }, .{ .kind = .bell, .freq = 3854.4, .gain = -14.28, .q = 2.822, .slope = 12 }, .{ .kind = .bell, .freq = 13255.6, .gain = -13.52, .q = 1.584, .slope = 12 } } },
+};
+
+/// The fitted setting for Cabinet type / mic position / mic type / dry-wet, and whether it is the
+/// measured one (false = the nearest: same cabinet, else cabinet 1x12, condenser, near on-axis).
+pub fn cabinetFit(cab: i64, pos: i64, dynamic: bool, wet: f64) struct { fit: *const CabFit, exact: bool } {
+    var best: *const CabFit = &cabinet_fits[0];
+    var score: i32 = -1;
+    for (&cabinet_fits) |*c| {
+        var s: i32 = 0;
+        if (c.cab == cab) s += 8;
+        if (c.pos == pos) s += 4;
+        if (c.dynamic == dynamic) s += 2;
+        if (@abs(c.wet - wet) < 0.01) s += 1;
+        if (s > score) {
+            score = s;
+            best = c;
+        }
+    }
+    return .{ .fit = best, .exact = score == 15 };
+}
+
 const testing = std.testing;
 
 test "EQ Eight band modes, scale, clamps; Utility gain/balance" {
@@ -574,6 +614,18 @@ test "D100: Compressor, Glue, Delay and Reverb settings map onto 3DAW's devices"
     ps = fxParams(&r, &buf);
     try testing.expectEqual(@as(f32, 2.5), Find.f(ps, F.reverb.space).?);
     try testing.expectApproxEqAbs(@as(f32, 0.4), Find.f(ps, F.reverb.mix).?, 1e-6);
+}
+
+test "D100 live-devices: Cabinet settings pick their measured fit" {
+    const a = cabinetFit(0, 0, false, 1);
+    try testing.expect(a.exact);
+    try testing.expect(a.fit.bands.len >= 3);
+    const b = cabinetFit(4, 2, true, 0.6904761791);
+    try testing.expect(b.exact);
+    try testing.expectApproxEqAbs(@as(f32, 0.69), b.fit.wet, 0.01);
+    const c = cabinetFit(2, 2, true, 1);
+    try testing.expect(!c.exact);
+    try testing.expectEqual(@as(u8, 2), c.fit.cab);
 }
 
 test "D100: sidechain sources" {
