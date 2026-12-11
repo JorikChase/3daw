@@ -103,6 +103,11 @@ pub const Action = enum(u32) {
     bounce_track,
     bounce_clip,
     cancel_job,
+    // ---- R27 H3: the History panel
+    show_history,
+    history_back,
+    history_fwd,
+    save_copy,
 
     pub fn title(a: Action) []const u8 {
         return switch (a) {
@@ -133,6 +138,10 @@ pub const Action = enum(u32) {
             .bounce_track => "Bounce selected track in place",
             .bounce_clip => "Bounce selected clip in place",
             .cancel_job => "Cancel the running render / export",
+            .show_history => "History (timeline of every step, branches, versions)",
+            .history_back => "History: previous state in time (across branches)",
+            .history_fwd => "History: next state in time (across branches)",
+            .save_copy => "Save a copy (a branch in this project's history)",
             .reveal_logs => "Reveal logs in Finder",
             .auto_record => "Automation record on/off",
             .open_path => "Open project",
@@ -205,6 +214,10 @@ pub const Action = enum(u32) {
             .export_aaf_linked => "type: export linked /path/Song.aaf",
             .import_audio => "type: import /path/file.wav",
             .save_as => "type: save as /path/New.3daw",
+            .save_copy => "type: save copy /path/Copy.3daw",
+            .show_history => "⇧⌘H",
+            .history_back => "⌥⌘Z",
+            .history_fwd => "⇧⌥⌘Z",
             .render_to => "type: render /path/mix.wav",
             .export_mixdown => "type: export mix [16|24|32f] [44.1k] [-14 lufs] [norm -1] [tail] /path/song.wav",
             .export_stems => "type: stems [16|24|32f] [44.1k] [dry|prefader] [mix] [tail] /path/folder",
@@ -226,7 +239,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job, .show_history, .history_back, .history_fwd, .save_copy };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15, sampler_rack = 16 };
@@ -493,7 +506,8 @@ pub const Palette = struct {
             } else if (hasExt(path, &.{".3daw"})) {
                 buf[n] = .open_path;
                 buf[n + 1] = .save_as;
-                n += 2;
+                buf[n + 2] = .save_copy;
+                n += 3;
             } else if (std.ascii.startsWithIgnoreCase(std.mem.trimStart(u8, text, " \t"), "stems")) {
                 buf[n] = .export_stems;
                 n += 1;
@@ -851,6 +865,9 @@ pub const Palette = struct {
                 _ = try app.applyCommand(if (act == .unfreeze_track) .{ .unfreeze_track = .{ .track = t } } else .{ .flatten_track = .{ .track = t } });
             },
             .cancel_job => if (!try app.cancelLong()) app.say("No render running", .{}),
+            .show_history => if (app.win) |w| ui.view.history_ui.showPanel(&w.view) else app.say("No window", .{}),
+            .history_back, .history_fwd => try @import("history_ctl.zig").uiRequest(app, .{ .op = if (act == .history_back) .chrono_back else .chrono_fwd }),
+            .save_copy => try @import("history_ctl.zig").saveCopy(app, try p.needPath(text, act)),
             // ---- Linked clips + playlists (D69)
             .make_clip_unique => {
                 const c = p.selClip() orelse return app.say("Select a clip first", .{});
@@ -1128,6 +1145,7 @@ fn askPathFor(p: *Palette, act: Action) ![]const u8 {
         .import_midi => firstPath(try app.openFiles(a, .{ .kind = .midi, .title = "Import MIDI file", .exts = &.{ "mid", "midi", "smf" } })),
         .export_stems => firstPath(try app.openFiles(a, .{ .kind = .export_folder, .title = "Folder for the stems", .folders_only = true })),
         .save_as => try app.saveFile(a, .{ .kind = .project, .title = "Save project as", .name = nm(a, name, "3daw"), .ext = "3daw" }),
+        .save_copy => try app.saveFile(a, .{ .kind = .project, .title = "Save a copy", .name = nm(a, name, "copy.3daw"), .ext = "3daw" }),
         .export_als => try app.saveFile(a, .{ .kind = .interchange, .title = "Export Ableton set", .name = nm(a, name, "als"), .ext = "als" }),
         .export_aaf, .export_aaf_linked => try app.saveFile(a, .{ .kind = .interchange, .title = "Export AAF", .name = nm(a, name, "aaf"), .ext = "aaf" }),
         .render_to, .export_mixdown => try app.saveFile(a, .{ .kind = .export_audio, .title = "Render to", .name = nm(a, name, "wav"), .ext = "wav" }),

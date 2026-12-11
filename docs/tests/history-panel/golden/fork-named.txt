@@ -1,0 +1,13 @@
+history: 15 steps, 4 branches, head 14, current Idea
+branch 0 main "Song" base 0 tip 5
+branch 1 save_as "Song Mix" base 5 tip 12
+branch 2 copy "Song v2 copy" base 9 tip 9
+branch 3 fork "Idea" base 2 tip 14 (current)
+lane 0 row 0 "Song" from -: [0 root @28] [2 fork base @56] [5 save save_as tip base "Song v2" @97] 
+lane 1 row 1 "Song Mix" from 5: [6 @152] [9 copy tip base "Song v2 copy" @193] [12 tip @1048] 
+lane 2 row 2 "Song v2 copy" from 9: (stub) 
+lane 3 row 3 "Idea" from 2: [13 @1075] [14 head named tip "Rough" @1089] 
+segment lane 0: 1 actions 1..1 dots
+segment lane 0: 2 actions 3..4 dots
+segment lane 1: 2 actions 7..8 dots
+segment lane 1: 2 actions 10..11 dots

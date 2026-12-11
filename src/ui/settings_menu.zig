@@ -55,6 +55,8 @@ pub const Setting = union(enum) {
     look: u8,
     /// Layouts › Tools: show a developer panel (0 Inspector, 1 Command line, 2 System log)
     tool: u8,
+    /// R27 H3: show / hide the History panel.
+    history,
     none,
 };
 
@@ -213,7 +215,7 @@ pub fn run(v: *View, x: Setting) void {
             v.dialog = .audio;
             return;
         },
-        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool => return runLayout(v, x),
+        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool, .history => return runLayout(v, x),
         .in_dev => |k| .{ .in_device = dev(a, k) },
         .no_input => .input_off,
         .out_dev => |k| .{ .out_device = dev(a, k) },
@@ -284,6 +286,8 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     _ = cm.add(s, win, "Open in its own window", .detach, null);
     const dn = cm.add(s, win, "Density", .sub, null);
     for (cm.densities, 0..) |d, k| _ = cm.add(s, dn, d.label, .{ .density = @intCast(k) }, null);
+    // R27 H3: the project history (Live has none: closed by default, D122)
+    _ = item(s, nil, "History  ⇧⌘H", .history, toolShown(v, .history));
     const tools = cm.add(s, nil, "Tools", .sub, null);
     for (tool_editors, 0..) |e, k| _ = item(s, tools, e.label(), .{ .tool = @intCast(k) }, toolShown(v, e));
     const menus = cm.add(s, nil, "Right-click menus", .sub, null);
@@ -305,11 +309,44 @@ fn runLayout(v: *View, x: Setting) void {
         .ws_reset_all => av.resetAll(v),
         .look => |k| v.req(.{ .set_look = .{ .id = themes[@min(k, themes.len - 1)].id } }),
         .tool => |k| showTool(v, tool_editors[@min(k, tool_editors.len - 1)]),
+        .history => toggleHistory(v),
         else => {},
     }
 }
 
 pub const tool_editors = [_]at.Editor{ .inspector, .cmdline, .syslog };
+
+pub fn historyShown(v: *const View) bool {
+    return toolShown(v, .history);
+}
+
+/// R27 H3: show the History panel: focus it when it is on screen, else a strip under the main
+/// area (a quarter of its height; a timeline reads left to right). A dockable area like any
+/// other: move, float or detach it from its header.
+pub fn showHistory(v: *View) void {
+    var sol: at.Solution = undefined;
+    av.solve(v, &sol);
+    if (av.tree(v).findEditor(&sol, .history)) |i| {
+        _ = av.apply(v, i, .focus) catch {};
+        return;
+    }
+    const n = av.apply(v, layoutArea(v), .{ .split = .{ .dir = .horizontal, .frac = 0.36, .editor = .history } }) catch |err| {
+        av.say(v, "History: {s}", .{@errorName(err)});
+        return;
+    };
+    _ = av.apply(v, n, .focus) catch {};
+}
+
+/// ⇧⌘H, the workspace menu's History item: show it, or close it when it is shown.
+pub fn toggleHistory(v: *View) void {
+    var sol: at.Solution = undefined;
+    av.solve(v, &sol);
+    if (av.tree(v).findEditor(&sol, .history)) |i| {
+        _ = av.apply(v, i, .close) catch {};
+        return;
+    }
+    showHistory(v);
+}
 
 fn toolShown(v: *const View, e: at.Editor) bool {
     var sol: at.Solution = undefined;

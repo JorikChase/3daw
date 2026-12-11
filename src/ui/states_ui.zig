@@ -35,7 +35,7 @@ pub fn kind(t: Target) Kind {
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
         .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
-        .area_chip, .area_here, .area_menu_item, .float_button, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add, .ae_pick, .ae_button, .ae_shape, .takes_toggle, .take_btn, .link_badge, .sess_launch, .sess_stop, .sess_scene, .sess_ctl, .dt_field, .dt_btn, .dt_token, .dt_hit => .button,
+        .area_chip, .area_here, .area_menu_item, .float_button, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add, .ae_pick, .ae_button, .ae_shape, .takes_toggle, .take_btn, .link_badge, .sess_launch, .sess_stop, .sess_scene, .sess_ctl, .dt_field, .dt_btn, .dt_token, .dt_hit, .hist_node, .hist_seg, .hist_branch, .hist_btn => .button,
         .sess_slot => .grab,
         .ae_stretch => .resize_ew,
         .mix_fader, .mix_crossfader => .value,

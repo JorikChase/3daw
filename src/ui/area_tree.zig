@@ -59,6 +59,8 @@ pub const Editor = enum(u8) {
     inspector,
     cmdline,
     syslog,
+    /// R27 H3 (D131): the project history as a branching timeline (milestones + actions).
+    history,
 
     pub fn label(e: Editor) []const u8 {
         return switch (e) {
@@ -86,6 +88,7 @@ pub const Editor = enum(u8) {
             .inspector => "Inspector",
             .cmdline => "Command line",
             .syslog => "System log",
+            .history => "History",
         };
     }
 
@@ -100,7 +103,7 @@ pub const Editor = enum(u8) {
             .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
             .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
             .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs }, .{ "3magic", .magic }, .{ "alchemy", .magic },
-            .{ "command_line", .cmdline },  .{ "console", .cmdline },       .{ "log", .syslog },          .{ "system_log", .syslog }, .{ "devtools", .inspector },
+            .{ "command_line", .cmdline },  .{ "console", .cmdline },       .{ "log", .syslog },          .{ "system_log", .syslog }, .{ "devtools", .inspector }, .{ "undo", .history }, .{ "undo_tree", .history }, .{ "timeline", .history },
             .{ "", .empty },
         };
         for (aliases) |a| if (std.mem.eql(u8, a[0], s)) return a[1];
@@ -108,7 +111,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .history, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };

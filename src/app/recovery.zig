@@ -426,8 +426,8 @@ pub fn loadV1(gpa: std.mem.Allocator, io: Io, dir: []const u8, m: *const Manifes
 
 // ------------------------------------------------------------------ text for the offer
 
-const Tm = extern struct { sec: c_int, min: c_int, hour: c_int, mday: c_int, mon: c_int, year: c_int, wday: c_int, yday: c_int, isdst: c_int, gmtoff: c_long, zone: ?[*:0]const u8 };
-extern "c" fn localtime_r(t: *const c_long, out: *Tm) ?*Tm;
+pub const Tm = extern struct { sec: c_int, min: c_int, hour: c_int, mday: c_int, mon: c_int, year: c_int, wday: c_int, yday: c_int, isdst: c_int, gmtoff: c_long, zone: ?[*:0]const u8 };
+pub extern "c" fn localtime_r(t: *const c_long, out: *Tm) ?*Tm;
 
 /// "2026-12-10 14:05" in local time.
 pub fn fmtTime(ms: i64, buf: []u8) []const u8 {
