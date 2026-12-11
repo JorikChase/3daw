@@ -228,7 +228,7 @@ fn deviceJ(d: *const core.Device) DeviceJ {
         .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
         .shape_on = d.shape_on,
         .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
-        .fx = if (P.fxKind(d.kind)) |k| d.fx[0..core.fx.specs(k).len] else &.{},
+        .fx = if (P.deviceSpecs(d)) |ss| d.fx[0..ss.len] else &.{},
         .sidechain = d.sidechain,
     };
 }
@@ -246,6 +246,8 @@ fn deviceCore(d: DeviceJ) core.Device {
         nd.fx = core.fx.defaults(k);
         for (d.fx[0..@min(d.fx.len, ss.len)], 0..) |x, i| nd.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
         if (d.kind == .compressor) nd.sidechain = d.sidechain;
+    } else if (P.deviceSpecs(&nd)) |ss| { // D100: a Live MIDI effect the engine plays
+        for (ss, 0..) |sp, i| nd.fx[i] = if (i < d.fx.len and std.math.isFinite(d.fx[i])) core.fx.clampReal(sp, d.fx[i]) else sp.def;
     }
     return nd;
 }
@@ -1174,4 +1176,22 @@ test "json round trip v7: scenes, session clips, launch settings" {
     const text2 = try toJson(gpa, &r);
     defer gpa.free(text2);
     try testing.expectEqualStrings(text, text2);
+}
+
+test "D100: a Live Pitch placeholder keeps its settings through save and load" {
+    const gpa = testing.allocator;
+    var d: core.Device = .{ .id = 9, .kind = .plugin, .plugin = .{ .format = .live, .uid = core.Name.from("MidiPitcher"), .name = core.Name.from("Pitch") } };
+    d.fx[core.fx.live_pitch.pitch] = -7;
+    d.fx[core.fx.live_pitch.range] = 127;
+    const t = try deviceToJson(gpa, &d, &.{});
+    defer gpa.free(t);
+    const r = try deviceFromJson(gpa, t);
+    try testing.expectEqual(@as(f32, -7), r.device.fx[core.fx.live_pitch.pitch]);
+    try testing.expectEqual(@as(f32, 127), r.device.fx[core.fx.live_pitch.range]);
+    // another Live placeholder stores none
+    var o: core.Device = .{ .id = 10, .kind = .plugin, .plugin = .{ .format = .live, .uid = core.Name.from("Corpus"), .name = core.Name.from("Corpus") } };
+    o.fx[0] = 5;
+    const t2 = try deviceToJson(gpa, &o, &.{});
+    defer gpa.free(t2);
+    try testing.expect(std.mem.indexOf(u8, t2, "\"fx\":[]") != null or std.mem.indexOf(u8, t2, "\"fx\"") == null);
 }

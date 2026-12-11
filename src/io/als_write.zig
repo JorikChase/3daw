@@ -960,15 +960,35 @@ const W = struct {
         // A MIDI track without an instrument: Live (and our import) treat the first device that is
         // not a MIDI effect as the instrument, so an effect plug-in there would become one. A
         // neutral Utility in front keeps the chain meaning what it means here.
+        // D100: Live MIDI effects kept from an imported set sit after our instrument slot; Live
+        // runs them in front of the instrument, so they are written first
+        const midi_fx = struct {
+            fn f(d: *const P.Device) bool {
+                return d.kind == .plugin and d.plugin.format == .live and !d.instrument and als.isMidiEffectTag(d.plugin.uid.slice());
+            }
+        }.f;
+        if (t.kind == .midi) for (t.devices.items) |*d| if (midi_fx(d)) {
+            const xml = try w.device(t, d, id);
+            if (xml.len == 0) continue;
+            if (out.items.len > 0) try out.append(w.ar, '\n');
+            try out.appendSlice(w.ar, xml);
+            id += 1;
+        };
         if (t.kind == .midi and t.role == .normal and t.devices.items.len > 0) {
             var has_inst = false;
-            for (t.devices.items) |d| has_inst = has_inst or d.instrument;
-            if (!has_inst) {
-                try out.appendSlice(w.ar, try w.placeholder("0", "3DAW: no instrument"));
+            var others = false;
+            for (t.devices.items) |*d| {
+                has_inst = has_inst or d.instrument;
+                others = others or !midi_fx(d);
+            }
+            if (!has_inst and others) {
+                if (out.items.len > 0) try out.append(w.ar, '\n');
+                try out.appendSlice(w.ar, try w.placeholder(try w.str("{d}", .{id}), "3DAW: no instrument"));
                 id += 1;
             }
         }
         for (t.devices.items) |*d| {
+            if (t.kind == .midi and midi_fx(d)) continue;
             const xml = try w.device(t, d, id);
             if (xml.len == 0) continue;
             if (out.items.len > 0) try out.append(w.ar, '\n');
@@ -2040,4 +2060,54 @@ test "D100: curved, held and stepped automation segments export as what they pla
     const mid = core.project.auto_takes.segment(0, 1, 0.5, 0.5, .curve);
     try testing.expectApproxEqAbs(mid, pts[8].value, 1e-4);
     try testing.expect(@abs(mid - 0.5) > 0.05);
+}
+
+test "D100: Live MIDI effects are kept and go back in front of the instrument" {
+    const gpa = testing.allocator;
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks>
+        \\<MidiTrack Id="1"><Name><EffectiveName Value="M"/></Name>
+        \\  <DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer>
+        \\  <DeviceChain><Devices>
+        \\  <MidiPitcher Id="0"><On><Manual Value="true"/><AutomationTarget Id="500"/></On><Pitch><Manual Value="12"/><AutomationTarget Id="501"/></Pitch></MidiPitcher>
+        \\  <MidiVelocity Id="1"><On><Manual Value="true"/><AutomationTarget Id="510"/></On><Drive><Manual Value="0"/><AutomationTarget Id="511"/></Drive></MidiVelocity>
+        \\  <OriginalSimpler Id="2"><On><Manual Value="true"/><AutomationTarget Id="520"/></On></OriginalSimpler>
+        \\  <Corpus Id="3"><On><Manual Value="true"/><AutomationTarget Id="530"/></On></Corpus>
+        \\  </Devices></DeviceChain></DeviceChain>
+        \\<AutomationEnvelopes><Envelopes>
+        \\<AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="501"/></EnvelopeTarget><Automation><Events><FloatEvent Id="1" Time="-63072000" Value="12"/><FloatEvent Id="2" Time="4" Value="-12"/></Events></Automation></AutomationEnvelope>
+        \\</Envelopes></AutomationEnvelopes></MidiTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r1 = try als.importAlsBytes(gpa, testing.io, xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    defer r1.deinit(gpa);
+    try testing.expectEqual(@as(usize, 2), r1.report.counts.midi_effects_kept);
+    try testing.expectEqual(@as(usize, 1), r1.report.counts.device_automation_kept);
+    const devs = r1.project.tracks.items[0].devices.items;
+    try testing.expectEqual(@as(usize, 4), devs.len);
+    try testing.expect(devs[0].instrument);
+    try testing.expectEqualStrings("OriginalSimpler", devs[0].plugin.uid.slice());
+    try testing.expectEqualStrings("MidiPitcher", devs[1].plugin.uid.slice());
+    try testing.expectEqualStrings("MidiVelocity", devs[2].plugin.uid.slice());
+    // Pitch is played: its settings are on the placeholder
+    try testing.expectEqual(@as(f32, 12), devs[1].fx[core.fx.live_pitch.pitch]);
+    try testing.expectEqual(@as(f32, 127), devs[1].fx[core.fx.live_pitch.range]);
+    try testing.expectEqual(@as(f32, 1), devs[1].fx[core.fx.live_pitch.played]);
+    try testing.expectEqual(@as(usize, 1), r1.report.counts.midi_effects_played);
+    var ms: MemStates = .{ .items = r1.report.states };
+    var res = try render(gpa, &r1.project, .{ .media = &.{}, .ctx = &ms, .state = MemStates.get });
+    defer gpa.free(res.xml);
+    defer res.report.deinit();
+    // Live's order: MIDI effects, instrument, audio effects
+    const a = std.mem.indexOf(u8, res.xml, "<MidiPitcher Id=").?;
+    const b = std.mem.indexOf(u8, res.xml, "<MidiVelocity Id=").?;
+    const c = std.mem.indexOf(u8, res.xml, "<OriginalSimpler Id=").?;
+    const d = std.mem.indexOf(u8, res.xml, "<Corpus Id=").?;
+    try testing.expect(a < b and b < c and c < d);
+    var r2 = try als.importAlsBytes(gpa, testing.io, res.xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    defer r2.deinit(gpa);
+    try testing.expectEqual(@as(usize, 2), r2.report.counts.midi_effects_kept);
+    try testing.expectEqual(@as(usize, 1), r2.report.counts.device_automation_kept);
+    try testing.expectEqual(@as(usize, 0), r2.report.counts.automated_params);
+    try testing.expectEqualStrings("OriginalSimpler", r2.project.tracks.items[0].devices.items[0].plugin.uid.slice());
 }

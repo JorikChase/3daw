@@ -13,7 +13,7 @@
 const std = @import("std");
 const core = @import("core");
 
-pub const Kind = enum { none, eq8, utility, compressor, glue, delay, reverb, limiter, saturator };
+pub const Kind = enum { none, eq8, utility, compressor, glue, delay, reverb, limiter, saturator, midi_pitch, midi_note_length };
 
 pub fn kindOf(tag: []const u8) Kind {
     if (std.mem.eql(u8, tag, "Eq8")) return .eq8;
@@ -26,6 +26,9 @@ pub fn kindOf(tag: []const u8) Kind {
     if (std.mem.eql(u8, tag, "Reverb")) return .reverb;
     if (std.mem.eql(u8, tag, "Limiter")) return .limiter;
     if (std.mem.eql(u8, tag, "Saturator")) return .saturator;
+    // D100: Live MIDI effects kept as placeholders that the engine also plays
+    if (std.mem.eql(u8, tag, "MidiPitcher")) return .midi_pitch;
+    if (std.mem.eql(u8, tag, "MidiNoteLength")) return .midi_note_length;
     return .none;
 }
 
@@ -94,7 +97,7 @@ pub fn field(b: *Builtin, rel: []const []const u8, value: ?[]const u8) void {
                 if (eq(f, "IsOn")) bd.on = yes(value) else if (eq(f, "Mode")) bd.mode = @intFromFloat(num(value)) else if (eq(f, "Freq")) bd.freq = num(value) else if (eq(f, "Gain")) bd.gain = num(value) else if (eq(f, "Q")) bd.q = num(value);
             }
         },
-        .compressor, .glue, .delay, .reverb, .limiter, .saturator => {
+        .compressor, .glue, .delay, .reverb, .limiter, .saturator, .midi_pitch, .midi_note_length => {
             if (R != 2 or !eq(rel[1], "Manual") or b.n_vals == b.vals.len) return;
             const v = value orelse return;
             const x: f64 = if (eq(v, "true")) 1 else if (eq(v, "false")) 0 else num(v);
@@ -135,21 +138,29 @@ pub fn eqBand(b: *const Builtin, i: usize) core.EqBand {
 
 // Glue's stepped controls (read from Live 12.2.7's own display strings): ratio 2 / 4 / 10;
 // attack .01 … 30 ms; release .1 … 1.2 s, then A (Auto, taken as .4 s).
-// Calibrated black-box against Live's render of a 1 kHz level staircase (threshold −17.1,
-// ratio 4, attack 1 ms, release .6 s; docs/tests/render-parity/report.md §3c): gain reduction
-// 0.97 / 3.46 / 6.18 / 9.05 / 12.02 dB at −16 / −12 / −8 / −4 / 0 dBFS peak = a ~10 dB soft
-// knee with its threshold ~1.1 dB above the knob (in peak terms; RMS detection, which fits music
-// better, reads a sine 3 dB lower), and a release whose time constant is ~0.375 × the knob
-// (".6" recovers with τ ≈ 0.225 s). Ours then lands within 0.4 dB of Live on that staircase.
+// Calibrated black-box against Live's renders (docs/tests/render-parity/report.md §3c, §3d):
+//  - round 3, a 1 kHz level staircase: a ~10 dB soft knee, a single release time constant.
+//  - round 4, pink noise at five levels, sines at 40 Hz–5 kHz, loud bursts of 50 ms–3 s then a
+//    quiet probe, and kicks over noise, at attack 1 ms / release .6 and attack 10 ms / release .2:
+//    the gain reduction is the same at every frequency (no sidechain filter), the release does
+//    not depend on how long the signal was loud (not program-dependent), and noise is
+//    compressed 2.2 dB more than a sine of the same RMS: the detector follows peaks (an RMS
+//    detector compresses both alike). Peak detection with the threshold 0.64 dB above the knob,
+//    attack ≈ 2.25 × the knob and release τ = 225 ms × (knob / .6 s)^0.586 (τ = 226 ms at .6,
+//    118 ms at .2) lands within 0.15 dB of Live on every steady segment at 1 ms / .6.
 pub const glue = struct {
     pub const ratios = [_]f64{ 2, 4, 10 };
     pub const attacks = [_]f64{ 0.01, 0.1, 0.3, 1, 3, 10, 30 };
     pub const releases = [_]f64{ 100, 200, 400, 600, 800, 1200, 400 };
-    pub const release_tau = 0.375;
-    pub const thr_offset = 1.1 - 3.0103; // RMS detector: a sine reads 3 dB under its peak
+    pub const thr_offset = 0.64;
+    pub const attack_scale = 2.25;
     pub const knee = 10;
     pub fn idx(x: f64, len: usize) usize {
         return @intFromFloat(std.math.clamp(@round(x), 0, @as(f64, @floatFromInt(len - 1))));
+    }
+    /// Our release time (ms, the one-pole's τ) for Glue's release knob (ms).
+    pub fn releaseMs(knob_ms: f64) f64 {
+        return 225 * std.math.pow(f64, knob_ms / 600, 0.586);
     }
 };
 
@@ -198,8 +209,8 @@ pub fn paramReal(b: *const Builtin, rel: []const []const u8, v: f64, out: *[2]Ou
         .glue => {
             if (eq(n, "Threshold")) return one(out, F.comp.threshold, v + glue.thr_offset);
             if (eq(n, "Ratio")) return one(out, F.comp.ratio, glue.ratios[glue.idx(v, glue.ratios.len)]);
-            if (eq(n, "Attack")) return one(out, F.comp.attack, glue.attacks[glue.idx(v, glue.attacks.len)]);
-            if (eq(n, "Release")) return one(out, F.comp.release, glue.release_tau * glue.releases[glue.idx(v, glue.releases.len)]);
+            if (eq(n, "Attack")) return one(out, F.comp.attack, glue.attack_scale * glue.attacks[glue.idx(v, glue.attacks.len)]);
+            if (eq(n, "Release")) return one(out, F.comp.release, glue.releaseMs(glue.releases[glue.idx(v, glue.releases.len)]));
             if (eq(n, "Makeup")) return one(out, F.comp.makeup, v);
             if (eq(n, "DryWet")) return one(out, F.comp.mix, v);
         },
@@ -280,7 +291,7 @@ pub fn fxParams(b: *const Builtin, out: *[24][2]f32) []const [2]f32 {
     }.f;
     if (b.kind == .glue) { // Glue's defaults when the set leaves them out
         put(out, &n, F.comp.threshold, glue.thr_offset);
-        put(out, &n, F.comp.release, glue.release_tau * glue.releases[3]);
+        put(out, &n, F.comp.release, glue.releaseMs(glue.releases[3]));
     }
     for (b.vals[0..b.n_vals]) |x| {
         var o: [2]Out = undefined;
@@ -290,13 +301,45 @@ pub fn fxParams(b: *const Builtin, out: *[24][2]f32) []const [2]f32 {
         .compressor => if (b.get("LookAhead")) |x| put(out, &n, F.comp.lookahead, if (x >= 1.5) 10 else if (x >= 0.5) 1 else 0),
         .glue => {
             put(out, &n, F.comp.knee, glue.knee);
-            put(out, &n, F.comp.detector, 1); // RMS
+            put(out, &n, F.comp.detector, 0); // peak (round 4)
         },
         .delay => if (b.get("Filter_On")) |on| if (on < 0.5) {
             put(out, &n, F.delay.hp, 20);
             put(out, &n, F.delay.lp, 20000);
         },
         .limiter => if (b.get("Lookahead")) |x| put(out, &n, F.lim.lookahead, if (x >= 1.5) 6 else if (x >= 0.5) 3 else 1.5),
+        else => {},
+    }
+    return out[0..n];
+}
+
+/// D100: a Live MIDI effect 3DAW plays → its settings as (`core.fx.liveMidiSpecs` index, value)
+/// for `set_fx_param` on its placeholder; `what` names a setting we do not follow (reported).
+pub fn liveMidiParams(b: *const Builtin, out: *[8][2]f32, what: *?[]const u8) []const [2]f32 {
+    var n: usize = 0;
+    what.* = null;
+    const put = struct {
+        fn f(o: *[8][2]f32, k: *usize, p: u32, v: f64) void {
+            o[k.*] = .{ @floatFromInt(p), @floatCast(v) };
+            k.* += 1;
+        }
+    }.f;
+    switch (b.kind) {
+        .midi_pitch => {
+            const L = core.fx.live_pitch;
+            for ([_]struct { []const u8, u32 }{ .{ "Pitch", L.pitch }, .{ "Lowest", L.lowest }, .{ "Range", L.range } }) |x| if (b.get(x[0])) |v| put(out, &n, x[1], v);
+            if ((b.get("UseCurrentScale") orelse 0) >= 0.5) what.* = "scale-degree transpose (Use Current Scale)";
+            if ((b.get("RangeMode") orelse 0) >= 0.5) what.* = "Fold / Limit range mode";
+            put(out, &n, L.played, if (what.* == null) 1 else 0);
+        },
+        .midi_note_length => {
+            const L = core.fx.live_note_length;
+            if (b.get("TimeLength")) |v| put(out, &n, L.time_ms, v);
+            if (b.get("Gate")) |v| put(out, &n, L.gate, v);
+            if ((b.get("Mode") orelse 0) >= 0.5) what.* = "note-off trigger";
+            if ((b.get("SyncState") orelse 0) >= 0.5) what.* = "tempo-synced length";
+            put(out, &n, L.played, if (what.* == null) 1 else 0);
+        },
         else => {},
     }
     return out[0..n];
@@ -483,11 +526,14 @@ test "D100: Compressor, Glue, Delay and Reverb settings map onto 3DAW's devices"
     var g: Builtin = .{ .kind = kindOf("GlueCompressor") };
     for ([_][]const []const u8{ &.{ "Threshold", "Manual" }, &.{ "Ratio", "Manual" }, &.{ "Attack", "Manual" }, &.{ "Release", "Manual" } }, [_][]const u8{ "-20", "2", "3", "6" }) |rel, v| field(&g, rel, v);
     ps = fxParams(&g, &buf);
-    try testing.expectApproxEqAbs(@as(f32, -21.9103), Find.f(ps, F.comp.threshold).?, 1e-3); // +1.1 dB −3 dB (RMS)
-    try testing.expectEqual(@as(f32, 1), Find.f(ps, F.comp.detector).?);
+    try testing.expectApproxEqAbs(@as(f32, -19.36), Find.f(ps, F.comp.threshold).?, 1e-3); // +0.64 dB, peak
+    try testing.expectEqual(@as(f32, 0), Find.f(ps, F.comp.detector).?);
     try testing.expectEqual(@as(f32, 10), Find.f(ps, F.comp.ratio).?);
-    try testing.expectEqual(@as(f32, 1), Find.f(ps, F.comp.attack).?);
-    try testing.expectEqual(@as(f32, 150), Find.f(ps, F.comp.release).?); // Auto: .4 s × 0.375
+    try testing.expectEqual(@as(f32, 2.25), Find.f(ps, F.comp.attack).?); // 1 ms × 2.25
+    try testing.expectApproxEqAbs(@as(f32, 177.4), Find.f(ps, F.comp.release).?, 0.1); // Auto: .4 s
+    // the two measured release points
+    try testing.expectApproxEqAbs(@as(f64, 225), glue.releaseMs(600), 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 118), glue.releaseMs(200), 0.5);
     try testing.expectEqual(@as(f32, 10), Find.f(ps, F.comp.knee).?);
 
     var d: Builtin = .{ .kind = kindOf("Delay") };

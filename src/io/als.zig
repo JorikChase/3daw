@@ -113,6 +113,10 @@ pub const Counts = struct {
     builtins_skipped: usize = 0,
     /// D100: Live devices with no 3DAW counterpart kept as `live` placeholders (pass audio through).
     live_placeholders: usize = 0,
+    /// D100: ... of which Live MIDI effects (Arpeggiator, Chord, Pitch, Velocity, …, Max MIDI effects).
+    midi_effects_kept: usize = 0,
+    /// D100: ... of which the engine also plays (Pitch; the rest pass notes through).
+    midi_effects_played: usize = 0,
     /// D100: Live Compressor / Glue / Delay / Reverb / Limiter / Saturator imported as 3DAW devices.
     builtins_mapped: usize = 0,
     /// VST3/AU plug-ins imported onto group or return tracks.
@@ -645,6 +649,11 @@ test "D100: Live keeps the MP3 decoder delay, nothing for other formats" {
     try testing.expectEqual(@as(usize, 529), liveDecoderDelay("/a/b/Bell.MP3"));
     try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.m4a"));
     try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.wav"));
+}
+
+/// D100: a Live MIDI effect's device tag (built-in `Midi*` devices, Max MIDI effects).
+pub fn isMidiEffectTag(tag: []const u8) bool {
+    return std.mem.startsWith(u8, tag, "Midi") or std.mem.eql(u8, tag, "MxDeviceMidiEffect");
 }
 
 /// Linear amplitude → dB (silence → −150), unclamped above.
@@ -1259,6 +1268,7 @@ const Builder = struct {
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
         if (c.device_automation_imported > 0) try b.line("{d} device-parameter automations imported as lanes", .{c.device_automation_imported});
+        if (c.midi_effects_kept > 0) try b.line("{d} Live MIDI effects kept as placeholders ({d} played: Pitch, Note Length; the others pass notes through unchanged)", .{ c.midi_effects_kept, c.midi_effects_played });
         if (c.device_automation_kept > 0) try b.line("{d} automations of Live devices kept with their placeholders (exported back to Live)", .{c.device_automation_kept});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
@@ -1625,7 +1635,7 @@ const Builder = struct {
                 if (d.format == .none and d.bi.kind == .none) {
                     // D100: Live's instrument kept as a placeholder in the instrument slot
                     counts.builtin_instruments += 1;
-                    try b.livePlaceholder(tid, tr, di, d, true);
+                    _ = try b.livePlaceholder(tid, tr, di, d, true);
                     continue;
                 }
                 counts.midi_tracks_no_instrument += 1;
@@ -1637,7 +1647,7 @@ const Builder = struct {
 
     /// Live's MIDI effects (built-in `Midi*` devices, Max MIDI effects).
     fn isMidiEffect(d: *const plug.DevX) bool {
-        return d.format == .none and (std.mem.startsWith(u8, d.tag, "Midi") or std.mem.eql(u8, d.tag, "MxDeviceMidiEffect"));
+        return d.format == .none and isMidiEffectTag(d.tag);
     }
 
     fn device(b: *Builder, tid: core.Id, track_name: []const u8, tr: *const TrackX, di: usize, d: *const plug.DevX) !void {
@@ -1679,7 +1689,7 @@ const Builder = struct {
                 counts.builtins_mapped += 1;
                 try b.deviceAutomation(tid, tr, di, d, dev, plug.builtin.deviceKind(bi.kind).?);
             },
-            .none => if (d.format == .none) {
+            .none, .midi_pitch, .midi_note_length => if (d.format == .none) {
                 counts.builtins_skipped += 1;
                 const gop = try b.skipped.getOrPut(b.ar, d.tag);
                 if (!gop.found_existing) {
@@ -1687,8 +1697,17 @@ const Builder = struct {
                     gop.value_ptr.* = 0;
                 }
                 gop.value_ptr.* += 1;
-                // MIDI effects run before the instrument in Live: not kept (no slot for them here)
-                if (!isMidiEffect(d)) try b.livePlaceholder(tid, tr, di, d, false);
+                // D100: MIDI effects too (after our instrument slot; export puts them back in
+                // front of the instrument, where Live runs them)
+                if (isMidiEffect(d)) counts.midi_effects_kept += 1;
+                const dev = try b.livePlaceholder(tid, tr, di, d, false);
+                // D100: the MIDI effects the engine plays get their settings
+                var pb: [8][2]f32 = undefined;
+                var what: ?[]const u8 = null;
+                const ps = plug.builtin.liveMidiParams(&d.bi, &pb, &what);
+                for (ps) |pv| _ = try b.cmd(.{ .set_fx_param = .{ .device = dev, .param = @intFromFloat(pv[0]), .value = pv[1] } });
+                if (ps.len > 0 and what == null) counts.midi_effects_played += 1;
+                if (what) |w| try b.line("{s} on \"{s}\": {s} not followed (passes notes through unchanged)", .{ d.displayName(), track_name, w });
             } else try b.plugin(tid, track_name, d),
         }
     }
@@ -1876,14 +1895,14 @@ const Builder = struct {
     /// The device's automation stays with it: the envelopes that target its parameters follow
     /// its XML in the state file, after `live_envelopes_mark` (export writes them back to the
     /// track, their targets renumbered with the device's).
-    fn livePlaceholder(b: *Builder, tid: core.Id, tr: *const TrackX, di: usize, d: *const plug.DevX, instrument: bool) !void {
+    fn livePlaceholder(b: *Builder, tid: core.Id, tr: *const TrackX, di: usize, d: *const plug.DevX, instrument: bool) !core.Id {
         const dev = if (instrument)
             try b.cmd(.{ .set_instrument = .{ .track = tid, .format = .live, .uid = Name.from(d.tag), .name = Name.from(d.displayName()) } })
         else
             try b.cmd(.{ .add_plugin = .{ .track = tid, .format = .live, .uid = Name.from(d.tag), .name = Name.from(d.displayName()) } });
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         b.report.counts.live_placeholders += 1;
-        if (d.raw.len == 0) return;
+        if (d.raw.len == 0) return dev;
         var raw = d.raw;
         var n_env: usize = 0;
         for (tr.dev_targets.items) |tg| {
@@ -1906,6 +1925,7 @@ const Builder = struct {
         }
         _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
         if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, rel), .bytes = try b.ar.dupe(u8, raw) });
+        return dev;
     }
 
     /// Installed VST3 (preferred) or AU whose name matches, ignoring case.
@@ -2713,14 +2733,17 @@ test "M5: MIDI track, instrument, effects and looped MIDI clip (hand-built XML)"
     const lead = &p.tracks.items[0];
     try testing.expectEqual(core.project.TrackKind.midi, lead.kind);
     try testing.expectApproxEqAbs(linToDb(0.5), lead.gain_db, 1e-4);
-    // the instrument in the slot (index 0, flagged), the bypassed AU effect after it; MidiPitcher skipped
-    try testing.expectEqual(@as(usize, 2), lead.devices.items.len);
+    // the instrument in the slot (index 0, flagged), then MidiPitcher kept as a Live placeholder
+    // (D100), then the bypassed AU effect
+    try testing.expectEqual(@as(usize, 3), lead.devices.items.len);
     try testing.expect(lead.devices.items[0].instrument);
     try testing.expectEqual(core.project.PluginFormat.vst3, lead.devices.items[0].plugin.format);
     try testing.expectEqualStrings("SynthX", lead.devices.items[0].plugin.name.slice());
-    try testing.expect(!lead.devices.items[1].instrument);
-    try testing.expect(lead.devices.items[1].bypass);
-    try testing.expectEqualStrings("aufx:dely:appl", lead.devices.items[1].plugin.uid.slice());
+    try testing.expectEqualStrings("MidiPitcher", lead.devices.items[1].plugin.uid.slice());
+    try testing.expectEqual(core.project.PluginFormat.live, lead.devices.items[1].plugin.format);
+    try testing.expect(!lead.devices.items[2].instrument);
+    try testing.expect(lead.devices.items[2].bypass);
+    try testing.expectEqualStrings("aufx:dely:appl", lead.devices.items[2].plugin.uid.slice());
     // the send from a MIDI track now imports
     try testing.expectEqual(p.tracks.items[3].id, lead.sends[0].target);
     // loop 0..4 from beat 1, 6 beats long: pass 1 = beats 8..11 (content 1..4), pass 2 = 11..14 (0..3)
