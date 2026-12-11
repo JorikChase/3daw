@@ -1616,7 +1616,21 @@ const Builder = struct {
         var last_f: i64 = std.math.minInt(i64);
         var last_t: core.Tick = std.math.minInt(core.Tick);
         var n: usize = 0;
-        for (c.markers.items) |m| {
+        // D100 render parity: Live writes its last marker a 1/32 beat after the one before it
+        // (a straight warp is two markers 0.03125 beat apart); that pair only sets the slope
+        // beyond. Rounded to whole frames, so short a segment skews the speed (689.06 → 689
+        // frames ≈ 9e-5: audible drift over a long clip), so the last marker is moved along the
+        // same line to the end of the media before rounding. Same warp, exact slope.
+        var ms = try b.ar.dupe([2]f64, c.markers.items);
+        if (ms.len >= 2) {
+            const a = ms[ms.len - 2];
+            const z = ms[ms.len - 1];
+            const end_s = @as(f64, @floatFromInt(mk.frames)) / mk.rate;
+            if (z[0] > a[0] and z[1] > a[1] and end_s > z[0]) {
+                ms[ms.len - 1] = .{ end_s, a[1] + (end_s - a[0]) * (z[1] - a[1]) / (z[0] - a[0]) };
+            }
+        }
+        for (ms) |m| {
             const f: i64 = @intFromFloat(@round(m[0] * mk.rate));
             const t = time.quarters(m[1]);
             if (f <= last_f or t <= last_t) continue; // rounding or a bent set: keep it monotonic
@@ -2119,11 +2133,12 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .set_track_solo = .{ .track = t1, .on = true } });
     // kick: timeline beat 4..8, content from clip beat 1 = 0.5 s = 24000 frames
     const k1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(4), .length = time.quarters(4), .offset = 24000, .name = Name.from("kick"), .color = clip_palette[5] } })).created;
-    // M4 stretch: warped clips keep their markers (0 s ↔ beat 0, 0.5 s ↔ beat 1), mode, pitch
+    // M4 stretch: warped clips keep their markers (0 s ↔ beat 0, 0.5 s ↔ beat 1), mode, pitch;
+    // D100: the last marker moved along its line to the end of the 1 s media (1 s ↔ beat 2)
     const Warp = struct {
         fn apply(p: *core.Project, clip: core.Id, mode: core.project.WarpMode) !void {
             _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = clip, .frame = 0, .tick = 0 } });
-            _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = clip, .frame = 24000, .tick = time.quarters(1) } });
+            _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = clip, .frame = 48000, .tick = time.quarters(2) } });
             _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = clip, .on = true, .mode = mode } });
             if (mode == .complex) _ = try p.apply(gpa, .{ .set_clip_pitch = .{ .clip = clip, .transpose = -3, .detune = 25 } });
         }
@@ -2423,6 +2438,27 @@ test "bent warp markers import warped (M4 stretch) and are reported" {
     try testing.expectEqual(time.quarters(2), r.project.tracks.items[0].clips.items[0].length);
     try testing.expect(r.project.tracks.items[0].clips.items[0].warp.on);
     try testing.expectEqual(@as(usize, 3), r.project.tracks.items[0].warp_markers.items.len);
+}
+
+test "D100: Live's 1/32-beat slope marker is moved along its line to the media end (no speed skew)" {
+    // A straight warp at the set tempo as Live writes it: two markers 1/32 beat apart. Rounded
+    // as is, 0.015625 s at 44.1 kHz = 689.0625 frames → 689, a 9e-5 speed error.
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><DeviceChain><MainSequencer><Sample><ArrangerAutomation><Events>
+        \\<AudioClip Id="0" Time="0"><CurrentStart Value="0"/><CurrentEnd Value="16"/><Loop><LoopStart Value="0"/><LoopEnd Value="16"/></Loop>
+        \\<IsWarped Value="true"/><WarpMode Value="4"/><SampleRef><FileRef><Path Value="/nope/x.wav"/></FileRef><DefaultDuration Value="441000"/><DefaultSampleRate Value="44100"/></SampleRef>
+        \\<WarpMarkers><WarpMarker SecTime="0" BeatTime="0"/><WarpMarker SecTime="0.015625" BeatTime="0.03125"/></WarpMarkers>
+        \\</AudioClip></Events></ArrangerAutomation></Sample></MainSequencer></DeviceChain></AudioTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r = try importAlsBytes(testing.allocator, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only });
+    defer r.deinit(testing.allocator);
+    const wm = r.project.tracks.items[0].warp_markers.items;
+    try testing.expectEqual(@as(usize, 2), wm.len);
+    try testing.expectEqual(@as(i64, 0), wm[0].frame);
+    try testing.expectEqual(@as(i64, 441_000), wm[1].frame); // 10 s of media
+    try testing.expectEqual(time.quarters(20), wm[1].tick); // 2 beats per second, exactly
+    try testing.expectEqual(@as(usize, 0), r.report.counts.warp_beyond_straight);
 }
 
 test "D69: Live take lanes import as playlists with their clips; unfolded lanes are shown" {

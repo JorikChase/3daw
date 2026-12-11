@@ -1300,7 +1300,7 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
         const off: f64 = @floatFromInt(c.offset);
         var t = a;
         for (o0..o1) |i| {
-            const x = off + @as(f64, @floatFromInt(t - c.start)) * c.ratio;
+            const x = off + (@as(f64, @floatFromInt(t - c.start)) + c.phase) * c.ratio;
             const g = if (faded) c.gainAt(t) else c.gain;
             t += 1;
             const l = src.interp(c.ch[0], x, c.cutoff);
