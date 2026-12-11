@@ -354,6 +354,8 @@ fn frame() !void {
     if (app.view.theme_gen != app.theme_gen) setClear();
     const status = app.core.status(app.msg[0..app.msg_len], app.msg_sev);
     app.view.hist.graph = app.core.historyGraph(); // R27 H3
+    app.view.hist.cmp = app.core.historyCompare(); // R27 H4 (A/B audio: desktop only)
+    app.view.hist.plan = app.core.historyPlan();
     const reqs = app.view.update(&app.project, status, .{});
     // copy: handling may re-enter the view (theme switch, open)
     app.reqs_buf.clearRetainingCapacity();

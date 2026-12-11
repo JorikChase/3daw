@@ -145,11 +145,11 @@ test "history H4 merge: non-conflicting changes apply, conflicts listed, ours by
     try testing.expectEqual(@as(usize, 2), pl.conflicts.len);
     for (pl.conflicts) |c| try testing.expectEqual(M.ConflictKind.field, c.kind);
     // sorted by entity: the clip first, then the track
-    try testing.expect(std.mem.indexOf(u8, pl.conflicts[0].label, "Clip “Verse” on “Bass” · gain db") != null);
+    try testing.expect(std.mem.indexOf(u8, pl.conflicts[0].label, "Clip \"Verse\" on \"Bass\" · gain db") != null);
     try testing.expectEqualStrings("-3", pl.conflicts[0].ours);
     try testing.expectEqualStrings("-9", pl.conflicts[0].theirs);
     try testing.expectEqualStrings("0", pl.conflicts[0].base);
-    try testing.expect(std.mem.indexOf(u8, pl.conflicts[1].label, "Track “Bass”") != null);
+    try testing.expect(std.mem.indexOf(u8, pl.conflicts[1].label, "Track \"Bass\"") != null);
     try testing.expect(pl.auto_count >= 2);
 
     // apply: ours for both conflicts (default)
@@ -239,6 +239,16 @@ test "history H4 merge: entities both branches created get distinct ids; order l
     try testing.expectEqual(keys, pads);
     const tip1 = f.head();
     try f.toBranch(gpa, 0);
+    {
+        // compare pairs entities as the merge would: same ids, different things → added + removed
+        var d = try f.h.compare(gpa, &f.p, f.head(), tip1);
+        defer d.deinit();
+        try testing.expectEqual(@as(u32, 2), d.counts[@intFromEnum(M.Cat.clip)][@intFromEnum(M.Change.added)]);
+        try testing.expectEqual(@as(u32, 1), d.counts[@intFromEnum(M.Cat.clip)][@intFromEnum(M.Change.removed)]);
+        try testing.expectEqual(@as(u32, 0), d.counts[@intFromEnum(M.Cat.clip)][@intFromEnum(M.Change.changed)]);
+        try testing.expectEqual(@as(u32, 1), d.counts[@intFromEnum(M.Cat.track)][@intFromEnum(M.Change.added)]);
+        try testing.expectEqual(@as(u32, 1), d.counts[@intFromEnum(M.Cat.track)][@intFromEnum(M.Change.removed)]);
+    }
     var pl = try f.h.mergePlan(gpa, &f.p, tip1);
     defer pl.deinit();
     try testing.expectEqual(@as(usize, 0), pl.conflicts.len);

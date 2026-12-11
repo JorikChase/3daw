@@ -551,8 +551,40 @@ pub const HistoryOp = enum(u8) {
     /// Name the version at `node` (empty = remove the name).
     name,
     rename_branch,
+    // ---- R27 H4
+    /// Compare `node` (A; nil = the head) with `node_b` (B): the diff opens in the panel.
+    compare,
+    /// The plan for merging `node_b` into the head (conflicts listed in the panel).
+    merge_plan,
+    /// The plan for cherry-picking the change `node` → `node_b` (`node` nil = `node_b`'s parent).
+    pick_plan,
+    /// Apply the open plan: `choices[i]` = 't' takes theirs for conflict i (else mine). One undo step.
+    apply_plan,
+    /// Close the compare view / the plan.
+    close_compare,
+    /// A/B audio (the shell renders both nodes offline): render, select A (`node` 0) / B (1),
+    /// play / stop through the normal output (only on the user's press).
+    ab_render,
+    ab_select,
+    ab_play,
+    ab_stop,
 };
-pub const HistoryReq = struct { op: HistoryOp, node: u32 = std.math.maxInt(u32), branch: u32 = std.math.maxInt(u32), name: []const u8 = "" };
+pub const HistoryReq = struct { op: HistoryOp, node: u32 = std.math.maxInt(u32), node_b: u32 = std.math.maxInt(u32), branch: u32 = std.math.maxInt(u32), name: []const u8 = "", choices: []const u8 = "" };
+
+/// R27 H4: the A/B audio state the History panel shows (the shell fills it every frame).
+pub const HistAb = struct {
+    a: u32 = std.math.maxInt(u32),
+    b: u32 = std.math.maxInt(u32),
+    /// Both renders are in memory.
+    ready: bool = false,
+    /// 0 = A plays / would play, 1 = B.
+    which: u8 = 0,
+    playing: bool = false,
+    seconds: f32 = 0,
+    rms_db: [2]f32 = .{ -150, -150 },
+    /// Peak of A − B (dBFS; −150 = identical).
+    diff_db: f32 = -150,
+};
 
 /// The developer panels that can Share a ticket.
 pub const DtPanel = enum(u8) { inspector, cmdline, syslog };

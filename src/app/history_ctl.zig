@@ -33,10 +33,24 @@ pub fn uiRequest(app: *App, r: ui.types.HistoryReq) !void {
         app.sayWarn("History: not while the project is shared (the session keeps its own history)", .{});
         return error.Shared;
     }
+    switch (r.op) {
+        .ab_render, .ab_select, .ab_play, .ab_stop => return abRequest(app, r) catch |e| {
+            app.sayWarn("A/B: {t}", .{e});
+            return e;
+        },
+        .close_compare => {
+            app.hist_ab.stop(app);
+            app.hist_ab.deinit(app.gpa);
+        },
+        else => {},
+    }
     app.core.historyNav(r) catch |e| {
         switch (e) {
             error.NothingThere => app.say("History: {s}", .{if (r.op == .chrono_back) "nothing older" else "nothing newer"}),
             error.Exists => app.sayWarn("History: a branch has that name already", .{}),
+            error.AlreadyMerged => app.say("History: that branch is already part of this one (nothing to merge)", .{}),
+            error.NothingToApply => app.say("History: nothing to pick (those changes are already here)", .{}),
+            error.BadValue => if (r.op == .pick_plan) app.sayWarn("History: pick needs a step on another line (its change from the step before it)", .{}) else app.sayWarn("History: {t}", .{e}),
             else => app.sayWarn("History: {t}", .{e}),
         }
         return e;
@@ -53,6 +67,10 @@ pub fn uiRequest(app: *App, r: ui.types.HistoryReq) !void {
         .fork => if (h.meta.current()) |b| app.say("History: new branch {s}; the next edit grows it", .{b.name.slice()}),
         .name => app.say("History: version named", .{}),
         .rename_branch => app.say("History: branch renamed", .{}),
+        .compare => if (app.core.historyCompare()) |d| app.say("Compare: {d} differences between step {d} (A) and step {d} (B)", .{ d.total(), d.a, d.b }),
+        .merge_plan, .pick_plan => if (app.core.historyPlan()) |pl| app.say("{s}: {d} changes apply automatically, {d} conflict{s} (mine kept unless you pick theirs)", .{ if (pl.mode == .merge) "Merge" else "Pick", pl.auto_count, pl.conflicts.len, if (pl.conflicts.len == 1) "" else "s" }),
+        .apply_plan => app.say("History: applied as one step (Cmd-Z undoes it)", .{}),
+        .close_compare, .ab_render, .ab_select, .ab_play, .ab_stop => {},
     }
 }
 
@@ -113,6 +131,58 @@ pub fn mcpRequest(app: *App, r: mcp.HistoryRequest, s: *Stringify) !void {
         .fork => try uiRequest(app, .{ .op = .fork, .node = node, .name = r.name }),
         .name => try uiRequest(app, .{ .op = .name, .node = node, .name = r.name }),
         .save_copy => try saveCopy(app, r.path),
+        .compare => {
+            try uiRequest(app, .{ .op = .compare, .node = node, .node_b = r.node_b orelse return error.BadValue });
+            app.uiStep();
+            return writeDiff(app.core.historyCompare().?, s, r.limit);
+        },
+        .merge, .pick => {
+            const nb: u32 = if (r.op == .merge) (r.node_b orelse blk: {
+                const bi = try branchIndex(&app.history, r.branch);
+                break :blk app.history.meta.branches.items[bi].tip;
+            }) else (r.node_b orelse return error.BadValue);
+            try uiRequest(app, .{ .op = if (r.op == .merge) .merge_plan else .pick_plan, .node = node, .node_b = nb });
+            const pl = app.core.historyPlan() orelse return error.NoPlan;
+            // the plan as JSON first (applying closes it)
+            var aw: std.Io.Writer.Allocating = .init(app.gpa);
+            defer aw.deinit();
+            var ps: Stringify = .{ .writer = &aw.writer };
+            try writePlan(pl, &ps);
+            if (r.dry_run) {
+                app.uiStep();
+                try s.beginWriteRaw();
+                try s.writer.writeAll(aw.written());
+                s.endWriteRaw();
+                return;
+            }
+            const choices = try app.gpa.alloc(u8, pl.conflicts.len);
+            defer app.gpa.free(choices);
+            @memset(choices, 'm');
+            for (r.theirs) |i| if (i < choices.len) {
+                choices[i] = 't';
+            } else return error.BadValue;
+            if (r.all_theirs) @memset(choices, 't');
+            var k: usize = 0;
+            for (choices) |c| k += @intFromBool(c == 't');
+            try uiRequest(app, .{ .op = .apply_plan, .choices = choices });
+            app.uiStep();
+            try s.beginObject();
+            try s.objectField("ok");
+            try s.write(true);
+            try s.objectField("node");
+            try s.write(app.history.headNode());
+            try s.objectField("theirs_taken");
+            try s.write(k);
+            try s.objectField("undo_steps");
+            try s.write(app.history.undo_stack.items.len);
+            try s.objectField("plan");
+            try s.beginWriteRaw();
+            try s.writer.writeAll(aw.written());
+            s.endWriteRaw();
+            try s.endObject();
+            return;
+        },
+        .ab => return abMcp(app, r, s),
         .panel => {
             const w = app.win orelse return error.Unsupported;
             const hu = ui.view.history_ui;
@@ -223,6 +293,260 @@ pub fn writeGraph(app: *App, s: *Stringify, all: bool) !void {
     try s.endObject();
 }
 
+// ------------------------------------------------------------------ R27 H4: compare, plans
+
+fn writeDiff(d: *const core.history.merge.Diff, s: *Stringify, limit: u32) !void {
+    const M = core.history.merge;
+    try s.beginObject();
+    try s.objectField("ok");
+    try s.write(true);
+    try s.objectField("a");
+    try s.write(d.a);
+    try s.objectField("b");
+    try s.write(d.b);
+    try s.objectField("total");
+    try s.write(d.total());
+    try s.objectField("counts");
+    try s.beginObject();
+    for (d.counts, 0..) |c, ci| {
+        if (c[0] + c[1] + c[2] == 0) continue;
+        try s.objectField(@tagName(@as(M.Cat, @enumFromInt(ci))));
+        try s.write(.{ .added = c[0], .removed = c[1], .changed = c[2] });
+    }
+    try s.endObject();
+    try s.objectField("items");
+    try s.beginArray();
+    for (d.items[0..@min(d.items.len, limit)]) |it| try s.write(.{ .change = @tagName(it.change), .cat = @tagName(it.cat), .entity = it.map, .label = it.label, .track = it.track, .detail = it.detail });
+    try s.endArray();
+    try s.objectField("listed");
+    try s.write(@min(d.items.len, limit));
+    try s.objectField("rows");
+    try s.beginArray();
+    for (d.rows) |r| try s.write(.{ .track = r.id, .name = r.name, .change = if (r.change) |c| @tagName(c) else "same", .devices = r.devices, .automation = r.automation, .contents = r.contents });
+    try s.endArray();
+    try s.objectField("boxes");
+    try s.beginArray();
+    for (d.boxes[0..@min(d.boxes.len, 1000)]) |b| try s.write(.{ .track = b.track, .a = .{ b.a_start, b.a_len }, .b = .{ b.b_start, b.b_len }, .change = if (b.change) |c| @tagName(c) else "same", .midi = b.midi });
+    try s.endArray();
+    try s.objectField("end_tick");
+    try s.write(d.end_tick);
+    try s.endObject();
+}
+
+fn writePlan(pl: *const core.history.merge.Plan, s: *Stringify) !void {
+    try s.beginObject();
+    try s.objectField("ok");
+    try s.write(true);
+    try s.objectField("mode");
+    try s.write(@tagName(pl.mode));
+    try s.objectField("base");
+    try s.write(pl.base);
+    try s.objectField("ours");
+    try s.write(pl.ours);
+    try s.objectField("theirs");
+    try s.write(pl.theirs);
+    try s.objectField("auto");
+    try s.write(pl.auto_count);
+    try s.objectField("auto_fields");
+    try s.write(pl.auto_fields);
+    try s.objectField("auto_changes");
+    try s.write(pl.auto_labels);
+    try s.objectField("renumbered");
+    try s.write(pl.renumbered);
+    try s.objectField("conflicts");
+    try s.beginArray();
+    for (pl.conflicts, 0..) |c, i| try s.write(.{ .index = i, .kind = @tagName(c.kind), .entity = c.map, .field = c.key, .label = c.label, .base = c.base, .mine = c.ours, .theirs = c.theirs });
+    try s.endArray();
+    try s.endObject();
+}
+
+// ------------------------------------------------------------------ R27 H4: A/B audio
+
+/// Two offline renders of the same range (two history nodes), and which one is heard. Playback
+/// goes through the engine's preview voice (the normal output), only on play.
+pub const Ab = struct {
+    a: u32 = nil,
+    b: u32 = nil,
+    ch: [2]?[2][]f32 = .{ null, null },
+    which: u8 = 0,
+    start: i64 = 0,
+    end: i64 = 0,
+    rate: f64 = 48_000,
+    rms_db: [2]f32 = .{ -150, -150 },
+    diff_db: f32 = -150,
+    render_ms: f64 = 0,
+    playing: bool = false,
+    heard: bool = false,
+
+    pub fn deinit(ab: *Ab, gpa: std.mem.Allocator) void {
+        for (&ab.ch) |*c| if (c.*) |x| {
+            gpa.free(x[0]);
+            gpa.free(x[1]);
+            c.* = null;
+        };
+        ab.* = .{};
+    }
+
+    fn ready(ab: *const Ab) bool {
+        return ab.ch[0] != null and ab.ch[1] != null;
+    }
+
+    fn len(ab: *const Ab, w: u8) usize {
+        return if (ab.ch[w]) |x| x[0].len else 0;
+    }
+
+    pub fn stop(ab: *Ab, app: *App) void {
+        if (ab.playing) app.engine.previewStop() catch {};
+        ab.playing = false;
+        ab.heard = false;
+    }
+
+    /// Start hearing buffer `w` from frame `at`.
+    fn playFrom(ab: *Ab, app: *App, w: u8, at: usize) !void {
+        const x = ab.ch[w] orelse return error.NotRendered;
+        const i = @min(at, x[0].len);
+        try app.engine.preview(x[0][i..], x[1][i..], 0);
+        ab.playing = true;
+        ab.heard = false;
+    }
+
+    /// Frames already heard of the buffer playing now.
+    fn pos(ab: *const Ab, app: *App) usize {
+        const l = ab.len(ab.which);
+        const left: usize = @intCast(@min(app.engine.previewLeft(), l));
+        return l - left;
+    }
+};
+
+fn rmsDb(x: [2][]f32) f32 {
+    var acc: f64 = 0;
+    for (x) |c| for (c) |v| {
+        acc += @as(f64, v) * v;
+    };
+    const n: f64 = @floatFromInt(@max(1, x[0].len * 2));
+    const r = @sqrt(acc / n);
+    return if (r <= 1e-8) -150 else @floatCast(20 * std.math.log10(r));
+}
+
+fn peakDiffDb(a: [2][]f32, b: [2][]f32) f32 {
+    var m: f32 = 0;
+    for (0..2) |c| {
+        const n = @max(a[c].len, b[c].len);
+        for (0..n) |i| {
+            const x = if (i < a[c].len) a[c][i] else 0;
+            const y = if (i < b[c].len) b[c][i] else 0;
+            m = @max(m, @abs(x - y));
+        }
+    }
+    return if (m <= 1e-8) -150 else 20 * std.math.log10(m);
+}
+
+/// The state at `node` as a Project for rendering (media the history carries outside undo
+/// comes along, as a jump would).
+fn projectFor(app: *App, node: u32) !core.Project {
+    var q = try app.history.projectAt(node);
+    errdefer q.deinit(app.gpa);
+    if (q.media.items.len < app.project.media.items.len)
+        try q.media.appendSlice(app.gpa, app.project.media.items[q.media.items.len..]);
+    return q;
+}
+
+/// Render A and B offline (the range, both the same length) and keep both in memory.
+pub fn abRender(app: *App, a: u32, b: u32, start: ?i64, end: ?i64, out_dir: []const u8) !void {
+    const gpa = app.gpa;
+    const eng = @import("engine");
+    const ab = &app.hist_ab;
+    ab.stop(app);
+    ab.deinit(gpa);
+    _ = try app.history.attach(gpa, &app.project);
+    var pa = try projectFor(app, a);
+    defer pa.deinit(gpa);
+    var pb = try projectFor(app, b);
+    defer pb.deinit(gpa);
+    const s0 = start orelse 0;
+    const e0 = end orelse @max(eng.engine.projectEnd(&pa), eng.engine.projectEnd(&pb));
+    if (e0 <= s0) return error.EmptyRange;
+    const t0 = std.Io.Clock.awake.now(app.io);
+    const xa = try eng.renderToBuffers(gpa, &pa, app.media, .{ .start = s0, .end = e0 });
+    errdefer for (xa) |c| gpa.free(c);
+    const xb = try eng.renderToBuffers(gpa, &pb, app.media, .{ .start = s0, .end = e0 });
+    ab.* = .{ .a = a, .b = b, .ch = .{ xa, xb }, .start = s0, .end = e0, .rate = app.project.sample_rate };
+    ab.render_ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(app.io)).nanoseconds)) / 1e6;
+    ab.rms_db = .{ rmsDb(xa), rmsDb(xb) };
+    ab.diff_db = peakDiffDb(xa, xb);
+    if (out_dir.len > 0) {
+        const cwd = Io.Dir.cwd();
+        try cwd.createDirPath(app.io, out_dir);
+        for ([_][]const u8{ "A.wav", "B.wav" }, 0..) |nm, i| {
+            var pb_: [std.fs.max_path_bytes]u8 = undefined;
+            const path = try std.fmt.bufPrint(&pb_, "{s}/{s}", .{ std.mem.trimEnd(u8, out_dir, "/"), nm });
+            const x = ab.ch[i].?;
+            try io_mod.wav.writeFile(gpa, app.io, cwd, path, &.{ x[0], x[1] }, @intFromFloat(ab.rate), .f32);
+        }
+    }
+}
+
+fn abRequest(app: *App, r: ui.types.HistoryReq) !void {
+    const ab = &app.hist_ab;
+    switch (r.op) {
+        .ab_render => {
+            const d = app.core.historyCompare();
+            const a = if (r.node != nil) r.node else if (d) |x| x.a else app.history.headNode();
+            const b = if (r.node_b != nil) r.node_b else if (d) |x| x.b else return error.NoB;
+            try abRender(app, a, b, null, null, "");
+            app.say("A/B: rendered {d:.1} s of step {d} (A) and step {d} (B): A / B switch, Play plays", .{ @as(f64, @floatFromInt(ab.len(0))) / ab.rate, a, b });
+        },
+        .ab_select => {
+            const w: u8 = if (r.node == 1) 1 else 0;
+            if (w == ab.which) return;
+            if (ab.playing) {
+                const at = ab.pos(app);
+                ab.which = w;
+                try ab.playFrom(app, w, at); // the same place in the other version
+            } else ab.which = w;
+        },
+        .ab_play => {
+            if (!ab.ready()) return error.NotRendered;
+            try ab.playFrom(app, ab.which, 0);
+        },
+        .ab_stop => ab.stop(app),
+        else => {},
+    }
+}
+
+fn abMcp(app: *App, r: mcp.HistoryRequest, s: *Stringify) !void {
+    const ab = &app.hist_ab;
+    const op = r.ab_op;
+    if (std.mem.eql(u8, op, "render")) {
+        const d = app.core.historyCompare();
+        const a = r.node orelse if (d) |x| x.a else app.history.headNode();
+        const b = r.node_b orelse if (d) |x| x.b else return error.BadValue;
+        try abRender(app, a, b, r.start, r.end, r.out_dir);
+    } else if (std.mem.eql(u8, op, "select")) {
+        try abRequest(app, .{ .op = .ab_select, .node = r.which });
+    } else if (std.mem.eql(u8, op, "play")) {
+        try abRequest(app, .{ .op = .ab_play });
+    } else if (std.mem.eql(u8, op, "stop")) {
+        try abRequest(app, .{ .op = .ab_stop });
+    } else if (!std.mem.eql(u8, op, "state")) return error.BadValue;
+    app.uiStep();
+    try s.write(.{
+        .ok = true,
+        .ready = ab.ready(),
+        .a = if (ab.a == nil) null else @as(?u32, ab.a),
+        .b = if (ab.b == nil) null else @as(?u32, ab.b),
+        .which = if (ab.which == 0) "A" else "B",
+        .playing = ab.playing,
+        .start = ab.start,
+        .end = ab.end,
+        .frames = ab.len(0),
+        .seconds = @as(f64, @floatFromInt(ab.len(0))) / ab.rate,
+        .render_ms = ab.render_ms,
+        .rms_db = ab.rms_db,
+        .diff_peak_db = ab.diff_db,
+    });
+}
+
 /// Local time offset (ms east of UTC) at `now_ms`, for the panel's clock labels.
 pub fn tzOffsetMs(now_ms: i64) i64 {
     const rec = @import("recovery.zig");
@@ -235,6 +559,14 @@ pub fn tzOffsetMs(now_ms: i64) i64 {
 /// Before each UI frame: the panel reads the graph Core keeps current.
 pub fn syncView(app: *App, v: *ui.view.View) void {
     v.hist.graph = app.core.historyGraph();
+    v.hist.cmp = app.core.historyCompare();
+    v.hist.plan = app.core.historyPlan();
+    const ab = &app.hist_ab;
+    if (ab.playing) {
+        // a preview that ran out (heard at least once, nothing left) is over
+        if (app.engine.previewLeft() > 0) ab.heard = true else if (ab.heard) ab.playing = false;
+    }
+    v.hist.ab = .{ .a = ab.a, .b = ab.b, .ready = ab.ready(), .which = ab.which, .playing = ab.playing, .seconds = @floatCast(@as(f64, @floatFromInt(ab.len(0))) / ab.rate), .rms_db = ab.rms_db, .diff_db = ab.diff_db };
     if (v.hist.tz_offset_ms == 0) if (app.history.clock) |c| {
         v.hist.tz_offset_ms = tzOffsetMs(c());
     };

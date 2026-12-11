@@ -2,7 +2,8 @@
 //! closed by default, ⇧⌘H / the workspace menu, milestones vs folded actions (unfold by click or
 //! zoom), click = jump (⌘Z jumps back), branch chips (switch, rename), Fork / Name through the
 //! field, ⌥⌘Z requests, hover tooltip; text goldens in docs/tests/history-panel/golden/
-//! (HISTORY_GOLDEN=1 rewrites them).
+//! (HISTORY_GOLDEN=1 rewrites them). R27 H4: B selection, Compare (mini arrangement, list),
+//! Merge with per-conflict Mine / Theirs, Pick, ⌘Z after each.
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -32,6 +33,8 @@ const F = struct {
     g: ?G.Graph = null,
     reqs: std.ArrayList(T.Request) = .empty,
     arena: std.heap.ArenaAllocator,
+    cmp: ?core.history.merge.Diff = null,
+    plan: ?core.history.merge.Plan = null,
 
     fn init(gpa: std.mem.Allocator) !F {
         Clock.now = 1_765_450_000_000;
@@ -43,7 +46,14 @@ const F = struct {
         v.hist.tz_offset_ms = 0;
         return .{ .gpa = gpa, .p = p, .h = .{ .clock = Clock.f }, .v = v, .arena = std.heap.ArenaAllocator.init(gpa) };
     }
+    fn closeCmp(f: *F) void {
+        if (f.cmp) |*d| d.deinit();
+        f.cmp = null;
+        if (f.plan) |*x| x.deinit();
+        f.plan = null;
+    }
     fn deinit(f: *F) void {
+        f.closeCmp();
         if (f.g) |*g| g.deinit();
         f.reqs.deinit(f.gpa);
         f.v.deinit();
@@ -52,6 +62,8 @@ const F = struct {
         f.arena.deinit();
     }
     fn sync(f: *F) !void {
+        f.v.hist.cmp = if (f.cmp) |*d| d else null;
+        f.v.hist.plan = if (f.plan) |*x| x else null;
         if (f.g) |*g| if (g.gen == f.h.gen and g.nodes.len == f.h.nodeCount()) {
             f.v.hist.graph = if (f.h.tree != null) g else null;
             return;
@@ -71,7 +83,7 @@ const F = struct {
             .undo => _ = try f.h.undo(f.gpa, &f.p),
             .redo => _ = try f.h.redo(f.gpa, &f.p),
             .history => |x| {
-                try f.reqs.append(f.gpa, .{ .history = .{ .op = x.op, .node = x.node, .branch = x.branch, .name = try a.dupe(u8, x.name) } });
+                try f.reqs.append(f.gpa, .{ .history = .{ .op = x.op, .node = x.node, .node_b = x.node_b, .branch = x.branch, .name = try a.dupe(u8, x.name), .choices = try a.dupe(u8, x.choices) } });
                 try f.nav(x);
             },
             else => try f.reqs.append(f.gpa, r),
@@ -93,6 +105,28 @@ const F = struct {
             .fork => _ = try h.forkAt(f.gpa, &f.p, head_or(h, x.node), x.name),
             .name => try h.nameNode(f.gpa, &f.p, head_or(h, x.node), x.name),
             .rename_branch => try h.renameBranch(f.gpa, x.branch, x.name),
+            .compare => {
+                f.closeCmp();
+                f.cmp = try h.compare(f.gpa, &f.p, head_or(h, x.node), x.node_b);
+            },
+            .merge_plan => {
+                if (f.plan) |*o| o.deinit();
+                f.plan = try h.mergePlan(f.gpa, &f.p, x.node_b);
+            },
+            .pick_plan => {
+                if (f.plan) |*o| o.deinit();
+                f.plan = try h.pickPlan(f.gpa, &f.p, if (x.node == std.math.maxInt(u32)) h.parentOf(x.node_b) else x.node, x.node_b);
+            },
+            .apply_plan => {
+                const pl = &f.plan.?;
+                const take = try f.gpa.alloc(bool, pl.conflicts.len);
+                defer f.gpa.free(take);
+                for (take, 0..) |*t, i| t.* = i < x.choices.len and x.choices[i] == 't';
+                _ = try h.applyPlan(f.gpa, &f.p, pl, take);
+                f.closeCmp();
+            },
+            .close_compare => f.closeCmp(),
+            .ab_render, .ab_select, .ab_play, .ab_stop => {},
         }
     }
     fn edits(f: *F, n: usize) !void {
@@ -345,4 +379,100 @@ test "history panel: an empty project says so; a 3000-step history stays within 
     // fit: every step is inside the canvas width
     const g = f.v.hist.graph.?;
     try testing.expect(hu.xOf(&f.v.hist, g.x_max_ms) <= f.v.hist.canvas_w);
+}
+
+test "history panel H4: B selection, Compare (mini arrangement + list), Merge with Mine / Theirs, Pick; ⌘Z; golden" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try setup(&f);
+    f.h.setProjectName("Song");
+    const gpa = f.gpa;
+    const bass = (try f.h.do(gpa, &f.p, .{ .add_track = .{ .name = core.Name.from("Bass") } }, 0)).created;
+    const drums = (try f.h.do(gpa, &f.p, .{ .add_track = .{ .name = core.Name.from("Drums") } }, 0)).created;
+    const clip = (try f.h.do(gpa, &f.p, .{ .add_clip = .{ .track = bass, .media = 1, .start = 0, .length = 705_600, .name = core.Name.from("Verse") } }, 0)).created;
+    const base = f.h.headNode();
+    _ = try f.h.do(gpa, &f.p, .{ .set_track_gain = .{ .track = bass, .db = -6 } }, 0);
+    _ = try f.h.do(gpa, &f.p, .{ .set_clip_gain = .{ .clip = clip, .db = -3 } }, 0);
+    // a fork "Idea" from base: two conflicting edits, a rename and an EQ
+    _ = try f.h.forkAt(gpa, &f.p, base, "Idea");
+    f.h.clearPanelUndo(gpa);
+    _ = try f.h.do(gpa, &f.p, .{ .set_track_gain = .{ .track = bass, .db = -2 } }, 0);
+    _ = try f.h.do(gpa, &f.p, .{ .rename_track = .{ .track = drums, .name = core.Name.from("Perc") } }, 0);
+    const rename_step = f.h.headNode();
+    _ = try f.h.do(gpa, &f.p, .{ .set_clip_gain = .{ .clip = clip, .db = -9 } }, 0);
+    _ = try f.h.do(gpa, &f.p, .{ .move_clip = .{ .clip = clip, .track = bass, .start = 705_600 } }, 0);
+    _ = try f.h.do(gpa, &f.p, .{ .add_device = .{ .track = drums, .kind = .eq } }, 0);
+    const idea_tip = f.h.headNode();
+    try f.h.switchBranch(gpa, &f.p, 0);
+    f.h.clearPanelUndo(gpa);
+    try f.open();
+    const main_tip = f.h.headNode();
+    // Compare is disabled until B is chosen
+    try testing.expect(std.mem.indexOf(u8, f.v.lk.byId("history.compare", null).?.o.states, "disabled") != null);
+    // "B", then a click on the fork's tip: B, no jump
+    try f.click("history.set_b", null);
+    try f.click("history.node", idea_tip);
+    try testing.expectEqual(main_tip, f.h.headNode());
+    try testing.expectEqual(idea_tip, f.v.hist.sel_b);
+    try f.click("history.compare", null);
+    try f.frame();
+    try testing.expect(f.cmp != null);
+    try testing.expect(f.rectOf("history.compare_view") != null);
+    try testing.expect(f.rectOf("history.mini") != null);
+    try testing.expect(f.rectIdx("history.change", 0) != null);
+    try testing.expect(f.rectOf("history.ab.render") != null);
+    try f.golden("compare");
+    // Merge: two conflicts; take theirs for the first (the clip gain), mine for the track gain
+    try f.click("history.merge", null);
+    try f.frame();
+    try testing.expect(f.plan != null);
+    try testing.expectEqual(@as(usize, 2), f.plan.?.conflicts.len);
+    try f.click("history.conflict.theirs", 0);
+    try testing.expect(f.v.hist.take[0] and !f.v.hist.take[1]);
+    try f.golden("merge-plan");
+    try f.click("history.plan.apply", null);
+    try f.frame();
+    try testing.expect(f.plan == null);
+    const m = f.h.headNode();
+    try testing.expectEqual(idea_tip, f.h.tree.?.nodes.items[m].merge);
+    try testing.expectEqualStrings("Perc", f.p.tracks.items[f.p.trackIndex(drums).?].name.slice());
+    try testing.expectEqual(@as(f32, -6), f.p.tracks.items[f.p.trackIndex(bass).?].gain_db);
+    const tr = &f.p.tracks.items[f.p.trackIndex(bass).?];
+    try testing.expectEqual(@as(f32, -9), tr.clips.items[0].gain_db);
+    try testing.expectEqual(@as(i64, 705_600), tr.clips.items[0].start);
+    try testing.expect(f.v.hist.graph.?.nodes[m].flags & G.Flag.merge != 0);
+    // ⌘Z: the whole merge
+    try f.key(.z, .{ .cmd = true });
+    try testing.expectEqual(main_tip, f.h.headNode());
+    try testing.expectEqualStrings("Drums", f.p.tracks.items[f.p.trackIndex(drums).?].name.slice());
+    // Pick one action (B = the rename, an action inside the fork: its own change only)
+    try f.click("history.fit", null);
+    try f.click("history.set_b", null); // the next click is B (replacing the old one)
+    try f.click("history.node", rename_step);
+    try testing.expectEqual(rename_step, f.v.hist.sel_b);
+    try f.click("history.pick", null);
+    try f.frame();
+    try testing.expectEqual(core.history.merge.Mode.pick, f.plan.?.mode);
+    try testing.expectEqual(@as(usize, 0), f.plan.?.conflicts.len);
+    try f.click("history.plan.apply", null);
+    try testing.expectEqualStrings("Perc", f.p.tracks.items[f.p.trackIndex(drums).?].name.slice());
+    try testing.expectEqual(@as(usize, 0), f.p.tracks.items[f.p.trackIndex(drums).?].devices.items.len);
+    try testing.expectEqual(@as(f32, -6), f.p.tracks.items[f.p.trackIndex(bass).?].gain_db);
+    try f.key(.z, .{ .cmd = true });
+    try testing.expectEqualStrings("Drums", f.p.tracks.items[f.p.trackIndex(drums).?].name.slice());
+    // B = the fork's tip (a milestone): Pick takes its segment (the actions since the milestone
+    // before it on that line: here the branch's first step)
+    try f.click("history.set_b", null);
+    try f.click("history.set_b", null); // pressed again: no B (and not armed)
+    try testing.expect(f.v.hist.sel_b == std.math.maxInt(u32) and !f.v.hist.picking_b);
+    try f.click("history.set_b", null);
+    try f.click("history.node", idea_tip);
+    try f.click("history.pick", null);
+    try f.frame();
+    try testing.expectEqual(hu.pickFrom(f.v.hist.graph.?, idea_tip), f.plan.?.base);
+    try testing.expect(f.plan.?.base != f.h.parentOf(idea_tip));
+    try testing.expectEqual(@as(usize, 1), f.plan.?.conflicts.len); // the clip gain (Bass −2 is before the segment)
+    try f.click("history.plan.cancel", null);
+    try testing.expect(f.plan == null);
+    try testing.expectEqual(@as(u32, 0), f.v.lk.duplicates);
 }

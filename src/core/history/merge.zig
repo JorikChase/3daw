@@ -402,7 +402,7 @@ pub fn prettyKind(kind: []const u8) []const u8 {
     return kind;
 }
 
-/// "Clip “Verse”", "Device EQ on “Bass”", "Note 41 in “Lead”" (names looked up in `docs`).
+/// "Clip "Verse"", "Device EQ on "Bass"", "Note 41 in "Lead"" (names looked up in `docs`).
 pub fn entityLabel(a: Allocator, docs: []const *const Doc, map: []const u8) ![]const u8 {
     const kind = kindOf(map);
     if (std.mem.eql(u8, map, "project")) return "Project";
@@ -417,7 +417,7 @@ pub fn entityLabel(a: Allocator, docs: []const *const Doc, map: []const u8) ![]c
         name = if (pn.len > 0) pn else getStr(m, "kind");
     }
     const id = idOf(map) orelse 0;
-    const own = if (name.len > 0) try std.fmt.allocPrint(a, "{s} “{s}”", .{ prettyKind(kind), name }) else if (std.mem.eql(u8, kind, "media")) "Media" else try std.fmt.allocPrint(a, "{s} {d}", .{ prettyKind(kind), id });
+    const own = if (name.len > 0) try std.fmt.allocPrint(a, "{s} \"{s}\"", .{ prettyKind(kind), name }) else if (std.mem.eql(u8, kind, "media")) "Media" else try std.fmt.allocPrint(a, "{s} {d}", .{ prettyKind(kind), id });
     if (std.mem.eql(u8, kind, "track")) return own;
     // where it lives
     if (ownerTrack(docs, m)) |tid| {
@@ -425,7 +425,7 @@ pub fn entityLabel(a: Allocator, docs: []const *const Doc, map: []const u8) ![]c
         const tmap = std.fmt.bufPrint(&tb, "track:{d}", .{tid}) catch return own;
         for (docs) |d| if (d.maps.getPtr(tmap)) |tm| {
             const tn = getStr(tm, "name");
-            if (tn.len > 0) return std.fmt.allocPrint(a, "{s} on “{s}”", .{ own, tn });
+            if (tn.len > 0) return std.fmt.allocPrint(a, "{s} on \"{s}\"", .{ own, tn });
         };
     }
     return own;
@@ -455,7 +455,7 @@ fn ownerTrack(docs: []const *const Doc, m_in: ?*const Map) ?u64 {
     return null;
 }
 
-/// A value for people: `-6`, `on`, `“Bass”`, `none`, `12 B of data`.
+/// A value for people: `-6`, `on`, `"Bass"`, `none`, `12 B of data`.
 pub fn fmtValue(a: Allocator, raw: ?[]const u8) ![]const u8 {
     const r0 = raw orelse return "(none)";
     var r: schema.Reader = .{ .b = r0 };
@@ -473,7 +473,7 @@ pub fn fmtValue(a: Allocator, raw: ?[]const u8) ![]const u8 {
             }
             break :blk s[0..e];
         },
-        .str => |s| std.fmt.allocPrint(a, "“{s}”", .{s}),
+        .str => |s| std.fmt.allocPrint(a, "\"{s}\"", .{s}),
         .bytes => |b| std.fmt.allocPrint(a, "{d} B of data", .{b.len}),
     };
 }
@@ -496,7 +496,7 @@ pub const Conflict = struct {
     map: []const u8,
     /// The field (`field`), "" (`entity`, `list`).
     key: []const u8,
-    /// For people: "Clip “Verse” on “Bass” · gain db".
+    /// For people: "Clip "Verse" on "Bass" · gain db".
     label: []const u8,
     base: []const u8,
     ours: []const u8,
@@ -513,9 +513,11 @@ pub const Plan = struct {
     base: u32,
     ours: u32,
     theirs: u32,
-    /// Changes that apply without a question (op batch) and how many fields/lists they touch.
+    /// Changes that apply without a question (op batch): how many entities / order lists they
+    /// change, and how many fields.
     auto_ops: []const u8 = &.{},
     auto_count: usize = 0,
+    auto_fields: usize = 0,
     /// What they are, for people (the first `max_labels`).
     auto_labels: []const []const u8 = &.{},
     conflicts: []Conflict = &.{},
@@ -544,7 +546,7 @@ pub const Plan = struct {
 
     /// Nothing to bring over (theirs is already contained, or changed nothing ours lacks).
     pub fn empty(p: *const Plan) bool {
-        return p.auto_count == 0 and p.conflicts.len == 0;
+        return p.auto_count == 0 and p.auto_fields == 0 and p.conflicts.len == 0;
     }
 };
 
@@ -592,7 +594,8 @@ pub fn plan(t: *Tree, mode: Mode, base: u32, theirs: u32) !Plan {
         if (mapEq(om, bm)) {
             // only theirs changed it: theirs, whole
             const k = try opsWholeMap(a, &auto, map, om, tm);
-            pl.auto_count += k;
+            pl.auto_fields += k;
+            pl.auto_count += @intFromBool(k > 0);
             if (k > 0 and labels.items.len < Plan.max_labels) try labels.append(a, try autoLabel(a, &docs, map, om, tm));
             continue;
         }
@@ -624,7 +627,7 @@ pub fn plan(t: *Tree, mode: Mode, base: u32, theirs: u32) !Plan {
             if (rawEql(vt, vb) or rawEql(vo, vt)) continue;
             if (rawEql(vo, vb)) {
                 if (vt) |v| try opS(a, &auto, map, k, v) else try opD(a, &auto, map, k);
-                pl.auto_count += 1;
+                pl.auto_fields += 1;
                 touched = true;
                 continue;
             }
@@ -641,6 +644,7 @@ pub fn plan(t: *Tree, mode: Mode, base: u32, theirs: u32) !Plan {
                 .ops_theirs = ot.items,
             });
         }
+        pl.auto_count += @intFromBool(touched);
         if (touched and labels.items.len < Plan.max_labels) try labels.append(a, try std.fmt.allocPrint(a, "{s} changed", .{try entityLabel(a, &docs, map)}));
     }
 
@@ -704,7 +708,7 @@ fn autoLabel(a: Allocator, docs: []const *const Doc, map: []const u8, om: ?*cons
 }
 
 fn listLabel(a: Allocator, docs: []const *const Doc, list: []const u8) ![]const u8 {
-    // "order:clips:12" → "Order of clips on “Bass”"
+    // "order:clips:12" → "Order of clips on "Bass""
     var it = std.mem.splitScalar(u8, list, ':');
     _ = it.next();
     const what = it.next() orelse "items";
@@ -714,7 +718,7 @@ fn listLabel(a: Allocator, docs: []const *const Doc, list: []const u8) ![]const 
         const tm = std.fmt.bufPrint(&b, "track:{s}", .{o}) catch "";
         for (docs) |d| if (d.maps.getPtr(tm)) |m| {
             const tn = getStr(m, "name");
-            if (tn.len > 0) return std.fmt.allocPrint(a, "Order of {s} on “{s}”", .{ what, tn });
+            if (tn.len > 0) return std.fmt.allocPrint(a, "Order of {s} on \"{s}\"", .{ what, tn });
         };
     }
     return std.fmt.allocPrint(a, "Order of {s}", .{what});
@@ -808,16 +812,29 @@ pub fn compare(t: *Tree, a_id: u32, b_id: u32) !Diff {
     const a = df.arena.allocator();
     var da = try docAt(t, a_id);
     defer da.deinit();
-    var db = try docAt(t, b_id);
-    defer db.deinit();
-    const docs = [_]*const Doc{ &db, &da };
+    var db0 = try docAt(t, b_id);
+    defer db0.deinit();
+    // two lines that both created entities since they parted count ids from the same point:
+    // B's new ones are renumbered as a merge would, so two different clips never pair up
+    var db_r: ?Doc = null;
+    defer if (db_r) |*x| x.deinit();
+    if (!try contains(t, gpa, a_id, b_id) and !try contains(t, gpa, b_id, a_id)) {
+        const base = try mergeBase(t, gpa, a_id, b_id);
+        const lo = t.nodes.items[base].next_id;
+        if (lo > 0 and da.next_id > lo and db0.next_id > lo) {
+            var rm: Remap = .{ .lo = lo, .hi = db0.next_id, .off = da.next_id - lo };
+            db_r = try remapDoc(gpa, &db0, &rm);
+        }
+    }
+    const db: *const Doc = if (db_r) |*x| x else &db0;
+    const docs = [_]*const Doc{ db, &da };
     var items: std.ArrayList(Item) = .empty;
     var boxes: std.ArrayList(Box) = .empty;
     var rows: std.ArrayList(Row) = .empty;
     var row_of: std.AutoHashMapUnmanaged(u64, usize) = .empty;
 
     // rows: B's track order, then A's tracks B lacks
-    for ([_]*const Doc{ &db, &da }) |d| {
+    for ([_]*const Doc{ db, &da }) |d| {
         const ids = try parseList(a, d.lists.get("order:tracks"));
         var all: std.ArrayList(u64) = .empty;
         try all.appendSlice(a, ids);
@@ -839,7 +856,7 @@ pub fn compare(t: *Tree, a_id: u32, b_id: u32) !Diff {
         }
     }
 
-    const names = try sortedMapNames(gpa, &.{ &da, &db });
+    const names = try sortedMapNames(gpa, &.{ &da, db });
     defer gpa.free(names);
     for (names) |map| {
         const ma = da.maps.getPtr(map);
@@ -904,7 +921,7 @@ pub fn compare(t: *Tree, a_id: u32, b_id: u32) !Diff {
         try items.append(a, .{ .change = ch, .cat = cat, .map = try a.dupe(u8, map), .label = try entityLabel(a, &docs, map), .track = owner, .detail = detail });
     }
     // order changes count as a change of the track list / the track
-    const lists = try sortedListNames(gpa, &.{ &da, &db });
+    const lists = try sortedListNames(gpa, &.{ &da, db });
     defer gpa.free(lists);
     for (lists) |list| {
         const la = da.lists.get(list);
