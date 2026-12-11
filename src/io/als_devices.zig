@@ -55,6 +55,12 @@ pub const Builtin = struct {
     mono: bool = false,
     bass_mono: bool = false,
     channel_mode: i64 = 1,
+    // D100: Compressor / Glue sidechain: on, the routed source (`AudioIn/Track.<id>/<tap>`), its
+    // gain (linear) and the S/C mix
+    sc_on: bool = false,
+    sc_target: []const u8 = "",
+    sc_gain: f64 = 1,
+    sc_mix: f64 = 1,
     // D100: Compressor / Glue / Delay / Reverb — their top-level manual values
     vals: [48]Val = undefined,
     n_vals: usize = 0,
@@ -98,6 +104,13 @@ pub fn field(b: *Builtin, rel: []const []const u8, value: ?[]const u8) void {
             }
         },
         .compressor, .glue, .delay, .reverb, .limiter, .saturator, .midi_pitch, .midi_note_length => {
+            if ((b.kind == .compressor or b.kind == .glue) and R >= 3 and eq(rel[0], "SideChain")) {
+                if (R == 3 and eq(rel[1], "OnOff") and eq(rel[2], "Manual")) b.sc_on = yes(value);
+                if (R == 3 and eq(rel[1], "DryWet") and eq(rel[2], "Manual")) b.sc_mix = num(value);
+                if (R == 4 and eq(rel[1], "RoutedInput") and eq(rel[2], "Routable") and eq(rel[3], "Target")) b.sc_target = value orelse "";
+                if (R == 4 and eq(rel[1], "RoutedInput") and eq(rel[2], "Volume") and eq(rel[3], "Manual")) b.sc_gain = num(value);
+                return;
+            }
             if (R != 2 or !eq(rel[1], "Manual") or b.n_vals == b.vals.len) return;
             const v = value orelse return;
             const x: f64 = if (eq(v, "true")) 1 else if (eq(v, "false")) 0 else num(v);
@@ -453,6 +466,17 @@ pub fn liveParam(kind: core.project.DeviceKind, param: u32, real: f64) ?LivePara
     }
 }
 
+/// D100: a sidechain source `AudioIn/Track.<id>/<tap>` → (Live track id, tap), or null for
+/// anything else (no input, an external input, a return or the main track).
+pub fn sidechainSource(target: []const u8) ?struct { i64, []const u8 } {
+    const pre = "AudioIn/Track.";
+    if (!std.mem.startsWith(u8, target, pre)) return null;
+    const rest = target[pre.len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+    const id = std.fmt.parseInt(i64, rest[0..slash], 10) catch return null;
+    return .{ id, rest[slash + 1 ..] };
+}
+
 /// The 3DAW device a mapped Live device becomes.
 pub fn deviceKind(k: Kind) ?core.project.DeviceKind {
     return switch (k) {
@@ -550,4 +574,12 @@ test "D100: Compressor, Glue, Delay and Reverb settings map onto 3DAW's devices"
     ps = fxParams(&r, &buf);
     try testing.expectEqual(@as(f32, 2.5), Find.f(ps, F.reverb.space).?);
     try testing.expectApproxEqAbs(@as(f32, 0.4), Find.f(ps, F.reverb.mix).?, 1e-6);
+}
+
+test "D100: sidechain sources" {
+    const a = sidechainSource("AudioIn/Track.22/PostFxOut").?;
+    try testing.expectEqual(@as(i64, 22), a[0]);
+    try testing.expectEqualStrings("PostFxOut", a[1]);
+    try testing.expect(sidechainSource("AudioIn/External/S0") == null);
+    try testing.expect(sidechainSource("AudioIn/None") == null);
 }

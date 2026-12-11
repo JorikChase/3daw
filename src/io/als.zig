@@ -119,6 +119,9 @@ pub const Counts = struct {
     midi_effects_played: usize = 0,
     /// D100: Live Compressor / Glue / Delay / Reverb / Limiter / Saturator imported as 3DAW devices.
     builtins_mapped: usize = 0,
+    /// D100: their sidechains keyed from another track (and those that could not be).
+    sidechains_imported: usize = 0,
+    sidechains_dropped: usize = 0,
     /// VST3/AU plug-ins imported onto group or return tracks.
     bus_plugins: usize = 0,
     /// Arrangement audio clips found in the set.
@@ -1143,6 +1146,8 @@ const Builder = struct {
     made_media_dir: bool = false,
     /// M4: Live built-ins with no mapping, by device tag → count.
     skipped: std.StringArrayHashMapUnmanaged(usize) = .empty,
+    /// D100: compressors keyed from another track, resolved once every track exists.
+    sidechains: std.ArrayList(struct { dev: core.Id, track: []const u8, target: []const u8, gain: f64, mix: f64 }) = .empty,
 
     fn cmd(b: *Builder, c: core.Command) !core.Id {
         return (b.p.apply(b.gpa, c) catch |e| switch (e) {
@@ -1220,6 +1225,7 @@ const Builder = struct {
         }
         try b.mixer(set, ids);
         try b.mainTrack(&set.main);
+        try b.keySidechains(set, ids);
         b.report.missing = b.missing.items;
         b.report.plugins = b.plugins.items;
         b.report.states = b.states.items;
@@ -1268,6 +1274,7 @@ const Builder = struct {
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
         if (c.device_automation_imported > 0) try b.line("{d} device-parameter automations imported as lanes", .{c.device_automation_imported});
+        if (c.sidechains_imported > 0) try b.line("{d} compressor sidechains keyed from their tracks", .{c.sidechains_imported});
         if (c.midi_effects_kept > 0) try b.line("{d} Live MIDI effects kept as placeholders ({d} played: Pitch, Note Length; the others pass notes through unchanged)", .{ c.midi_effects_kept, c.midi_effects_played });
         if (c.device_automation_kept > 0) try b.line("{d} automations of Live devices kept with their placeholders (exported back to Live)", .{c.device_automation_kept});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
@@ -1585,6 +1592,38 @@ const Builder = struct {
         if (m.devices.items.len > 0 or db != 0) try b.line("Main track: {d:.1} dB, {d} device(s) from Live's Main", .{ db, m.devices.items.len });
     }
 
+    /// D100: Live Compressor / Glue sidechains keyed from another track → 3DAW's compressor key
+    /// (that track's post-chain signal = Live's "Post FX" tap). Other taps are keyed the same
+    /// way and reported; S/C gain and mix other than unity are reported.
+    fn keySidechains(b: *Builder, set: *const SetX, ids: []const ?core.Id) !void {
+        const counts = &b.report.counts;
+        for (b.sidechains.items) |sc| {
+            const src = plug.builtin.sidechainSource(sc.target) orelse {
+                counts.sidechains_dropped += 1;
+                try b.line("compressor on \"{s}\": sidechain from {s} not imported (keyed from its own input)", .{ sc.track, if (sc.target.len > 0) sc.target else "nothing" });
+                continue;
+            };
+            const key = for (set.tracks.items, ids) |*t, id| {
+                if (t.live_id == src[0]) break id;
+            } else null;
+            const kid = key orelse {
+                counts.sidechains_dropped += 1;
+                try b.line("compressor on \"{s}\": its sidechain track was not imported (keyed from its own input)", .{sc.track});
+                continue;
+            };
+            if (b.p.apply(b.gpa, .{ .set_sidechain = .{ .device = sc.dev, .track = kid } })) |_| {
+                counts.sidechains_imported += 1;
+            } else |e| {
+                if (e == error.OutOfMemory) return e;
+                counts.sidechains_dropped += 1;
+                try b.line("compressor on \"{s}\": sidechain refused ({s})", .{ sc.track, @errorName(e) });
+                continue;
+            }
+            if (!std.mem.eql(u8, src[1], "PostFxOut")) try b.line("compressor on \"{s}\": sidechain tap {s} keyed post-FX", .{ sc.track, src[1] });
+            if (@abs(sc.gain - 1) > 1e-4 or @abs(sc.mix - 1) > 1e-4) try b.line("compressor on \"{s}\": sidechain gain/mix not imported (unity used)", .{sc.track});
+        }
+    }
+
     /// Group membership and sends, once every track exists. `ids[i]` = the core track made
     /// for `set.tracks[i]` (null: skipped, e.g. MIDI).
     fn mixer(b: *Builder, set: *const SetX, ids: []const ?core.Id) !void {
@@ -1687,6 +1726,7 @@ const Builder = struct {
                 }
                 if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
                 counts.builtins_mapped += 1;
+                if (bi.sc_on) try b.sidechains.append(b.ar, .{ .dev = dev, .track = try b.ar.dupe(u8, track_name), .target = try b.ar.dupe(u8, bi.sc_target), .gain = bi.sc_gain, .mix = bi.sc_mix });
                 try b.deviceAutomation(tid, tr, di, d, dev, plug.builtin.deviceKind(bi.kind).?);
             },
             .none, .midi_pitch, .midi_note_length => if (d.format == .none) {
@@ -3168,4 +3208,25 @@ test "D100: device-parameter automation: EQ Eight / Glue lanes, Utility folded i
     try testing.expect(std.mem.indexOf(u8, state, live_envelopes_mark) != null);
     try testing.expect(std.mem.indexOf(u8, state, "<PointeeId Value=\"401\"/>") != null);
     try testing.expect(std.mem.indexOf(u8, state, "<PointeeId Value=\"133\"/>") == null);
+}
+
+test "D100: a Glue keyed from another track's Post FX imports as a sidechained compressor" {
+    const gpa = testing.allocator;
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks>
+        \\<AudioTrack Id="15"><Name><EffectiveName Value="Bed"/></Name><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer><DeviceChain><Devices>
+        \\<GlueCompressor Id="0"><On><Manual Value="true"/></On><Threshold><Manual Value="-17"/></Threshold>
+        \\<SideChain><OnOff><Manual Value="true"/></OnOff><RoutedInput><Routable><Target Value="AudioIn/Track.22/PostFxOut"/></Routable><Volume><Manual Value="1"/></Volume></RoutedInput><DryWet><Manual Value="1"/></DryWet></SideChain></GlueCompressor>
+        \\<Compressor2 Id="1"><On><Manual Value="true"/></On><SideChain><OnOff><Manual Value="true"/></OnOff><RoutedInput><Routable><Target Value="AudioIn/External/S0"/></Routable></RoutedInput></SideChain></Compressor2>
+        \\</Devices></DeviceChain></DeviceChain></AudioTrack>
+        \\<AudioTrack Id="22"><Name><EffectiveName Value="Vocal"/></Name><DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer></DeviceChain></AudioTrack>
+        \\</Tracks><MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r = try importAlsBytes(gpa, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only });
+    defer r.deinit(gpa);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.sidechains_imported);
+    try testing.expectEqual(@as(usize, 1), r.report.counts.sidechains_dropped);
+    const bed = &r.project.tracks.items[0];
+    try testing.expectEqual(r.project.tracks.items[1].id, bed.devices.items[0].sidechain);
+    try testing.expectEqual(core.project.none, bed.devices.items[1].sidechain);
 }
