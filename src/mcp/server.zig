@@ -489,6 +489,74 @@ const hand_tools = [_]Hand{
             return .{ .dialog_answer = .{ .paths = a.paths } };
         }
     }.f),
+    // ---- R27 H3: the History panel (docs/tests/history-panel/report.md)
+    hand("history_get", "History graph", "R27/D131: the project's history as the History panel draws it: branches (the project's own line, every Save As, every Save a Copy, every fork: name, kind, base node, tip node, current), milestones (saves, named versions, Save As / copy points, app sessions, recoveries, forks, merges, the head), lanes (one per line through the DAG; unnamed side lines are undone steps edited past) and the folded runs of actions between milestones. all=true also lists every node (id, parent, lane, label, time).", struct {
+        all: bool = false,
+        pub const docs = .{ .all = "List every node too (large histories: thousands)." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .get, .all = a.all } };
+        }
+    }.f),
+    hand("history_jump", "Jump in history", "The project becomes the state at history node `node` (any node, on any branch). The next edit continues from there; from a node no branch reaches, it starts a new branch \"Fork n\". project_undo right after a jump jumps back (panel actions undo like Photoshop's History). Returns the graph summary.", struct {
+        node: u32,
+        pub const docs = .{ .node = "Node id (history_get)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .jump, .node = a.node } };
+        }
+    }.f),
+    hand("history_travel", "Travel in time order", "⌥⌘Z / ⇧⌥⌘Z: the state recorded just before (back) or after (forward) the current one, in time order across every branch (Vim's g- / g+), so steps undone and edited past are reachable. Error at either end.", struct {
+        forward: bool = false,
+        pub const docs = .{ .forward = "false = back (⌥⌘Z), true = forward (⇧⌥⌘Z)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = if (a.forward) .forward else .back } };
+        }
+    }.f),
+    hand("history_branch", "Switch / rename a branch", "Make a branch current (the project goes to its tip), or rename it (`rename` set). `branch` = index or name (history_get).", struct {
+        branch: []const u8,
+        rename: ?[]const u8 = null,
+        pub const docs = .{ .branch = "Branch index (\"0\") or name.", .rename = "New name (then the branch is only renamed, not switched to)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            if (a.rename) |n| return .{ .history = .{ .op = .rename_branch, .branch = a.branch, .name = n } };
+            return .{ .history = .{ .op = .switch_branch, .branch = a.branch } };
+        }
+    }.f),
+    hand("history_fork", "Fork from a node", "Start a named branch at `node` (default: the current state) and continue there; the next edit grows the branch, every other branch keeps its steps.", struct {
+        node: ?u32 = null,
+        name: []const u8 = "",
+        pub const docs = .{ .node = "Node id; omitted = the current state.", .name = "Branch name; empty = \"Fork n\"." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .fork, .node = a.node, .name = a.name } };
+        }
+    }.f),
+    hand("history_name", "Name a version", "Name the state at `node` (default: the current one) as a version: a milestone on the timeline. An empty name removes it.", struct {
+        node: ?u32 = null,
+        name: []const u8,
+        pub const docs = .{ .node = "Node id; omitted = the current state.", .name = "Version name (48 bytes at most)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .name, .node = a.node, .name = a.name } };
+        }
+    }.f),
+    hand("project_save_copy", "Save a Copy", "D131: write a copy of the current state to `path` (a new name.3daw folder: project + media, no history) and record it as a branch of this project's history (named after the copy); the project stays where it is. Save As (project_save to another folder) is a branch too: the project continues as the new name.", struct {
+        path: []const u8,
+        pub const docs = .{ .path = "Absolute path of the copy's name.3daw folder." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .save_copy, .path = a.path } };
+        }
+    }.f),
+    hand("history_panel", "Show / hide the History panel", "Show (true) or hide (false) the History panel (a dockable area; closed by default; ⇧⌘H, the workspace menu, ⇧Space \"History\"). Omitted = toggle. Returns {shown}.", struct {
+        show: ?bool = null,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .panel, .show = a.show } };
+        }
+    }.f),
     hand("recovery_answer", "Answer the crash-recovery offer", "D119: recover (or discard) the unsaved work of a crashed session that `status_get.project.offer` names, as the recovery dialog's buttons do. R27: the work comes back with its whole undo history, at its newest complete step. Error when nothing is offered.", struct {
         recover: bool = true,
         pub const docs = .{ .recover = "true = Recover, false = Discard." };

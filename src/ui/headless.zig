@@ -51,6 +51,7 @@ test {
     _ = @import("settings_test.zig"); // R25 settings menus + Audio panel
     _ = @import("devtools/panels.zig"); // Inspector, Command line, System log
     _ = @import("devtools_test.zig");
+    _ = @import("history_test.zig"); // R27 H3 History panel
     _ = @import("settings_menu.zig");
     _ = @import("responsive_test.zig");
     _ = anim;

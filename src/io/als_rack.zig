@@ -2,7 +2,7 @@
 //!
 //! Clean-room (D2, D25): only the XML the set stores is read (the device's own element, kept in
 //! `DevX.raw`); the meaning of each value follows Live's manual and was calibrated black-box on
-//! renders of our own test notes and signals (docs/tests/render-parity/report.md §3d).
+//! renders of our own test notes and signals (docs/tests/render-parity/report.md §3e).
 //!
 //! - A tiny DOM (`Node`) over one device element: tag, `Value` attribute, raw byte range.
 //! - `flatten`: an Instrument Rack whose chains hold only Simplers (any nesting, any key/velocity
@@ -114,7 +114,7 @@ fn faderPos(db: f64) f64 {
 }
 
 /// How a macro sweeps a parameter between its mapping's Min and Max (Live maps in the control's
-/// own display space): measured on Live 12.2.7 (§3d) — envelope/time controls geometrically
+/// own display space): measured on Live 12.2.7 (§3e) — envelope/time controls geometrically
 /// (Release 50 … 8000 ms at 60/127 → 550 ms), mixer volumes along the fader, the rest linearly.
 const Curve = enum { linear, geometric, fader };
 
@@ -128,7 +128,7 @@ fn curveOf(tag: []const u8, parent: []const u8) Curve {
 /// Channel 16, controller = macro index) of its enclosing rack gets the value that macro gives
 /// it, written into its `Manual`. A rack's own macros may be mapped to the outer rack's, so racks
 /// resolve outside in. Switches use the mapping's `MidiCCOnOffThresholds` (Min ≤ Max: on inside
-/// [Min, Max]; Min > Max: off inside [Max, Min]) — measured on Live 12.2.7 (§3d).
+/// [Min, Max]; Min > Max: off inside [Max, Min]) — measured on Live 12.2.7 (§3e).
 pub fn applyMacros(ar: std.mem.Allocator, root: *Node) !void {
     try macroWalk(ar, root, null, "");
 }
@@ -499,7 +499,7 @@ pub const VelMap = struct {
 
 /// Live MidiVelocity with Drive = Compand = −0.165 (the Grand Piano preset's default "Soft /
 /// Hard" macro), no randomness, full ranges: velocity 1 … 127 → the velocity Live plays (float),
-/// recorded from Live 12.2.7's output on our own notes (§3d). Other curves are not modelled yet.
+/// recorded from Live 12.2.7's output on our own notes (§3e). Other curves are not modelled yet.
 const gp_velocity_curve = [127]f32{
     1.992, 1.992, 1.992, 1.992, 2.074, 2.497, 2.965, 3.471, 4.013, 4.588,
     5.193, 5.827, 6.488, 7.175, 7.885, 8.617, 9.372, 10.146, 10.939, 11.750,
@@ -558,7 +558,7 @@ pub fn samplerParams(s: *const Simpler, out: *[32][2]f32) []const [2]f32 {
     put(out, &n, F.rr, 0);
     // filter: 0 off, 1 LP 12, 2 LP 24, 3 HP 12, 4 BP 12. Live's Morph filter (type 4) at X 0,
     // 230 Hz, Vel 100 % measured transparent (the Grand Piano rack with the filter on and off
-    // differs by 0.08 LU, §3d), so Morph imports open until its law is measured
+    // differs by 0.08 LU, §3e), so Morph imports open until its law is measured
     var ft: f64 = 0;
     if (s.filter_on and s.ftype != 4) {
         ft = switch (s.ftype) {
@@ -603,7 +603,7 @@ pub fn operatorParams(ar: std.mem.Allocator, op: *const Node, out: *[64][2]f32, 
         const o = op.child(nm) orelse return error.NotFlat;
         const coarse = o.manual("Tune/Coarse", 1);
         const fine = o.manual("Tune/Fine", 0);
-        // Coarse 0 is the 0.5 ratio; Fine scales it by 1 + Fine/1000 (measured, §3d: Coarse 2
+        // Coarse 0 is the 0.5 ratio; Fine scales it by 1 + Fine/1000 (measured, §3e: Coarse 2
         // Fine 370 plays at 2.74 × the note)
         const ratio = (if (coarse < 0.5) 0.5 else coarse) * (1 + fine / 1000);
         put(out, &n, F.op(i, F.on), o.manual("IsOn", 1));

@@ -533,7 +533,26 @@ pub const Request = union(enum) {
     dt_share: struct { panel: DtPanel, note: []const u8, content: []const u8, screenshot: bool = true },
     /// Inspector: open the source file at a line in the user's editor.
     dt_open_source: struct { file: []const u8, line: u32 },
+    /// R27 H3 History panel.
+    history: HistoryReq,
 };
+
+/// R27 H3 History panel (history_ui.zig): the shell runs these on the project history.
+pub const HistoryOp = enum(u8) {
+    /// The project becomes the state at `node` (⌘Z right after jumps back).
+    jump,
+    /// ⌥⌘Z / ⇧⌥⌘Z: the state recorded just before / after, in time order across branches.
+    chrono_back,
+    chrono_fwd,
+    /// Make branch `branch` current (the head goes to its tip).
+    switch_branch,
+    /// A new branch named `name` at `node` (empty = "Fork n"); the next edit grows it.
+    fork,
+    /// Name the version at `node` (empty = remove the name).
+    name,
+    rename_branch,
+};
+pub const HistoryReq = struct { op: HistoryOp, node: u32 = std.math.maxInt(u32), branch: u32 = std.math.maxInt(u32), name: []const u8 = "" };
 
 /// The developer panels that can Share a ticket.
 pub const DtPanel = enum(u8) { inspector, cmdline, syslog };
@@ -840,6 +859,9 @@ pub const Options = struct {
     transparent: bool = false,
     /// Non-activating floating panel (benchmarks/CI: composited even over a full-screen app).
     float_panel: bool = false,
+    /// `--offscreen`: the window exists (layout, input, offscreen screenshots) but is never
+    /// shown, activated or presented to (tests that must not bring a window to the front).
+    hidden: bool = false,
     /// Directory with `fonts/Inter-Regular.ttf`, `fonts/Inter-Medium.ttf` (see fetch-deps.sh).
     assets_dir: [:0]const u8 = "src/ui/deps",
     /// tokens.json variant used when no theme file loads ("dark" / "light").

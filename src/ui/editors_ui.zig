@@ -146,6 +146,11 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
                 else => dt.drawSyslog(v, e, b),
             }
         },
+        .history => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("history_ui.zig").draw_(v, e, b);
+        },
         .orbs => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);

@@ -20,6 +20,7 @@ const doc = @import("doc.zig");
 const store_mod = @import("store.zig");
 const tree_mod = @import("tree.zig");
 const root = @import("root.zig");
+const meta_mod = @import("meta.zig");
 const P = core.project;
 const Allocator = std.mem.Allocator;
 const Buf = doc.Buf;
@@ -45,15 +46,18 @@ pub const Refs = struct {
     saved_undo: []u32 = &.{},
     saved_redo: []u32 = &.{},
     sealed_upto: u32 = 0,
+    /// H3 (version 2): milestones and branches (owned; empty in version 1 refs).
+    meta: meta_mod.Meta = .{},
 
     pub fn deinit(r: *Refs, gpa: Allocator) void {
         for ([_][]u32{ r.undo, r.redo, r.saved_undo, r.saved_redo }) |s| gpa.free(s);
+        r.meta.deinit(gpa);
         r.* = .{};
     }
 };
 
 const refs_magic = "R27R";
-const refs_version: u32 = 1;
+const refs_version: u32 = 2;
 
 /// A stack as runs of consecutive ids (linear editing makes few runs).
 fn putRuns(gpa: Allocator, out: *Buf, ids: []const u32) !void {
@@ -83,6 +87,7 @@ pub fn encodeRefs(gpa: Allocator, r: *const Refs, out: *Buf) !void {
     try doc.putU32(gpa, out, r.saved);
     try doc.putU32(gpa, out, r.sealed_upto);
     for ([_][]const u32{ r.undo, r.redo, r.saved_undo, r.saved_redo }) |s| try putRuns(gpa, out, s);
+    try r.meta.encode(gpa, out);
     try doc.putU32(gpa, out, std.hash.Crc32.hash(out.items));
 }
 
@@ -97,7 +102,8 @@ pub fn decodeRefs(gpa: Allocator, b: []const u8) !Refs {
             return std.mem.readInt(u32, x[at.*..][0..4], .little);
         }
     }.f;
-    if (try rd(b, &p) != refs_version) return error.Corrupt;
+    const version = try rd(b, &p);
+    if (version != 1 and version != refs_version) return error.Corrupt;
     var r: Refs = .{};
     errdefer r.deinit(gpa);
     r.head = try rd(b, &p);
@@ -115,6 +121,7 @@ pub fn decodeRefs(gpa: Allocator, b: []const u8) !Refs {
         }
         dst.* = try ids.toOwnedSlice(gpa);
     }
+    if (version >= 2) r.meta = try meta_mod.Meta.decode(gpa, b, &p, b.len - 4);
     return r;
 }
 
@@ -128,6 +135,7 @@ pub fn refsOf(gpa: Allocator, h: *const root.History, out: *Buf) !void {
         .saved_undo = h.saved_undo.items,
         .saved_redo = h.saved_redo.items,
         .sealed_upto = t.sealed_upto,
+        .meta = h.meta,
     };
     try encodeRefs(gpa, &r, out);
 }
@@ -624,6 +632,7 @@ pub fn load(gpa: Allocator, dir: []const u8) !Loaded {
             for ([_][]const u32{ r.saved_undo, r.saved_redo }) |s| for (s) |x| {
                 if (x >= n) l.refs.saved = nil;
             };
+            l.refs.meta.validate(n);
         } else |_| {}
     }
     // complete nodes newer than anything the refs name: written after the last refs (a crash
@@ -667,7 +676,7 @@ pub fn load(gpa: Allocator, dir: []const u8) !Loaded {
 
 /// Undo stack for `head` from its ancestors: each ancestor whose child on the path is not a
 /// silent (outside change) node.
-fn fallbackUndo(gpa: Allocator, t: *const Tree, head: u32) ![]u32 {
+pub fn fallbackUndo(gpa: Allocator, t: *const Tree, head: u32) ![]u32 {
     var out: std.ArrayList(u32) = .empty;
     errdefer out.deinit(gpa);
     var c = head;

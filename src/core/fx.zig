@@ -659,6 +659,43 @@ const fm_specs = blk: {
     break :blk o;
 };
 
+// ---- D100: Live MIDI effects kept from an imported set (`live` plug-in placeholders) that the
+// engine also plays: their settings in `Device.fx` (`liveMidiSpecs`), applied to the track's
+// notes before its instrument (`engine/midi.zig`). Values in the units Live's `.als` stores.
+pub const live_pitch = struct {
+    pub const pitch = 0;
+    pub const lowest = 1;
+    pub const range = 2;
+    pub const played = 3;
+};
+/// `Played` (hidden): off when the device uses a setting 3DAW does not follow; then it passes
+/// notes through like the other kept MIDI effects.
+const live_pitch_specs = [_]Spec{
+    .{ .name = "Pitch", .unit = "st", .min = -128, .max = 128, .def = 0 },
+    .{ .name = "Lowest", .min = 0, .max = 127, .def = 0 },
+    .{ .name = "Range", .min = 0, .max = 127, .def = 127 },
+    .{ .name = "Played", .min = 0, .max = 1, .def = 1, .scale = .toggle, .hidden = true },
+};
+
+pub const live_note_length = struct {
+    pub const time_ms = 0;
+    pub const gate = 1;
+    pub const played = 2;
+};
+const live_note_length_specs = [_]Spec{
+    .{ .name = "Time Length", .unit = "ms", .min = 1, .max = 60000, .def = 100, .scale = .log },
+    .{ .name = "Gate", .unit = "%", .min = 1, .max = 200, .def = 100 },
+    .{ .name = "Played", .min = 0, .max = 1, .def = 1, .scale = .toggle, .hidden = true },
+};
+
+/// The settings table of a Live MIDI effect 3DAW plays (by its `.als` tag = the placeholder's
+/// uid), or null.
+pub fn liveMidiSpecs(uid: []const u8) ?[]const Spec {
+    if (std.mem.eql(u8, uid, "MidiPitcher")) return &live_pitch_specs;
+    if (std.mem.eql(u8, uid, "MidiNoteLength")) return &live_note_length_specs;
+    return null;
+}
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,

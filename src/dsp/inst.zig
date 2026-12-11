@@ -206,7 +206,7 @@ pub const Adsr = struct {
     }
 };
 
-/// D100 live-devices: how much a slope of 1 bends a Live envelope segment (fitted, §3d).
+/// D100 live-devices: how much a slope of 1 bends a Live envelope segment (fitted, §3e).
 pub const live_curve_k: f32 = 5;
 
 /// Zavalishin TPT state-variable filter (12 dB/oct), one channel.
@@ -461,7 +461,7 @@ pub const Sampler = struct {
 
     fn noteOn(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, e: Ev, x: i64) void {
         const mode: u8 = @intFromFloat(p[F.sampler.mode]);
-        // Live picks a velocity zone by the whole part of the (float) velocity (§3d)
+        // Live picks a velocity zone by the whole part of the (float) velocity (§3e)
         const v127 = e.value * 127;
         const vel7: u8 = @intFromFloat(std.math.clamp(if (p[F.sampler.live] >= 0.5) @floor(v127 + 1e-3) else @round(v127), 1, 127));
         const glide = p[F.sampler.glide] > 0;
@@ -644,7 +644,7 @@ pub const Sampler = struct {
 /// D100 live-devices: Live Simpler's velocity → volume (`amt` = Vol < Vel, 0..1): straight in dB
 /// over velocity, 0 dB at velocity 70, 50.8 dB per unit of `amt` across the range. Measured on
 /// Live 12.2.7 renders of the Grand Piano rack at Vol < Vel 0.8 (13 notes, residual ≤ 0.02 dB,
-/// §3d); proportional in `amt` is assumed (only 0 and 0.8 were measured).
+/// §3e); proportional in `amt` is assumed (only 0 and 0.8 were measured).
 pub fn liveVelGain(vel: f32, amt: f32) f32 {
     return std.math.pow(f32, 10, amt * live_vel_db * (vel - live_vel_zero) / 20);
 }

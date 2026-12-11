@@ -198,6 +198,8 @@ pub const Core = struct {
     analysis_views: std.ArrayList(T.AnalysisView) = .empty,
     analysis_state: std.ArrayList(struct { dev: core.Id, st: *dsp.analysis.State }) = .empty,
     analysis_ns: i96 = 0,
+    /// R27 H3: the History panel's graph (rebuilt when the history changed).
+    hist_graph: ?core.history.graph.Graph = null,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, project: *core.Project, history: *core.History, media: **io_mod.MediaStore, eng: *engine.Engine, host: Host) Core {
         return .{ .gpa = gpa, .io = io, .project = project, .history = history, .media = media, .eng = eng, .host = host, .eqc = .{ .gpa = gpa, .eng = eng, .io = io }, .tunec = .{ .gpa = gpa } };
@@ -205,6 +207,7 @@ pub const Core = struct {
 
     pub fn deinit(c: *Core) void {
         const gpa = c.gpa;
+        if (c.hist_graph) |*g| g.deinit();
         c.eqc.deinit();
         c.tunec.deinit();
         c.sess.deinit(gpa);
@@ -276,7 +279,7 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .browser_add_folder, .inst_preset, .file_action, .render_dialog, .track_render, .recovery, .missing_media => try h.vt.plugin(h.ctx, r),
+            .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .browser_add_folder, .inst_preset, .file_action, .render_dialog, .track_render, .recovery, .missing_media, .history => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
             .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }
@@ -368,6 +371,40 @@ pub const Core = struct {
     pub fn edit(c: *Core, cmd: core.Command, coalesce: u64) !P.Applied {
         if (c.rec.armed and coalesce != 0) c.recordEdit(cmd, coalesce);
         return c.apply(cmd, coalesce);
+    }
+
+    /// R27 H3: the History panel's graph, rebuilt only when the history changed (`History.gen`).
+    pub fn historyGraph(c: *Core) ?*const core.history.graph.Graph {
+        if (c.history.tree == null) return null;
+        if (c.hist_graph) |*g| if (g.gen == c.history.gen and g.nodes.len == c.history.nodeCount()) return g;
+        const g = core.history.graph.build(c.gpa, c.history) catch |e| {
+            std.log.warn("history graph: {t}", .{e});
+            return if (c.hist_graph) |*o| o else null;
+        };
+        if (c.hist_graph) |*o| o.deinit();
+        c.hist_graph = g;
+        return &c.hist_graph.?;
+    }
+
+    /// R27 H3: a History panel action on the local history (the shell refuses it while sharing).
+    /// Media is append-only and outside undo: entries the target state lacks are carried along.
+    pub fn historyNav(c: *Core, r: T.HistoryReq) !void {
+        const h = c.history;
+        const gpa = c.gpa;
+        var media = try c.project.media.clone(gpa);
+        defer media.deinit(gpa);
+        switch (r.op) {
+            .jump => try h.jumpTo(gpa, c.project, r.node),
+            .chrono_back => if (!try h.chrono(gpa, c.project, true)) return error.NothingThere,
+            .chrono_fwd => if (!try h.chrono(gpa, c.project, false)) return error.NothingThere,
+            .switch_branch => try h.switchBranch(gpa, c.project, r.branch),
+            .fork => _ = try h.forkAt(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
+            .name => try h.nameNode(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
+            .rename_branch => try h.renameBranch(gpa, r.branch, r.name),
+        }
+        if (c.project.media.items.len < media.items.len)
+            try c.project.media.appendSlice(gpa, media.items[c.project.media.items.len..]);
+        c.publish(false);
     }
 
     /// Undo / redo on the local history. Media is append-only and outside undo: entries the

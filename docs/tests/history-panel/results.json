@@ -1,0 +1,416 @@
+{
+ "part": "history-panel",
+ "date": "2026-12-11",
+ "passed": 41,
+ "total": 41,
+ "checks": [
+  {
+   "step": "1 first save",
+   "id": "main.branch.named",
+   "pass": true,
+   "detail": "['Song']"
+  },
+  {
+   "step": "1 first save",
+   "id": "save.milestone",
+   "pass": true,
+   "detail": "[['root'], ['head', 'save', 'tip']]"
+  },
+  {
+   "step": "1 first save",
+   "id": "panel.shown",
+   "pass": true,
+   "detail": "{'ok': True, 'shown': True}"
+  },
+  {
+   "step": "1 first save",
+   "id": "panel.in.tree",
+   "pass": true,
+   "detail": "['history', 'history.back', 'history.branch.0', 'history.branches', 'history.fit', 'history.fork', 'history.fwd', 'history.graph']"
+  },
+  {
+   "step": "2 save as",
+   "id": "branches",
+   "pass": true,
+   "detail": "['Song', 'Song v2', 'Song v3']"
+  },
+  {
+   "step": "2 save as",
+   "id": "current.is.v3",
+   "pass": true,
+   "detail": "Song v3"
+  },
+  {
+   "step": "2 save as",
+   "id": "v2.starts.where.song.ends",
+   "pass": true,
+   "detail": "({'index': 0, 'name': 'Song', 'kind': 'main', 'base': 0, 'tip': 16, 'time_ms': 1797003546104, 'current': False}, {'index': 1, 'name': 'Song v2', 'kind': 'save_as', 'base': 16, 'tip': 21, 'time_ms': 1797003547650, 'current': False})"
+  },
+  {
+   "step": "2 save as",
+   "id": "v3.starts.where.v2.ends",
+   "pass": true,
+   "detail": "({'index': 1, 'name': 'Song v2', 'kind': 'save_as', 'base': 16, 'tip': 21, 'time_ms': 1797003547650, 'current': False}, {'index': 2, 'name': 'Song v3', 'kind': 'save_as', 'base': 21, 'tip': 25, 'time_ms': 1797003547843, 'current': True})"
+  },
+  {
+   "step": "2 save as",
+   "id": "history.moved.with.file",
+   "pass": true,
+   "detail": "['history', 'media', 'project.json']"
+  },
+  {
+   "step": "3 save a copy",
+   "id": "copy.branch",
+   "pass": true,
+   "detail": "{'index': 3, 'name': 'Song v3 copy', 'kind': 'copy', 'base': 25, 'tip': 25, 'time_ms': 1797003548508, 'current': False}"
+  },
+  {
+   "step": "3 save a copy",
+   "id": "copy.stub.at.head",
+   "pass": true,
+   "detail": "({'index': 3, 'name': 'Song v3 copy', 'kind': 'copy', 'base': 25, 'tip': 25, 'time_ms': 1797003548508, 'current': False}, 25)"
+  },
+  {
+   "step": "3 save a copy",
+   "id": "still.on.v3",
+   "pass": true,
+   "detail": "Song v3"
+  },
+  {
+   "step": "3 save a copy",
+   "id": "copy.file.written",
+   "pass": true,
+   "detail": "['project.json', 'media']"
+  },
+  {
+   "step": "3 save a copy",
+   "id": "copy.has.no.history",
+   "pass": true,
+   "detail": "clean copy (provisional)"
+  },
+  {
+   "step": "4 jump",
+   "id": "milestone.target",
+   "pass": true,
+   "detail": "history.node.16"
+  },
+  {
+   "step": "4 jump",
+   "id": "click.jumps",
+   "pass": true,
+   "detail": "(16, 16)"
+  },
+  {
+   "step": "4 jump",
+   "id": "branch.follows",
+   "pass": true,
+   "detail": "Song"
+  },
+  {
+   "step": "4 jump",
+   "id": "undo.jumps.back",
+   "pass": true,
+   "detail": "(28, 28, 'Song v3')"
+  },
+  {
+   "step": "4 jump",
+   "id": "state.back",
+   "pass": true,
+   "detail": "-1"
+  },
+  {
+   "step": "5 travel",
+   "id": "alt.cmd.z.back",
+   "pass": true,
+   "detail": "(27, 28)"
+  },
+  {
+   "step": "5 travel",
+   "id": "shift.alt.cmd.z.forward",
+   "pass": true,
+   "detail": "28"
+  },
+  {
+   "step": "5 fork",
+   "id": "fork.current",
+   "pass": true,
+   "detail": "('Idea', 6)"
+  },
+  {
+   "step": "5 fork",
+   "id": "fork.grows",
+   "pass": true,
+   "detail": "{'index': 4, 'name': 'Idea', 'kind': 'fork', 'base': 6, 'tip': 33, 'time_ms': 1797003551315, 'current': True}"
+  },
+  {
+   "step": "5 fork",
+   "id": "others.unchanged",
+   "pass": true,
+   "detail": "[16, 21, 28, 25, 33]"
+  },
+  {
+   "step": "5 name",
+   "id": "named.milestone",
+   "pass": true,
+   "detail": "[{'id': 16, 'lane': 0, 'kinds': ['save', 'save_as', 'tip', 'base'], 'label': 'Set track gain', 'name': 'Song v2', 'time_ms': 1797003547607}, {'id': 21, 'lane': 1, 'kinds': ['save', 'save_as', 'tip', 'base'], 'label': 'Set track gain', 'name': 'Song v3', 'time_ms': 1797003547798}, {'id': 25, 'lane': 2, 'kinds': ['copy', 'tip', 'base'], 'label': 'Set track gain', 'name': 'Song v3 copy', 'time_ms': 1797003547957}, {'id': 33, 'lane': 4, 'kinds': ['head', 'named', 'tip'], 'label': 'Set track gain', 'name': 'Keys idea', 'time_ms': 1797003551448}]"
+  },
+  {
+   "step": "5 name",
+   "id": "named.through.panel",
+   "pass": true,
+   "detail": "[{'id': 16, 'lane': 0, 'kinds': ['save', 'save_as', 'tip', 'base'], 'label': 'Set track gain', 'name': 'Song v2', 'time_ms': 1797003547607}, {'id': 21, 'lane': 1, 'kinds': ['head', 'save', 'named', 'save_as', 'tip', 'base'], 'label': 'Set track gain', 'name': 'v2 rough', 'time_ms': 1797003547798}, {'id': 25, 'lane': 2, 'kinds': ['copy', 'tip', 'base'], 'label': 'Set track gain', 'name': 'Song v3 copy', 'time_ms': 1797003547957}, {'id': 33, 'lane': 4, 'kinds': ['named', 'tip'], 'label': 'Set track gain', 'name': 'Keys idea', 'time_ms': 1797003551448}]"
+  },
+  {
+   "step": "5 switch",
+   "id": "chip.switches",
+   "pass": true,
+   "detail": "('Song v3', 28, 28)"
+  },
+  {
+   "step": "5 hover",
+   "id": "tooltip",
+   "pass": true,
+   "detail": "Start · 16:39:06"
+  },
+  {
+   "step": "5 fold",
+   "id": "actions.fold",
+   "pass": true,
+   "detail": "['history.seg.0', 'history.seg.1', 'history.seg.2', 'history.seg.3']"
+  },
+  {
+   "step": "5 fold",
+   "id": "pill.unfolds",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "step": "6 reopen",
+   "id": "branches.persist",
+   "pass": true,
+   "detail": "['Song', 'Song v2', 'Song v3', 'Song v3 copy', 'Idea']"
+  },
+  {
+   "step": "6 reopen",
+   "id": "tips.persist",
+   "pass": true,
+   "detail": "[16, 21, 28, 25, 33]"
+  },
+  {
+   "step": "6 reopen",
+   "id": "names.persist",
+   "pass": true,
+   "detail": "[{'node': 33, 'kind': 'named', 'name': 'Keys idea', 'time_ms': 1797003551490}, {'node': 21, 'kind': 'named', 'name': 'v2 rough', 'time_ms': 1797003551524}]"
+  },
+  {
+   "step": "6 reopen",
+   "id": "current.persists",
+   "pass": true,
+   "detail": "Song v3"
+  },
+  {
+   "step": "6 reopen",
+   "id": "session.milestone",
+   "pass": true,
+   "detail": "['save', 'save_as', 'save', 'save_as', 'save', 'copy', 'named', 'named', 'save', 'session']"
+  },
+  {
+   "step": "6 reopen",
+   "id": "steps.persist",
+   "pass": true,
+   "detail": "(34, 34)"
+  },
+  {
+   "step": "6 reopen",
+   "id": "jump.after.reopen",
+   "pass": true,
+   "detail": "(33, 'Idea')"
+  },
+  {
+   "step": "6 reopen",
+   "id": "fork.state",
+   "pass": true,
+   "detail": "['Drums', 'Bass', 'Keys', 'Main']"
+  },
+  {
+   "step": "6 reopen",
+   "id": "song.own.history",
+   "pass": true,
+   "detail": "['Song']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Save As and Save a Copy are branches of one history: the file you continue in holds every branch; the first file keeps the history it had when it was left.",
+  "Click = jump directly (no preview step): ⌘Z right after a jump, a branch switch, a fork or a name undoes that panel action (Photoshop's History rule). Provisional; open with Jorik.",
+  "Undo style: ⌘Z = parent on the current line (tree undo, unchanged); ⌥⌘Z / ⇧⌥⌘Z walk every state in time order across branches. Provisional; open with Jorik.",
+  "Save a Copy writes a clean copy (project + media, no history). Provisional (history in shared/exported projects is open).",
+  "While a project is shared (collab), panel actions are refused; the session keeps its own Loro history (collab DAG unification is open)."
+ ],
+ "shots": [
+  "01-first-save.png",
+  "02-save-as-twice-and-copy.png",
+  "03-panel-branches.png",
+  "04-jumped-to-song.png",
+  "05-fork-and-names.png",
+  "06-panel-fork-and-names.png",
+  "07-hover-tooltip.png",
+  "08-folded.png",
+  "09-unfolded.png",
+  "10-reopened.png",
+  "11-panel-reopened.png",
+  "12-first-file.png"
+ ],
+ "data": {
+  "after_save_as": {
+   "branches": [
+    {
+     "index": 0,
+     "name": "Song",
+     "kind": "main",
+     "base": 0,
+     "tip": 16,
+     "time_ms": 1797003546104,
+     "current": false
+    },
+    {
+     "index": 1,
+     "name": "Song v2",
+     "kind": "save_as",
+     "base": 16,
+     "tip": 21,
+     "time_ms": 1797003547650,
+     "current": false
+    },
+    {
+     "index": 2,
+     "name": "Song v3",
+     "kind": "save_as",
+     "base": 21,
+     "tip": 25,
+     "time_ms": 1797003547843,
+     "current": true
+    }
+   ],
+   "steps": 26
+  },
+  "before_quit": {
+   "branches": [
+    {
+     "index": 0,
+     "name": "Song",
+     "kind": "main",
+     "base": 0,
+     "tip": 16,
+     "time_ms": 1797003546104,
+     "current": false
+    },
+    {
+     "index": 1,
+     "name": "Song v2",
+     "kind": "save_as",
+     "base": 16,
+     "tip": 21,
+     "time_ms": 1797003547650,
+     "current": false
+    },
+    {
+     "index": 2,
+     "name": "Song v3",
+     "kind": "save_as",
+     "base": 21,
+     "tip": 28,
+     "time_ms": 1797003547843,
+     "current": true
+    },
+    {
+     "index": 3,
+     "name": "Song v3 copy",
+     "kind": "copy",
+     "base": 25,
+     "tip": 25,
+     "time_ms": 1797003548508,
+     "current": false
+    },
+    {
+     "index": 4,
+     "name": "Idea",
+     "kind": "fork",
+     "base": 6,
+     "tip": 33,
+     "time_ms": 1797003551315,
+     "current": false
+    }
+   ],
+   "marks": [
+    {
+     "node": 10,
+     "kind": "save",
+     "name": "",
+     "time_ms": 1797003546398
+    },
+    {
+     "node": 16,
+     "kind": "save_as",
+     "name": "Song v2",
+     "time_ms": 1797003547650
+    },
+    {
+     "node": 16,
+     "kind": "save",
+     "name": "",
+     "time_ms": 1797003547650
+    },
+    {
+     "node": 21,
+     "kind": "save_as",
+     "name": "Song v3",
+     "time_ms": 1797003547843
+    },
+    {
+     "node": 21,
+     "kind": "save",
+     "name": "",
+     "time_ms": 1797003547843
+    },
+    {
+     "node": 25,
+     "kind": "copy",
+     "name": "Song v3 copy",
+     "time_ms": 1797003548508
+    },
+    {
+     "node": 33,
+     "kind": "named",
+     "name": "Keys idea",
+     "time_ms": 1797003551490
+    },
+    {
+     "node": 21,
+     "kind": "named",
+     "name": "v2 rough",
+     "time_ms": 1797003551524
+    }
+   ],
+   "head": 28,
+   "current": 2,
+   "steps": 34
+  },
+  "edit_seconds": 8.5,
+  "wall_seconds": 9.6,
+  "app_log_tail": "info: 3DAW b57e4ba-20261211 starting; macOS 26.6.2; pid 14372\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.589 (build 589); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-14372/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:59560/mcp  (Ctrl-C to quit)\ninfo: job project_save started\ninfo: job project_save started\ninfo: job project_save started\ninfo: Saved a copy: Song v3 copy (a branch in this project's history)\ninfo: History: step 16 — Set track gain (⌘Z goes back)\ninfo: History: step 27 — Set track gain (⌘Z goes back)\ninfo: History: step 28 — Set track gain (⌘Z goes back)\ninfo: History: new branch Idea; the next edit grows it\ninfo: History: version named\ninfo: History: step 21 — Set track gain (⌘Z goes back)\ninfo: History: version named\ninfo: History: on Song v3\ninfo: job project_save started\ninfo: recovery: saved, backup cleared\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
+  "reopen_wall_seconds": 3.5
+ }
+}

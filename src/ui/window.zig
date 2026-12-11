@@ -184,6 +184,7 @@ const GpuWindow = struct {
 
     /// Cocoa's create cannot fail; Linux's can (no display): an error union either way.
     fn osWindow(gpa: std.mem.Allocator, opts: T.Options) !objc.Window {
+        if (@hasDecl(objc.Window, "hidden")) objc.Window.hidden = opts.hidden;
         return objc.Window.create(gpa, opts.width, opts.height, opts.title.ptr, opts.transparent, opts.float_panel);
     }
 
@@ -348,8 +349,11 @@ const GpuWindow = struct {
         const t1 = gpu_mod.nowNs();
         w.gpu.writePlot(w.view.plot.slice());
         w.gpu.setGlassScale(w.view.scale); // R22: the backdrop blur in this window's px per pt
-        w.last = w.gpu.render(w.view.drawList(), w.clear);
-        w.auxRender();
+        // --offscreen: nothing is presented (screenshots re-render the draw list offscreen)
+        if (!w.opts.hidden) {
+            w.last = w.gpu.render(w.view.drawList(), w.clear);
+            w.auxRender();
+        }
         w.last_cpu_ms = @as(f64, @floatFromInt(t1 - t0 + w.last.encode_ns + w.last.submit_ns + w.last.present_ns)) / 1e6;
         return reqs;
     }

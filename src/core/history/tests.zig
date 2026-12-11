@@ -426,3 +426,150 @@ test "history persist: steps written after the last refs (a crash between nodes.
     try testing.expectEqualSlices(u32, f.h.undo_stack.items, h2.undo_stack.items);
     try testing.expectEqual(@as(usize, 0), h2.redo_stack.items.len);
 }
+
+// ------------------------------------------------------------------ H3: the History panel model
+
+test "history H3: jump anywhere, ⌘Z right after jumps back; stacks follow the jump" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa);
+    defer f.deinit(gpa);
+    try f.steps(gpa, 12);
+    const head = f.h.headNode();
+    try f.h.jumpTo(gpa, &f.p, 5);
+    try testing.expectEqual(f.states.items[5], try canon(gpa, &f.p));
+    try testing.expectEqual(@as(usize, 5), f.h.undo_stack.items.len);
+    try testing.expectEqual(@as(usize, 7), f.h.redo_stack.items.len);
+    // ⌘Z right after the jump: back where it was
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(head, f.h.headNode());
+    try testing.expectEqual(f.states.items[12], try canon(gpa, &f.p));
+    // ⇧⌘Z: the jump again
+    try testing.expect(try f.h.redo(gpa, &f.p));
+    try testing.expectEqual(@as(u32, 5), f.h.headNode());
+    // a plain redo walks down the same line, an edit after the jump forks
+    f.h.clearPanelUndo(gpa);
+    try testing.expect(try f.h.redo(gpa, &f.p));
+    try testing.expectEqual(f.states.items[6], try canon(gpa, &f.p));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(f.states.items[4], try canon(gpa, &f.p));
+}
+
+test "history H3: an edit after an undo keeps the undone steps as a side line; ⌥⌘Z travels in time order across lines" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa);
+    defer f.deinit(gpa);
+    try f.steps(gpa, 6);
+    for (0..2) |_| _ = try f.h.undo(gpa, &f.p);
+    _ = try f.h.do(gpa, &f.p, .{ .set_tempo = .{ .bpm = 177 } }, 0);
+    const n = f.h.nodeCount();
+    try testing.expectEqual(@as(usize, 8), n);
+    try testing.expectEqual(@as(u32, 7), f.h.headNode());
+    // the main branch moved to the new step, the undone ones are on no branch
+    try testing.expectEqual(@as(u32, 7), f.h.meta.branches.items[0].tip);
+    // ⌥⌘Z: node 6 (undone, on the side line), then 5, … ⇧⌥⌘Z back to 7
+    try testing.expect(try f.h.chrono(gpa, &f.p, true));
+    try testing.expectEqual(@as(u32, 6), f.h.headNode());
+    try testing.expectEqual(f.states.items[6], try canon(gpa, &f.p));
+    try testing.expect(try f.h.chrono(gpa, &f.p, true));
+    try testing.expectEqual(f.states.items[5], try canon(gpa, &f.p));
+    try testing.expect(try f.h.chrono(gpa, &f.p, false));
+    try testing.expect(try f.h.chrono(gpa, &f.p, false));
+    try testing.expectEqual(@as(u32, 7), f.h.headNode());
+    try testing.expect(!try f.h.chrono(gpa, &f.p, false)); // the newest
+    try testing.expectEqual(@as(f64, 177), f.p.tempo_bpm);
+}
+
+test "history H3: Save As and Save a Copy are branches; fork from any node; names; ⌘Z undoes panel actions; all survive reopening" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmpPath(&tmp, &db, "Song.3daw/history");
+    var f = try Fixture.init(gpa);
+    defer f.deinit(gpa);
+    f.h.setProjectName("Song");
+    try f.steps(gpa, 4);
+    try f.h.markSaved(gpa, &f.p);
+    const b_as = try f.h.saveAsBranch(gpa, &f.p, "Song v2");
+    try testing.expectEqual(b_as, f.h.meta.cur);
+    try f.steps(gpa, 3);
+    try testing.expectEqual(@as(u32, 4), f.h.meta.branches.items[0].tip); // Song ends at the Save As
+    try testing.expectEqual(f.h.headNode(), f.h.meta.branches.items[b_as].tip);
+    const b_copy = try f.h.copyBranch(gpa, &f.p, "Song v2 copy");
+    try testing.expectEqual(b_as, f.h.meta.cur); // a copy does not switch
+    // switch to Song: the head goes to its tip; ⌘Z switches back
+    try f.h.switchBranch(gpa, &f.p, 0);
+    try testing.expectEqual(@as(u32, 4), f.h.headNode());
+    try testing.expectEqual(f.states.items[4], try canon(gpa, &f.p));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(b_as, f.h.meta.cur);
+    try testing.expectEqual(f.states.items[7], try canon(gpa, &f.p));
+    // fork at node 2, edit: the fork grows, Song and Song v2 keep their tips
+    const fk = try f.h.forkAt(gpa, &f.p, 2, "Idea");
+    try testing.expectEqual(f.states.items[2], try canon(gpa, &f.p));
+    _ = try f.h.do(gpa, &f.p, .{ .set_tempo = .{ .bpm = 99 } }, 0);
+    try testing.expectEqual(f.h.headNode(), f.h.meta.branches.items[fk].tip);
+    try testing.expectEqual(@as(u32, 4), f.h.meta.branches.items[0].tip);
+    // name a version, rename it, ⌘Z undoes the rename
+    try f.h.nameNode(gpa, &f.p, 3, "Rough");
+    try f.h.nameNode(gpa, &f.p, 3, "Rough mix");
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    const mi = f.h.meta.markAt(3, .named).?;
+    try testing.expectEqualStrings("Rough", f.h.meta.marks.items[mi].name.slice());
+    // an edit right after: ⌘Z is a project undo again
+    // switch to the copy stub: the state the copy was written from
+    try f.h.switchBranch(gpa, &f.p, b_copy);
+    try testing.expectEqual(f.states.items[7], try canon(gpa, &f.p));
+    _ = try f.h.do(gpa, &f.p, .{ .set_tempo = .{ .bpm = 101 } }, 0);
+    try testing.expectEqual(f.h.headNode(), f.h.meta.branches.items[b_copy].tip);
+    try testing.expectEqual(f.h.meta.branches.items[b_copy].base, f.h.meta.branches.items[b_as].tip); // v2 unchanged
+    // reopen: branches, marks and the current branch come back
+    {
+        var s = try persist.Sync.init(gpa, dir);
+        defer s.deinit();
+        try s.flushNow(&f.h, true);
+    }
+    var l = try persist.load(gpa, dir);
+    defer l.deinit(gpa);
+    var h2: History = .{};
+    defer h2.deinit(gpa);
+    var p2 = try h2.adoptLoaded(gpa, &l, .head);
+    defer p2.deinit(gpa);
+    try testing.expectEqual(f.h.meta.branches.items.len, h2.meta.branches.items.len);
+    try testing.expectEqual(f.h.meta.marks.items.len, h2.meta.marks.items.len);
+    try testing.expectEqual(f.h.meta.cur, h2.meta.cur);
+    for (f.h.meta.branches.items, h2.meta.branches.items) |x, y| {
+        try testing.expectEqualStrings(x.name.slice(), y.name.slice());
+        try testing.expectEqual(x.tip, y.tip);
+        try testing.expectEqual(x.base, y.base);
+        try testing.expectEqual(x.kind, y.kind);
+    }
+    try testing.expectEqualStrings("Song", h2.meta.branches.items[0].name.slice());
+    // the reopened history can still switch to Song v2's tip
+    try h2.switchBranch(gpa, &p2, b_as);
+    try testing.expectEqual(f.states.items[7], try canon(gpa, &p2));
+}
+
+test "history H3: refs version 1 (H2) still load, with an empty graph meta" {
+    const gpa = testing.allocator;
+    var r: persist.Refs = .{ .head = 3 };
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try persist.encodeRefs(gpa, &r, &out);
+    // rewrite as version 1: drop the meta block, fix the version and crc
+    const meta_len = 4 * 3; // cur, 0 marks, 0 branches
+    const body = out.items[0 .. out.items.len - 4 - meta_len];
+    var v1: std.ArrayList(u8) = .empty;
+    defer v1.deinit(gpa);
+    try v1.appendSlice(gpa, body);
+    std.mem.writeInt(u32, v1.items[4..8], 1, .little);
+    var crc: [4]u8 = undefined;
+    std.mem.writeInt(u32, &crc, std.hash.Crc32.hash(v1.items), .little);
+    try v1.appendSlice(gpa, &crc);
+    var d = try persist.decodeRefs(gpa, v1.items);
+    defer d.deinit(gpa);
+    try testing.expectEqual(@as(u32, 3), d.head);
+    try testing.expectEqual(@as(usize, 0), d.meta.branches.items.len);
+    r.deinit(gpa);
+}

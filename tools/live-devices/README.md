@@ -1,6 +1,6 @@
 # live-devices: black-box calibration of Live's devices (D100)
 
-These are the measuring tools behind `docs/tests/render-parity/report.md` §3d. They use only the
+These are the measuring tools behind `docs/tests/render-parity/report.md` §3e. They use only the
 standard library, `src/io/wav.zig` and the DSP under test, and they are not part of `zig build`.
 
 ```

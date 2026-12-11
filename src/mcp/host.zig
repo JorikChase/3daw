@@ -324,6 +324,20 @@ pub const LiveRequest = union(enum) {
     session_record: ?core.Id,
 };
 
+/// R27 H3: the project history graph and the History panel's actions. `branch` takes an index
+/// or a name; strings live in the job arena.
+pub const HistoryRequest = struct {
+    op: enum { get, jump, back, forward, switch_branch, fork, name, rename_branch, save_copy, panel } = .get,
+    node: ?u32 = null,
+    branch: ?[]const u8 = null,
+    name: []const u8 = "",
+    path: []const u8 = "",
+    /// get: every node (else milestones, lanes and segments only).
+    all: bool = false,
+    /// panel: show (true) or hide (false) the History panel; null = toggle.
+    show: ?bool = null,
+};
+
 /// D120 `media_missing`: list | search (folder, or automatic) | locate | replace | pick | open |
 /// close | recheck. Strings live in the job arena.
 pub const MissingRequest = struct {
@@ -501,6 +515,8 @@ pub const Host = struct {
         /// D120 missing media; writes one JSON value.
         media_missing: *const fn (*anyopaque, MissingRequest, *Stringify) anyerror!void,
         live: *const fn (*anyopaque, LiveRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// R27 H3 history graph + panel actions; writes one JSON value.
+        history: *const fn (*anyopaque, HistoryRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
     };
 
     /// Builds a Host from any type with methods of the same names (first parameter `*T`).
@@ -688,6 +704,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "liveTools")) return error.Unsupported;
                 return self(p).liveTools(r, a, s);
             }
+            fn history(p: *anyopaque, r: HistoryRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "historyTools")) return error.Unsupported;
+                return self(p).historyTools(r, a, s);
+            }
             const vt: VTable = .{
                 .applyCommand = applyCommand,
                 .eqBand = eqBand,
@@ -733,6 +753,7 @@ pub const Host = struct {
                 .theme = theme,
                 .media_missing = media_missing,
                 .live = live,
+                .history = history,
             };
         };
         return .{ .ptr = impl, .vtable = &S.vt };
@@ -805,6 +826,7 @@ pub const Request = union(enum) {
     theme: ThemeRequest,
     media_missing: MissingRequest,
     live: LiveRequest,
+    history: HistoryRequest,
 };
 
 pub const Result = union(enum) { pending, json: []u8, png: []u8, err: []const u8 };
@@ -1097,6 +1119,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .theme => |r| try h.theme(p, r, job.arena, s),
         .media_missing => |r| try h.media_missing(p, r, s),
         .live => |r| try h.live(p, r, job.arena, s),
+        .history => |r| try h.history(p, r, job.arena, s),
         .screenshot => unreachable,
     }
 }

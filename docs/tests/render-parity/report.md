@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet** (still true after rounds 2 and 3 and the device round, §3b–§3d; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after rounds 2–4 and the device round, §3b–§3e; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -234,7 +234,84 @@ On the five projects:
   writes them back with their automation ids renumbered. Live instruments go in the instrument
   slot (silent); MIDI effects are still skipped. The missing-plug-ins dialog ignores them.
 
-## 3d. Live's own devices, device by device (branch `claude/live-devices-cffcda`)
+## 3d. Round 4 (branch `claude/render-parity-4-c04f17`): automation, MIDI effects, Glue, soft onsets
+
+Live was free for about 25 minutes. All tests ran in my own scratch set (a copy of P1's `.als`, P1's tracks
+muted), with my own signals and MIDI, launched in the background. On quitting, the save prompt for
+that set was answered with Don't Save; the file is unchanged.
+
+| step | what changed | effect |
+|---|---|---|
+| 1. device-parameter automation | Envelopes on EQ Eight, Compressor, Glue, Delay, Reverb, Limiter and Saturator parameters become lanes on their 3DAW devices. Each event goes through the same per-parameter mapping as the device's static settings (`als_devices.paramReal`). Utility Gain/Balance envelopes and the track's own Volume/Pan merge into one gain/pan lane (summed at every breakpoint). Devices kept as placeholders keep their envelopes in their state file. Export writes gain/pan and device lanes as Live envelopes, and writes placeholders' envelopes back with renumbered targets. | P5: 8 EQ Eight envelopes imported, 9 (Corpus, Erosion) kept, 0 skipped (was 17). They all start at beat ~380, past the 0–192 range we compare, so P5's numbers don't move. Bug fixed on the way: a static Utility on a track with Volume automation used to lose its gain. |
+| 2. MIDI effects | Live's MIDI effects are now kept as placeholders (with their automation) instead of dropped. Export puts them back in front of the instrument. The engine plays **Pitch** and **Note Length** as captured from Live (below). The others pass notes through. | None of P1–P5 has a top-level MIDI effect. P4's two Velocity devices sit inside instrument racks, which are kept whole. Across Jorik's 330 sets, MIDI effects appear in 6. |
+| 3. Glue | The model was re-fitted on dense signals (below), and **Compressor/Glue sidechains now import**. | **P3 T01: −5.6 LU → +0.14 LU, null −31.5 dB, corr 0.9998. P3 Main: corr 0.94 → 0.9911, null −17.5 dB.** P3's Glue is keyed from the vocal track's Post FX in Live: it ducks. The round-3 "dense music" gap was this missing sidechain, not the compressor model. |
+| 4. P2 soft onsets | Measured, not matched yet (below) | – |
+
+**MIDI capture (step 2).** Each effect ran on its own MIDI track, recorded at Post FX into another MIDI
+track. The source was 21 notes at keys 20 + 5i, with 7 velocities and 5 lengths.
+
+- **Pitch:** Lowest…Lowest+Range filters the *input* key. In Block mode, inputs outside it are
+  dropped: +7 with 50…+30 passed inputs 50–80 as 57–87. The output is clamped to 127, not
+  dropped. A note that then runs into a later note of the same key is cut where that note starts.
+- **Note Length:** at its defaults (trigger Off = note-on, unsynced, 100 ms, gate 100 %), every
+  note lasts Time × Gate.
+- **Velocity:** at its defaults it is the identity, except velocity 1 → 1.99. With Drive 0.5 and
+  Out 20…100 its curve is between x^0.37 and x^0.41. It isn't modelled, and the device passes
+  notes through.
+
+The engine applies Pitch and Note Length to the compiled notes
+(`engine/midi.zig liveMidiFx`), with their settings on the placeholder (`core.fx.liveMidiSpecs`).
+Unsupported modes are switched off and the device passes notes through: Fold/Limit, scale
+degrees, a note-off trigger, a synced length. The unit test replays this capture.
+
+**Glue on dense signals (step 3).** The input was pink noise at five levels, sines from 40 Hz to
+5 kHz at one RMS, loud bursts of 50 ms to 3 s each followed by a quiet probe, and kicks over noise.
+It ran through P3's settings (threshold −17.1, ratio 4, attack 1 ms, release .6), then through
+attack 10 ms, release .2.
+
+| GR (dB), attack 1 ms / release .6 | pink −24 | −18 | −12 | −6 | sine −12 rms | kicks+pink |
+|---|---|---|---|---|---|---|
+| Live | −0.77 | −3.85 | −7.69 | −11.91 | −5.49 (all four frequencies) | −6.90 |
+| round-3 model (RMS 10 ms) | −0.31 | −2.70 | −6.98 | −11.48 | −5.26 … −5.79 | −6.90 |
+| round-4 model (peak) | −0.91 | −3.77 | −7.75 | −12.02 | −5.39 (flat) | −6.81 |
+
+- **No sidechain filter:** the same GR at 40 Hz and at 5 kHz.
+- **The release isn't program-dependent:** the recovery after a 50 ms burst equals the recovery
+  after a 3 s burst.
+- **The detector follows peaks:** noise gets 2.2 dB more GR than a sine of the same RMS.
+- **New mapping:** peak detection, threshold = knob + 0.64 dB, attack ≈ 2.25 × the knob,
+  release τ = 225 ms × (knob / 0.6 s)^0.586. That gives τ = 226 ms at .6 and 118 ms at .2, so
+  round 3's "0.375 × the knob" held at .6 only.
+- **The second run** (attack 10 ms, release .2) agrees within 0.3 dB, except kicks (−4.43 Live
+  vs about −3.7).
+- **3DAW's render of the test set against Live's:** null −26.6 dB, corr 0.9989, ΔLUFS +0.02.
+
+**Soft onsets in Beats (step 4).**
+
+- **Test set:** tone bursts (220 Hz + 1 kHz) and noise bursts, with linear attacks from 0 to
+  60 ms, at −6 and −26 dBFS. They were warped in Beats at 1.31× (P2's ratio), at 48 and 44.1 kHz.
+- **How the onset is read:** Beats copies each slice sample for sample, so the output position
+  of each burst's peak gives where Live put the transient.
+- **Hard attacks (≤ 5–8 ms):** Live's transient is at the burst start, as the click tests showed.
+  Ours lands 40–113 frames (0.8–2.4 ms) late on 1–5 ms ramps.
+- **Soft attacks:** Live's transients come from a small set of times, identical in ms at 44.1 and
+  48 kHz: 4.4, 7.2, 13.4, 16.0, 22.3, 27.7, 36.5 and 40.9 ms into the burst.
+  - They depend on the ramp and on level. A 10–25 ms ramp at −6 dB gives 7.2 ms. 35 ms gives
+    27.7, and 40–60 ms gives 36.5. At −26 dB the same ramps land later: 8 ms → 7.2, 20–30 ms → 16.0.
+  - Every one of those times is a *quiet region* of the tone, where the two partials cancel:
+    two or three near-zero samples close together. Isolated zero crossings in loud surroundings
+    are never picked.
+- **What that says:** Live starts a slice at the quietest short-window point before the transient
+  it detected. Its coarse detection on slow attacks lands well inside the attack (7–40 ms).
+- **Our detector:** it fires earlier (2–8 ms) and refines to the first steep sample, so on P2's
+  soft attacks Live is ~340 frames later than us.
+- **Why it isn't changed:** moving our refinement to "quietest point before" would fix the short
+  ramps but make P2 worse. The coarse rule has to be found first.
+
+**Not changed in the other sets.** P2 (no Beats change). P5 (its automation starts after the
+compared range). P4 (Live instruments).
+
+## 3e. Live's own devices, device by device (branch `claude/live-devices-cffcda`)
 
 Goal: Live's instruments and effects should sound like Live in 3DAW. Each device was modelled from
 Live's manual and from measurements of Live's output on our own test signals (sweeps, impulses,
@@ -371,6 +448,34 @@ Reverb at 7.7 % wet (our reverb stands in) and the rack's EQ Eight band gains fr
 
 ## 5. What's left before the D100 gate passes
 
+**After round 4**, in order of how much of P1–P5 each item blocks:
+
+1. **Live's instruments and the effects 3DAW has no version of** (P4, P5): Simpler/Sampler,
+   Operator, racks, Corpus, Erosion, Amp/Cabinet, Multiband, Max devices. These are still the
+   largest gap. P5 Main stays uncorrelated until they sound.
+2. **Beats on soft attacks** (P2 T12–T15, Main), §3d.
+   - Find Live's coarse onset rule. Next test: ramps on single sines (one zero-crossing pattern)
+     and on noise with a fixed seed, at three levels, with the ramp start shifted against the
+     clip start.
+   - Then move our refinement to "quietest short-window point before the transient".
+   - Live's onsets on 1–5 ms attacks sit at the attack start; ours sit 0.8–2.4 ms late.
+3. **Automation inside the compared range.** Device and mixer envelopes import, play and export
+   now, but none of P1–P5 automates a mapped device inside beats 0–192.
+   - Two things to measure against Live: the 2 ms parameter smoothing (R1 §4.1), and what plays
+     before the first breakpoint when the default event differs. We hold the default value until
+     tick 0, then ramp.
+   - Clip fades (P5: 84) and Live's 4 ms clip-edge declick are not done yet.
+4. **MIDI effects beyond Pitch and Note Length.** Velocity's Drive/Compand curve, Arpeggiator,
+   Chord, Scale and Random are placeholders that pass notes through. Random cannot null anyway:
+   Live's dice are not reproducible. MIDI effects inside racks are kept whole with the rack.
+5. **Glue/Compressor details.**
+   - The attack scale is measured at 1 and 10 ms only, and the release at .6 and .2 only.
+   - Kicks at attack 10 ms are ~0.7 dB short.
+   - Sidechain gain/mix, the S/C EQ, and sidechain export are not done. The `.als` export
+     writes our compressor without its key.
+
+The round 1–3 list follows; items 3 (compressed media) and the Glue part of 1 are done.
+
 In order of how much of Jorik's material each item blocks:
 
 1. **Live's own devices and instruments.**
@@ -410,7 +515,9 @@ In order of how much of Jorik's material each item blocks:
 - **Round 3 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 939/954 passed,
   15 skipped, 0 failed.
 - **Device round suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 959/974
-  passed, 15 skipped, 0 failed.
+  passed, 15 skipped, 0 failed. After merging round 4: 979/997 passed, 15 skipped; the 3
+  failures were collab network joins (`ConnectFailed`) under load, and `test-collab` alone
+  passes 21/21.
 - **Round 3, Live:** the tests ran on my P1 scratch copy loaded into the Live instance that was
   already running (no set open). At the end, quitting Live raised the save prompt for that
   scratch copy. LiveBridge doesn't expose button labels; by trying, index 1 is Cancel and index 2
@@ -429,6 +536,19 @@ In order of how much of Jorik's material each item blocks:
 - **One stray input route:** on P4, one recorder fell back to "Ext. In" (a MIDI track without
   an instrument has no audio to tap). It was disarmed within ~3 s, and no file was written for
   it.
+
+- **Round 4, Live (2026-12-11, ~14:40–14:52):** Live was handed over by the coordinating thread,
+  with an untitled empty default set open (4 empty tracks, Live's default returns, never saved).
+  I opened my own scratch copy in its place, which raised no prompt. Every LiveBridge change
+  first checked that `song.file_path` was inside my scratchpad. Quitting raised
+  "Save changes to R4?", answered with button 0 (Don't Save); the scratch file is byte-identical
+  to the copied original. Earlier in the round, Live had another set open (on Jorik's external
+  drive); I did not touch it and worked 3DAW-side until Live was released.
+  - **Live's recordings** of my test signals (stems only) are in
+    `~/Music/Ableton/Live Recordings/2026-12-11 144230 Temp Project`. A folder from an earlier
+    thread, `2026-12-11 132301 Temp Project`, is there too. Neither was moved or deleted: Jorik
+    decides about files in his Music folder.
+- **Round 4 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 947/962 passed, 15 skipped, 0 failed.
 
 ## 7. Reproduce
 

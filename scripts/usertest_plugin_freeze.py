@@ -39,8 +39,8 @@ OUT = os.path.join(REPO, "docs", "tests", "plugin-freeze")
 DEVICE_ON = 0xFFFFFF00  # core.project.params.device_on
 
 
-def headless_launch(binary, home, env_extra=None):
-    p, m, folder = launch_args(binary, home, ["--headless"], env_extra)
+def headless_launch(binary, home, env_extra=None, args=()):
+    p, m, folder = launch_args(binary, home, ["--headless", *[x for x in args if x != "--headless"]], env_extra)
     usertest_lib._last_mcp = m
     # Session wants (proc, port, folder); the port is in the Mcp url
     return p, int(m.url.rsplit(":", 1)[1].split("/")[0]), folder

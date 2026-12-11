@@ -4,13 +4,13 @@
 //! Clean-room (D2, D6, D25): the behaviour follows Live's manual (oscillators A–D, eleven
 //! algorithms, linear attack and exponential decay/release envelopes, Osc < Vel, Feedback, Tone,
 //! Spread) and was fitted black-box on Live's renders of our own notes and of the parity sets
-//! (docs/tests/render-parity/report.md §3d). Constants that came from fitting are marked "fitted".
+//! (docs/tests/render-parity/report.md §3e). Constants that came from fitting are marked "fitted".
 //!
 //! No allocation; per-voice state only. Coefficients advance per sample.
 const std = @import("std");
 
 pub const max_voices = 16;
-/// Retrigger fade of the old note before the voice restarts (48 samples at 48 kHz, §3d).
+/// Retrigger fade of the old note before the voice restarts (48 samples at 48 kHz, §3e).
 pub const retrig_fade_s: f32 = 0.001;
 
 /// One operator's controls in the units Live's set stores them.
@@ -57,7 +57,7 @@ pub const Patch = struct {
     retrigger: bool = false,
     /// polyphony (voices taken over oldest first beyond it)
     voices: u8 = max_voices,
-    /// fitted model constants (§3d); fields so the calibration tool can vary them
+    /// fitted model constants (§3e); fields so the calibration tool can vary them
     k: Fit = .{},
     /// calibration only: a routing to use instead of `algs[alg]`
     route: ?Alg = null,
@@ -90,7 +90,7 @@ pub const algs = [11]Alg{
     .{ .mods = .{ 0, 0, 0b1000, 0 }, .carriers = 0b0111 }, // 9: D→C, A, B
     .{ .mods = .{ 0, 0, 0, 0 }, .carriers = 0b1111 }, // 10: all carriers
 };
-/// Routing confirmed on Live 12.2.7 renders of our own notes (§3d: own-frequency and sideband
+/// Routing confirmed on Live 12.2.7 renders of our own notes (§3e: own-frequency and sideband
 /// levels of four operators at inharmonic ratios, against every legal routing): 1, 4, 5, 7, 8, 9.
 /// 0, 2, 3, 6 and 10 keep the best guess; the importer reports them as approximate.
 pub const known = [11]bool{ false, true, false, false, true, true, false, true, true, true, false };
@@ -142,7 +142,7 @@ pub const Synth = struct {
     pub fn noteOn(s: *Synth, p: *const Patch, key: u8, vel: f32, note_id: i32) void {
         s.clock += 1;
         // Retrigger mode: the key's own voice fades out over `retrig_fade` samples, then starts
-        // again from Initial with the Retrig oscillators' phases at 0 (measured, §3d: the
+        // again from Initial with the Retrig oscillators' phases at 0 (measured, §3e: the
         // retriggered note lands 48 samples late at 48 kHz, in phase with a fresh one)
         if (p.retrigger) for (&s.voices) |*x| if (x.on and x.key == key) {
             x.gate = true;
@@ -267,7 +267,7 @@ pub const Synth = struct {
                 }
                 if (two) {
                     // Spread's two voices keep one voice's power (fitted on P4's Operator: −3.3 dB
-                    // against Spread 0 at every velocity, §3d)
+                    // against Spread 0 at every velocity, §3e)
                     l.* += outc[0] * pan[0] * std.math.sqrt1_2 * fade_g;
                     r.* += outc[1] * pan[1] * std.math.sqrt1_2 * fade_g;
                 } else {
@@ -280,7 +280,7 @@ pub const Synth = struct {
 };
 
 /// Osc < Vel: level factor (1 + amt·(2·vel − 1))² for amount `amt` (−1..1) and velocity `vel`
-/// (0..1). Measured on Live 12.2.7 renders of our own notes at 12/25/50/62/75/100 % (§3d):
+/// (0..1). Measured on Live 12.2.7 renders of our own notes at 12/25/50/62/75/100 % (§3e):
 /// within 0.05 dB of every unclipped note; unity at vel 63.5, +12 dB at 127 for 100 %.
 pub fn velGain(amt: f32, vel: f32) f32 {
     const g = 1 + amt * (2 * vel - 1);

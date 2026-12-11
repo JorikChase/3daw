@@ -58,6 +58,8 @@ pub const editors = @import("editors_ui.zig");
 pub const ctx_menu = @import("ctx_menu.zig");
 pub const help_ui = @import("help_ui.zig");
 pub const devtools = @import("devtools/panels.zig");
+/// R27 H3: the History panel (a timeline of the project history with its branches).
+pub const history_ui = @import("history_ui.zig");
 /// R20 Edit + Mix (edit modes, clip gain line, clip list …) and R19 Patterns + Playlist.
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
@@ -261,6 +263,12 @@ pub const Target = union(enum) {
     dialog_join,
     dialog_close,
     // developer panels (devtools/panels.zig)
+    // History panel (history_ui.zig)
+    hist_node: u32,
+    hist_seg: u32,
+    hist_branch: u32,
+    hist_btn: u8,
+    hist_canvas,
     dt_field: u8,
     dt_btn: u8,
     dt_token: u16,
@@ -1021,6 +1029,8 @@ pub const View = struct {
     missing: T.MissingView = .{},
     /// Developer panels: Inspector, Command line, System log (devtools/panels.zig)
     dt: devtools.State = .{},
+    /// R27 H3 History panel state (the shell sets `hist.graph` every frame).
+    hist: history_ui.State = .{},
     /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
     fullscreen: bool = false,
     join_text: [512]u8 = undefined,
@@ -1686,6 +1696,7 @@ pub const View = struct {
                 if (v.help.open) {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
                 } else if (help_ui.isChord(e.key, e.mods)) return help_ui.open(v);
+                if (history_ui.hasFocus(v) and history_ui.key(v, e.key, e.mods)) return; // the History name field
                 // a focused devtools field (or the Inspector's pick mode) takes keys first
                 if ((devtools.hasFocus(v) or (v.dt.picking and e.key == .escape)) and devtools.key(v, e.key, e.mods)) return;
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
@@ -1723,6 +1734,7 @@ pub const View = struct {
                 if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 if (devtools.hasFocus(v)) return devtools.text(v, e.text);
+                if (history_ui.hasFocus(v)) return history_ui.text(v, e.text);
                 return;
             },
             else => {},
@@ -2059,6 +2071,7 @@ pub const View = struct {
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
+            .hist_node, .hist_seg, .hist_branch, .hist_btn, .hist_canvas => history_ui.pointerDown(v, target, x, clicks),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
@@ -2276,6 +2289,10 @@ pub const View = struct {
         if (v.dialog == .collab) return; // the chat panel is not modal
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (@import("patlib_ui.zig").scrolled(v, x, y, dy)) return; // D94 pattern list
+        switch (v.hitTest(x, y)) { // R27 H3: the History timeline scrolls / zooms in time
+            .hist_node, .hist_seg, .hist_canvas, .hist_branch => if (history_ui.wheel(v, x, dx, dy, mods)) return,
+            else => {},
+        }
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (clip_view.scrolled(v, p, x, y, dx, dy, mods)) return; // the sample editor's own zoom / scroll
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
@@ -2314,6 +2331,10 @@ pub const View = struct {
     }
 
     fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) void {
+        // R27 H3: ⌥⌘Z / ⇧⌥⌘Z step through every state in time order (across branches); ⇧⌘H
+        // shows / hides the History panel
+        if (mods.cmd and mods.alt and !mods.ctrl and key == .z) return v.req(.{ .history = .{ .op = if (mods.shift) .chrono_fwd else .chrono_back } });
+        if (mods.cmd and mods.shift and !mods.alt and !mods.ctrl and key == .h) return @import("settings_menu.zig").toggleHistory(v);
         if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
         if (warp_ui.keyDown(v, p, key, mods)) return; // a selected warp marker: Delete
         if (clip_view.keyDown(v, p, key, mods)) return; // Clip View: transients, gain points, ⌘I

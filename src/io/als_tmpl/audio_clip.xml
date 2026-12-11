@@ -85,9 +85,7 @@
 			<OriginalCrc Value="0" />
 		</FileRef>
 		<LastModDate Value="{{MOD_DATE}}" />
-		<SourceContext>
-			<Value />
-		</SourceContext>
+		<SourceContext />
 		<SampleUsageHint Value="0" />
 		<DefaultDuration Value="{{FRAMES}}" />
 		<DefaultSampleRate Value="{{RATE}}" />
