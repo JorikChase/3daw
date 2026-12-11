@@ -3261,3 +3261,43 @@ test "D100 Live clip edges: first whole sample at or after a fractional start; S
     }
     try testing.expectApproxEqAbs(pos, m / s, 0.02);
 }
+
+test "D100 Beats: a sped-up clip starting inside a slice opens on its own first frame (Live)" {
+    // Source: a 2 s chirp at 48 kHz: one slice (no onsets), yet every position is unique.
+    // Warp 1.5× (3 beats of source per 2 beats of timeline); the clip starts 0.5 s into the
+    // source. Live plays the source from that frame at the clip's first sample; continuing the
+    // slice from frame 0 would open on frame 0.5 s / 1.5 = 0.33 s instead.
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| {
+        const tt = @as(f64, @floatFromInt(i)) / 48_000.0;
+        v.* = @floatCast(0.25 * @sin(2 * std.math.pi * (100 * tt + 100 * tt * tt)));
+    }
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = x;
+    _ = try store.put(1, 48_000, ch);
+    _ = try p.addMedia(gpa, "media/0001-n.wav", 48_000, 1, n);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("B") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(1), .offset = 24_000 } })).created;
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 0, .tick = 0 } });
+    _ = try p.apply(gpa, .{ .add_warp_marker = .{ .clip = c, .frame = 72_000, .tick = q(2) } }); // 1.5 s per beat-second
+    _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .beats } });
+    const out = try engine.renderToBuffers(gpa, &p, &store, .{ .start = 0, .end = q(1) });
+    defer for (out) |o| gpa.free(o);
+    // after the join (0.4 ms fade-in, 4 ms fade-out of the slice before), the source from 24000
+    const pc = dsp.panGain(0)[0];
+    var worst: f32 = 0;
+    for (400..4000) |i| worst = @max(worst, @abs(out[0][i] - x[24_000 + i] * pc));
+    if (worst >= 1e-5) {
+        for ([_]usize{ 0, 16_000, 24_000 }) |o| {
+            var w: f32 = 0;
+            for (400..4000) |i| w = @max(w, @abs(out[0][i] - x[o + i] * pc));
+            std.debug.print("\n[beats] from frame {d}: worst {d:.6}\n", .{ o, w });
+        }
+    }
+    try testing.expect(worst < 1e-5);
+}

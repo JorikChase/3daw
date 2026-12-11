@@ -796,6 +796,26 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
             on = if (m.len > 0 and m[0] == 0) m else buf[0 .. m.len + 1];
         }
     }
+    // D100 render parity (provisional, from P2's renders; docs/tests/render-parity): in Beats, a
+    // sped-up clip (source faster than natural at its start) that starts inside a slice (Live:
+    // loop start past the sample start) begins a slice of its own at its first source frame, as
+    // Live plays it; otherwise the slice that began before the clip runs on at natural speed and
+    // the clip opens on earlier material (P2: 32 ms late at 1.31×, fixed to 0). Slowed-down clips
+    // matched Live better without it, so they keep the running slice. A controlled Beats click
+    // test in Live should pin the rule.
+    if (sel.algo == .beats and c.offset > 0 and speedAt(ts, ss, @floatFromInt(c.offset)) > rate * (1 + 1e-6)) {
+        const o: f64 = @floatFromInt(c.offset);
+        var k: usize = 0;
+        while (k < on.len and on[k] < o) k += 1;
+        const near = (k < on.len and on[k] - o < 1) or (k > 0 and o - on[k - 1] < 1);
+        if (!near) {
+            const buf = try a.alloc(f64, on.len + 1);
+            @memcpy(buf[0..k], on[0..k]);
+            buf[k] = o;
+            @memcpy(buf[k + 1 ..], on[k..]);
+            on = buf;
+        }
+    }
     const lo_on: []const f64 = if (sel.algo == .hq) try a.dupe(f64, try onsets.getLow(gpa, b)) else &.{};
     const src_ = try a.create(dsp.stretch.Source);
     src_.* = .{
@@ -970,6 +990,15 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
         .cutoff = src.cutoffFor(ratio),
         .gain = dsp.dbToLin(c.gain_db),
     };
+}
+
+/// Source frames per engine sample of the warp map segment that holds source frame `f`
+/// (`ts` timeline samples, `ss` source frames, both ascending; the last segment extends).
+fn speedAt(ts: []const f64, ss: []const f64, f: f64) f64 {
+    var i: usize = 0;
+    while (i + 2 < ss.len and ss[i + 1] <= f) i += 1;
+    const dt = ts[i + 1] - ts[i];
+    return if (dt > 0) (ss[i + 1] - ss[i]) / dt else 0;
 }
 
 /// D100 render parity — Live's clip edges, measured on Live 12.2.7: a clip plays from the first
