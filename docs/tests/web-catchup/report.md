@@ -94,4 +94,7 @@ Works = checked in this pass (smoke and/or browser); "shared code" = the same `s
 
 ## Suite
 
-SUITE_RESULT
+`perl -e 'alarm 2700; exec @ARGV' zig build test --summary all` on the branch after merging main
+(`3710db5`, live-devices): **exit 0, 101/101 steps, 986/1001 tests passed (15 skipped)**. It includes the
+wasm build and the extended web smoke. (Zig prints "failed command" lines for test binaries that wrote to
+stderr; none failed.)
