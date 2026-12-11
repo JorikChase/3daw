@@ -2371,8 +2371,8 @@ fn backupCleared(app: *App) bool {
     return app.rec.worker == null and !app.rec.has_snapshot;
 }
 
-/// Copy the regular files of `src` into a new folder `dst` (a "crashed" session: new inodes, so
-/// no lock is held on them).
+/// Copy the regular files of `src` and its subfolders (the session's `history/`) into a new
+/// folder `dst` (a "crashed" session: new inodes, so no lock is held on them).
 fn copyFlat(io: Io, src: []const u8, dst: []const u8) !void {
     const cwd = Io.Dir.cwd();
     try cwd.createDirPath(io, dst);
@@ -2382,8 +2382,27 @@ fn copyFlat(io: Io, src: []const u8, dst: []const u8) !void {
     var b1: [std.fs.max_path_bytes]u8 = undefined;
     var b2: [std.fs.max_path_bytes]u8 = undefined;
     while (try it.next(io)) |e| {
-        if (e.kind != .file) continue;
-        try cwd.copyFile(try std.fmt.bufPrint(&b1, "{s}/{s}", .{ src, e.name }), cwd, try std.fmt.bufPrint(&b2, "{s}/{s}", .{ dst, e.name }), io, .{});
+        const from = try std.fmt.bufPrint(&b1, "{s}/{s}", .{ src, e.name });
+        const to = try std.fmt.bufPrint(&b2, "{s}/{s}", .{ dst, e.name });
+        switch (e.kind) {
+            .file => try cwd.copyFile(from, cwd, to, io, .{}),
+            .directory => {
+                var f2: [std.fs.max_path_bytes]u8 = undefined;
+                var t2: [std.fs.max_path_bytes]u8 = undefined;
+                try copyFlat(io, try std.fmt.bufPrint(&f2, "{s}", .{from}), try std.fmt.bufPrint(&t2, "{s}", .{to}));
+            },
+            else => {},
+        }
+    }
+}
+
+/// The projects an undo stack names, as project.json text (R27: nodes of the history).
+fn undoJsons(gpa: std.mem.Allocator, app: *App, out: *std.ArrayList([]u8)) !void {
+    for (app.history.undo_stack.items) |node| {
+        var p = try app.history.projectAt(node);
+        defer p.deinit(gpa);
+        p.revision = 0;
+        try out.append(gpa, try io_mod.project_file.toJson(gpa, &p));
     }
 }
 
@@ -2437,7 +2456,7 @@ test "app D119: unsaved work is backed up with its undo history, recovered after
         try testing.expectEqual(@as(usize, 1), app.history.redo_stack.items.len);
         try testing.expect(app.status().project.?.backups >= 2);
         want_json = try io_mod.project_file.toJson(gpa, &app.project);
-        for (app.history.undo_stack.items) |*p| try undo_jsons.append(gpa, try io_mod.project_file.toJson(gpa, p));
+        try undoJsons(gpa, app, &undo_jsons);
         // the "crash": this backup as a session whose process is gone
         try copyFlat(io, own, crashed);
     }
@@ -2459,11 +2478,13 @@ test "app D119: unsaved work is backed up with its undo history, recovered after
         try testing.expectEqualStrings(want_json, got);
         try testing.expectEqual(@as(usize, 3), app.history.undo_stack.items.len);
         try testing.expectEqual(@as(usize, 1), app.history.redo_stack.items.len);
-        for (app.history.undo_stack.items, undo_jsons.items) |*p, w| {
-            const j = try io_mod.project_file.toJson(gpa, p);
-            defer gpa.free(j);
-            try testing.expectEqualStrings(w, j);
+        var got_undo: std.ArrayList([]u8) = .empty;
+        defer {
+            for (got_undo.items) |j| gpa.free(j);
+            got_undo.deinit(gpa);
         }
+        try undoJsons(gpa, app, &got_undo);
+        for (got_undo.items, undo_jsons.items) |j, w| try testing.expectEqualStrings(w, j);
         try testing.expect(app.media.get(1) != null); // the unsaved take's audio is loaded
         const st2 = app.status().project.?;
         try testing.expect(st2.unsaved and st2.recovered and st2.offer == null);
@@ -2507,7 +2528,7 @@ test "app D119: unsaved work is backed up with its undo history, recovered after
     try testing.expect(!exists(io, own));
 }
 
-test "app D124: a backup keeps the last 30 undo steps (and the 30 nearest redo steps); recovery restores those and says the rest are gone" {
+test "app R27: a backup keeps every undo step (D124's 30-step cap retired); undo survives quit and reopen" {
     const io = testing.io;
     const gpa = testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -2520,9 +2541,8 @@ test "app D124: a backup keeps the last 30 undo steps (and the 30 nearest redo s
     const root = try std.fmt.allocPrint(arena, "{s}/recovery", .{base});
     const own = try std.fmt.allocPrint(arena, "{s}/{d}", .{ root, std.c.getpid() });
     const crashed = try std.fmt.allocPrint(arena, "{s}/99999999", .{root});
+    const song = try std.fmt.allocPrint(arena, "{s}/Long.3daw", .{base});
     var mailbox: mcp.Mailbox = .{};
-    const cap = app_mod.recovery.max_steps;
-    try testing.expectEqual(@as(usize, 30), cap);
 
     var want_json: []u8 = &.{};
     defer gpa.free(want_json);
@@ -2532,46 +2552,61 @@ test "app D124: a backup keeps the last 30 undo steps (and the 30 nearest redo s
         kept.deinit(gpa);
     }
     {
-        const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Long.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
+        const app = try App.create(gpa, io, .{ .project_folder = song, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
         defer app.destroy();
-        // 45 edits: the backup names only the newest 30, and holds no file for the older ones
+        // 45 edits, 40 undos, 40 redos: the backup holds all 45 steps (no step files)
         for (0..45) |i| _ = try app.applyCommand(.{ .set_tempo = .{ .bpm = 60 + @as(f64, @floatFromInt(i)) } });
         try pump(app, &mailbox, backupCurrent);
         try testing.expectEqual(@as(usize, 45), app.history.undo_stack.items.len);
-        try testing.expectEqual(cap + 2, try countJson(io, own)); // 30 steps, current, manifest
-        // 40 undos: 5 undo steps (all kept), 40 redo steps (the nearest 30 kept); the steps that
-        // come back into the window are written again (their files went with the gc)
+        try testing.expectEqual(@as(usize, 1), try countJson(io, own)); // the manifest only
         for (0..40) |_| try testing.expect(try app.undo());
         try pump(app, &mailbox, backupCurrent);
-        try testing.expectEqual(5 + cap + 2, try countJson(io, own));
-        // back to the top: 45 undo steps again, the newest 30 named and on disk
         for (0..40) |_| try testing.expect(try app.redo());
         try pump(app, &mailbox, backupCurrent);
-        try testing.expectEqual(cap + 2, try countJson(io, own));
         want_json = try io_mod.project_file.toJson(gpa, &app.project);
-        for (app.history.undo_stack.items[45 - cap ..]) |*p| try kept.append(gpa, try io_mod.project_file.toJson(gpa, p));
+        try undoJsons(gpa, app, &kept);
         try copyFlat(io, own, crashed);
     }
     {
         const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Other.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
         defer app.destroy();
         const offer = app.status().project.?.offer.?;
-        try testing.expectEqual(@as(u32, cap), offer.undo_steps);
-        try testing.expectEqual(@as(u32, 15), offer.undo_dropped);
+        try testing.expectEqual(@as(u32, 45), offer.undo_steps);
+        try testing.expectEqual(@as(u32, 0), offer.undo_dropped);
         try app_mod.recovery_ctl.answer(app, .recover);
         const got = try io_mod.project_file.toJson(gpa, &app.project);
         defer gpa.free(got);
         try testing.expectEqualStrings(want_json, got);
-        // exactly the last 30 steps come back, in order; the oldest 15 are gone
-        try testing.expectEqual(cap, app.history.undo_stack.items.len);
-        for (app.history.undo_stack.items, kept.items) |*p, w| {
-            const j = try io_mod.project_file.toJson(gpa, p);
-            defer gpa.free(j);
-            try testing.expectEqualStrings(w, j);
+        // every step comes back, in order
+        try testing.expectEqual(@as(usize, 45), app.history.undo_stack.items.len);
+        var got_undo: std.ArrayList([]u8) = .empty;
+        defer {
+            for (got_undo.items) |j| gpa.free(j);
+            got_undo.deinit(gpa);
         }
-        for (0..cap) |_| try testing.expect(try app.undo());
+        try undoJsons(gpa, app, &got_undo);
+        for (got_undo.items, kept.items) |j, w| try testing.expectEqualStrings(w, j);
+        for (0..45) |_| try testing.expect(try app.undo());
         try testing.expect(!try app.undo());
-        try testing.expectEqual(@as(f64, 60 + 14), app.project.tempo_bpm); // the 15th edit's state
+        try testing.expectEqual(@as(f64, 120), app.project.tempo_bpm); // before the first edit
+        for (0..45) |_| try testing.expect(try app.redo());
+        // save, quit: the history moves into the project and stays there
+        try app.saveProject(song);
+        try pump(app, &mailbox, backupCleared);
+    }
+    try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/history/nodes.log", .{song})));
+    {
+        // reopen: undo goes back through all 45 steps
+        const app = try App.create(gpa, io, .{ .project_folder = song, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = root });
+        defer app.destroy();
+        try testing.expect(app.rec.offer == null);
+        try testing.expectEqual(@as(f64, 104), app.project.tempo_bpm);
+        try testing.expectEqual(@as(usize, 45), app.history.undo_stack.items.len);
+        try testing.expect(!app.status().project.?.unsaved);
+        for (0..45) |_| try testing.expect(try app.undo());
+        try testing.expectEqual(@as(f64, 120), app.project.tempo_bpm);
+        try testing.expect(try app.redo());
+        try testing.expectEqual(@as(f64, 60), app.project.tempo_bpm);
     }
 }
 

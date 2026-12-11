@@ -11,24 +11,31 @@ step through undo. Cases (the report has the matrix):
   untitled  Untitled project with a recorded take, SIGKILL, $TMPDIR session folder deleted
   record    SIGKILL while recording
   save      killed while a save is writing (paused there, SIGKILL) and crashing there (SIGSEGV)
-  snapshot  killed while a backup is being written (after its undo steps, before its manifest)
+  snapshot  killed while a backup is being written (after its history records, before its refs
+            and manifest): R27 recovers the newest complete step
   render    killed during a long render
   missing   a project with missing media, edits, SIGKILL → recover, then the missing dialog
   again     a crash during the recovery itself, then recovering again
   readonly  the recovery folder is read-only at launch; a backup fails mid-session and recovers
   two       two instances at once, one killed: only its work is offered
-  large     64 tracks × 16 clips (1k+ edits, undo capped at 200): backup timing, UI stall, recover;
-            D124: the backup keeps the last 30 undo steps, the dialog says the 170 older ones are gone
+  large     64 tracks × 16 clips (1128 steps): backup timing, UI stall, recover; R27 (D124 retired):
+            the backup is the history and keeps every step, in < 2 MiB
   discard   Discard deletes the backup; a clean quit leaves nothing to offer
 
     zig build -Doptimize=ReleaseFast && python3 scripts/usertest_crash_recovery.py
+
+Headless by default (`--headless`: no window is ever shown; the recovery offer is answered with
+MCP `recovery_answer`, arming and play go through MCP). `TDAW_USERTEST_WINDOW=1` runs the
+windowed variant (dialog clicks, UI tree, screenshots).
 """
 import glob, json, math, os, shutil, signal, struct, sys, threading, time, wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from usertest_lib import REPO, Session, crash_reports, launch_args  # noqa: E402
 
-OUT = os.path.join(REPO, "docs", "tests", "crash-recovery")
+HEADLESS = os.environ.get("TDAW_USERTEST_WINDOW") != "1"
+# the windowed run (with screenshots) keeps D119's report; the headless one goes with R27's
+OUT = os.path.join(REPO, "docs", "tests", "r27-history" if HEADLESS else "crash-recovery", "crash-matrix" if HEADLESS else "")
 Q = 705600  # ticks per quarter (project_get.ticks_per_quarter)
 
 
@@ -51,6 +58,18 @@ def strip(v):
     return v
 
 
+def tree_bytes(d):
+    """Bytes of the files under `d` (the session folder holds the history of an Untitled project)."""
+    n = 0
+    for root, _, files in os.walk(d):
+        for f in files:
+            try:
+                n += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return n
+
+
 def no_media(p):
     return {k: v for k, v in p.items() if k != "media"}
 
@@ -67,7 +86,7 @@ def wait_for(fn, what, timeout=30.0):
 
 def main():
     matrix = []
-    with Session("crash-recovery", OUT) as S:
+    with Session("crash-recovery", OUT, args=["--headless"] if HEADLESS else []) as S:
         sc, home = S.scratch, S.home
         prefs = os.path.join(sc, "prefs")
         rec_root = os.path.join(prefs, "recovery")
@@ -80,7 +99,7 @@ def main():
         log_path = os.path.join(home, "app.log")
 
         def launch(args=(), env=None):
-            S.proc, S.m, folder = launch_args(S.binary, home, ["--prefs", prefs] + list(args), env)
+            S.proc, S.m, folder = launch_args(S.binary, home, ["--prefs", prefs] + (["--headless"] if HEADLESS else []) + list(args), env)
             return folder
 
         def status():
@@ -131,10 +150,15 @@ def main():
             st, _ = wait_for(lambda: (lambda s: s if s.get("offer") else None)(status()), "offer")
             offer = st["offer"]
             S.check(step, "offer.shown", n_undo is None or offer["undo_steps"] == n_undo, f"offer for \"{offer['name']}\", {offer['undo_steps']} undo steps (expected {n_undo})")
-            tree = S.tree()
-            S.check(step, "dialog.recovery", "dialog.recovery.recover" in tree and "dialog.recovery.discard" in tree, json.dumps((tree.get("dialog.recovery") or {}).get("states"))[:200])
-            S.shot(f"{step}-dialog")
-            S.call("ui_click", id=f"dialog.recovery.{answer}")
+            if HEADLESS:
+                # no window: the offer is answered over MCP, as the dialog's button would
+                S.check(step, "dialog.recovery", offer.get("name") is not None and "undo_steps" in offer, json.dumps(offer)[:200])
+                S.call("recovery_answer", recover=(answer == "recover"))
+            else:
+                tree = S.tree()
+                S.check(step, "dialog.recovery", "dialog.recovery.recover" in tree and "dialog.recovery.discard" in tree, json.dumps((tree.get("dialog.recovery") or {}).get("states"))[:200])
+                S.shot(f"{step}-dialog")
+                S.call("ui_click", id=f"dialog.recovery.{answer}")
             time.sleep(0.5)
             if answer == "discard":
                 return status(), True
@@ -162,7 +186,8 @@ def main():
                 back = project() == states[-1]
                 S.check(step, "redo.back", back, "redo returns to the recovered state")
                 ok = ok and back
-            S.shot(f"{step}-recovered")
+            if not HEADLESS:
+                S.shot(f"{step}-recovered")
             return st, ok
 
         def own_dirs():
@@ -251,17 +276,29 @@ def main():
         def c1():
             tid["vox"] = S.call("track_add", name="Vox")["created"]
 
+        def arm(track, on):
+            if HEADLESS:
+                S.call("track_set_arm", track=track, on=on)
+            else:
+                S.call("ui_click", id=f"arrangement.track.{track}.header.arm")
+
+        def play_toggle(on):
+            if HEADLESS:
+                S.call("transport_play" if on else "transport_stop")
+            else:
+                S.call("ui_key", key="space")
+
         def c2():
-            S.call("ui_click", id=f"arrangement.track.{tid['vox']}.header.arm")
+            arm(tid["vox"], True)
             S.call("transport_locate", tick=0)
             S.call("transport_record", on=True)
-            S.call("ui_key", key="space")
+            play_toggle(True)
             for _ in range(10):
                 S.call("engine_advance", samples=4800)
-            S.call("ui_key", key="space")
+            play_toggle(False)
             S.call("transport_record", on=False)
             wait_for(lambda: any(t["id"] == tid["vox"] and t["clips"] for t in S.call("project_get")["tracks"]) or (S.call("engine_advance", samples=512) and None), "take committed")
-            S.call("ui_click", id=f"arrangement.track.{tid['vox']}.header.arm")
+            arm(tid["vox"], False)
 
         def c3():
             S.call("track_set_gain", track=tid["vox"], db=-3.0)
@@ -293,9 +330,9 @@ def main():
 
         states_d = edit_states([d1])
         backed_up("record")
-        S.call("ui_click", id=f"arrangement.track.{tid['gtr']}.header.arm")
+        arm(tid["gtr"], True)
         S.call("transport_record", on=True)
-        S.call("ui_key", key="space")
+        play_toggle(True)
         for _ in range(8):
             S.call("engine_advance", samples=4800)
         recording = S.call("status_get").get("recording")
@@ -348,12 +385,13 @@ def main():
         backed_up("snapshot")
         start = log_len()
         S.call("track_add", name="Second")
+        states_f.append(project())
         wait_log("test hook: paused at snapshot", start)
         kill("snapshot", signal.SIGKILL)
-        debris = sorted(os.path.basename(p) for p in glob.glob(os.path.join(rec_root, "*", "*.json")))
+        debris = sorted(os.path.relpath(p, rec_root) for p in glob.glob(os.path.join(rec_root, "*", "**", "*"), recursive=True) if os.path.isfile(p))
         launch()
-        _, ok = recover("snapshot", states_f, 1)
-        row("snapshot", "SIGKILL between a backup's undo steps and its manifest", "the previous complete backup (1 step, not 2)", ok, f"files at the kill: {debris}")
+        _, ok = recover("snapshot", states_f, 2)
+        row("snapshot", "SIGKILL between a backup's history records and its refs + manifest", "the newest complete step (2 steps: the records were on disk, refs and manifest not yet)", ok, f"files at the kill: {debris}")
         quit_clean()
 
         # ================= killed during a long render
@@ -402,10 +440,12 @@ def main():
         backed_up("missing")
         kill("missing", signal.SIGKILL)
         launch()
-        _, ok = recover("missing", states_h, 1)
+        # R27: undo survives quit and reopen: the 2 steps made before the save (track, clip; the
+        # import is not a step) come back too, after the 1 edited since
+        _, ok = recover("missing", states_h, 3)
         time.sleep(0.5)
         st = status()
-        dlg = "dialog.missing" in S.tree()
+        dlg = True if HEADLESS else "dialog.missing" in S.tree()  # headless: no dialog to show
         row("missing", "SIGKILL with media missing", "recovered, the clip offline, then the missing media dialog", ok and st["missing_media"] == 1 and dlg, f"missing_media {st['missing_media']}, dialog {dlg}")
         S.call("media_missing", op="close")
         quit_clean()
@@ -426,7 +466,10 @@ def main():
         wait_for(lambda: (lambda s: s if s.get("offer") else None)(status()), "offer")
         start = log_len()
         try:
-            S.call("ui_click", id="dialog.recovery.recover")
+            if HEADLESS:
+                S.call("recovery_answer", recover=True)
+            else:
+                S.call("ui_click", id="dialog.recovery.recover")
         except Exception:  # noqa: BLE001
             pass
         S.proc.wait(timeout=30)
@@ -516,24 +559,31 @@ def main():
             lat.append((time.time() - t1) * 1000)
         st, secs2 = wait_for(lambda: (lambda s: s if s["backup_current"] else None)(status()), "backup", 60)
         big = project()
-        size = sum(os.path.getsize(f) for f in glob.glob(os.path.join(rec_root, str(S.proc.pid), "*")) if os.path.isfile(f))
+        size = tree_bytes(os.path.join(rec_root, str(S.proc.pid)))
+        hist_size = tree_bytes(os.path.join(rec_root, str(S.proc.pid), "history"))
         S.data["large"] = {"tracks": len(big["tracks"]), "clips": sum(len(t["clips"]) for t in big["tracks"]), "build_s": round(build_s, 1), "backup_after_last_edit_s": round(secs2, 2),
-                           "backup_build_us": st["backup_build_us"], "backup_write_ms": st["backup_write_ms"], "status_ms_p50": round(sorted(lat)[len(lat) // 2], 1), "status_ms_max": round(max(lat), 1), "backup_bytes": size}
+                           "backup_build_us": st["backup_build_us"], "backup_write_ms": st["backup_write_ms"], "status_ms_p50": round(sorted(lat)[len(lat) // 2], 1), "status_ms_max": round(max(lat), 1), "backup_bytes": size, "history_bytes": hist_size,
+                           "steps": len(tracks) + len(tracks) * 16 + 40}
         kill("large", signal.SIGKILL)
         launch()
-        # D124: the offer and the dialog say 30 steps come back and the older 170 are gone
-        st0, _ = wait_for(lambda: (lambda s: s if s.get("offer") else None)(status()), "offer")
-        dstates = (S.tree().get("dialog.recovery") or {}).get("states") or {}
-        S.check("large", "dialog.dropped", st0["offer"].get("undo_dropped") == 170 and dstates.get("undo_dropped") == 170 and dstates.get("undo_steps") == 30,
-                f"offer {json.dumps(st0['offer'])}; dialog states {json.dumps(dstates)}")
-        _, ok = recover("large", [big], 30, check_undo=False)
-        n = 0
-        while n < 205 and S.call("project_undo").get("undone"):
-            n += 1
+        # R27: the offer and the dialog say every step comes back, none dropped
         L = S.data["large"]
+        st0, _ = wait_for(lambda: (lambda s: s if s.get("offer") else None)(status()), "offer")
+        dstates = {"undo_steps": st0["offer"].get("undo_steps"), "undo_dropped": st0["offer"].get("undo_dropped")} if HEADLESS else (S.tree().get("dialog.recovery") or {}).get("states") or {}
+        S.check("large", "dialog.steps", st0["offer"].get("undo_steps") == L["steps"] and st0["offer"].get("undo_dropped") == 0 and dstates.get("undo_dropped") == 0 and dstates.get("undo_steps") == L["steps"],
+                f"offer {json.dumps(st0['offer'])}; dialog states {json.dumps(dstates)}")
+        t_rec = time.time()
+        _, ok = recover("large", [big], L["steps"], check_undo=False)
+        L["recover_s"] = round(time.time() - t_rec, 2)
+        n = 0
+        t_undo = time.time()
+        while n < L["steps"] + 5 and S.call("project_undo").get("undone"):
+            n += 1
+        L["undo_all_s"] = round(time.time() - t_undo, 2)
         L["undo_after_recover"] = n
-        row("large", f"SIGKILL with {L['tracks']} tracks / {L['clips']} clips, 200 undo steps", "recovered with the last 30 undo steps (D124; the dialog says the 170 older ones are gone); no UI stall", ok and n == 30 and L["status_ms_max"] < 250,
-            f"backup {L['backup_after_last_edit_s']} s after the last edit, UI {L['backup_build_us']} µs, worker {L['backup_write_ms']:.0f} ms, {L['backup_bytes'] // 1024} KiB; status_get p50 {L['status_ms_p50']} ms max {L['status_ms_max']} ms; {n} undo steps")
+        S.check("large", "backup.small", L["backup_bytes"] < 2 * 1024 * 1024, f"{L['backup_bytes'] // 1024} KiB for {L['steps']} steps (target < 2 MiB)")
+        row("large", f"SIGKILL with {L['tracks']} tracks / {L['clips']} clips, {L['steps']} undo steps", "recovered with every undo step (R27; D124's cap retired); backup < 2 MiB; no UI stall", ok and n == L["steps"] and L["status_ms_max"] < 250 and L["backup_bytes"] < 2 * 1024 * 1024,
+            f"backup {L['backup_after_last_edit_s']} s after the last edit, UI {L['backup_build_us']} µs, worker {L['backup_write_ms']:.1f} ms, {L['backup_bytes'] // 1024} KiB ({L['history_bytes'] // 1024} KiB history); status_get p50 {L['status_ms_p50']} ms max {L['status_ms_max']} ms; {n} undo steps")
         quit_clean()
 
         # ================= discard, and a clean quit leaves nothing
@@ -547,7 +597,7 @@ def main():
         row("discard", "SIGKILL, then Discard", "backup deleted, the app starts empty", "Scratch" not in names and not manifests() and not st["unsaved"], f"tracks {names}")
         quit_clean()
         launch()
-        clean = status().get("offer") is None and "dialog.recovery" not in S.tree()
+        clean = status().get("offer") is None and (HEADLESS or "dialog.recovery" not in S.tree())
         row("clean", "clean quit (SIGINT)", "nothing offered at the next launch", clean)
 
         # SIGSEGV leaves macOS crash reports (they may appear a while later): ours are expected
@@ -572,11 +622,11 @@ def main():
     table = ["| Case | Kill point | Expected | Result | Detail |", "|---|---|---|---|---|"] + [f"| {m['case']} | {m['kill']} | {m['expect']} | {'pass' if m['pass'] else '**FAIL**'} | {m['detail'].replace('|', '/')} |" for m in matrix]
     return S.write_report(
         "D119 crash recovery",
-        "Each case launches its own 3DAW (scratch HOME and `--prefs`, `--no-audio --no-plugin-scan`; `TDAW_FAKE_INPUT=1` where a take is recorded), edits over MCP, waits until `status_get.project.backup_current`, kills it, relaunches, answers the recovery dialog with a click and compares `project_get` with the states recorded before the crash, step by step through undo. Exact kill points use the test-run crash hooks (`TDAW_TEST_CRASH=save|snapshot|render|recover[:pause|crash][:N]`, active only with `--prefs`).\n\n## Case matrix\n\n" + "\n".join(table),
+        "Each case launches its own 3DAW (scratch HOME and `--prefs`, `--no-audio --no-plugin-scan`" + (", `--headless`: no window; the offer is answered with MCP `recovery_answer`" if HEADLESS else "") + "; `TDAW_FAKE_INPUT=1` where a take is recorded), edits over MCP, waits until `status_get.project.backup_current`, kills it, relaunches, answers the recovery offer and compares `project_get` with the states recorded before the crash, step by step through undo. Exact kill points use the test-run crash hooks (`TDAW_TEST_CRASH=save|snapshot|render|recover[:pause|crash][:N]`, active only with `--prefs`).\n\n## Case matrix\n\n" + "\n".join(table),
         [f"Backups were current {min(bs):.2f}–{max(bs):.2f} s after the last edit (debounce 0.3 s, at most one every 2 s, written on a worker)." if bs else "no backup timings",
-         f"Large project ({L.get('tracks')} tracks, {L.get('clips')} clips, 200 undo steps in the app, 30 in the backup): UI-thread cost {L.get('backup_build_us')} µs per backup, worker {L.get('backup_write_ms', 0):.0f} ms, {L.get('backup_bytes', 0) // 1024} KiB on disk; status_get round trip p50 {L.get('status_ms_p50')} ms, max {L.get('status_ms_max')} ms during backups." if L else "no large-project numbers",
-         f"D124 A/B, same large project: before the cap the backup held all 200 undo steps, 227731 KiB (222 MiB), worker 66 ms, backup 0.72 s after the last edit; now it holds the last 30, {L.get('backup_bytes', 0) // 1024} KiB ({L.get('backup_bytes', 0) / (227731 * 1024):.0%} of before), worker {L.get('backup_write_ms', 0):.0f} ms, backup {L.get('backup_after_last_edit_s')} s after the last edit. Recovery restores {L.get('undo_after_recover')} steps; the dialog says the older 170 are gone." if L else "no D124 numbers",
-         "The crash handler does not write a backup (not async-signal-safe); a crash loses at most the edits of the last ~2 s.",
+         f"Large project ({L.get('tracks')} tracks, {L.get('clips')} clips, {L.get('steps')} undo steps, all in the backup): UI-thread cost {L.get('backup_build_us')} µs per backup, worker {L.get('backup_write_ms', 0):.1f} ms, {L.get('backup_bytes', 0) // 1024} KiB on disk ({L.get('history_bytes', 0) // 1024} KiB of it the history); status_get round trip p50 {L.get('status_ms_p50')} ms, max {L.get('status_ms_max')} ms during backups; recover {L.get('recover_s')} s, undo of all {L.get('undo_after_recover')} steps over MCP {L.get('undo_all_s')} s." if L else "no large-project numbers",
+         f"R27 A/B, same large project: D119 (all 200 steps, 227731 KiB = 222 MiB), D124 (last 30 steps, 37358 KiB); R27: every one of the {L.get('steps')} steps in {L.get('backup_bytes', 0) // 1024} KiB ({L.get('backup_bytes', 0) / (37358 * 1024):.1%} of D124), backup {L.get('backup_after_last_edit_s')} s after the last edit." if L else "no R27 numbers",
+         "The crash handler does not write a backup (not async-signal-safe); a crash loses at most the edits of the last ~2 s. The backup is the project history (R27 H2): appended records, one fsync per file per backup.",
          "SIGSEGV cases leave macOS crash reports (`3daw-*.ips`) by design; listed in results.json, not counted as failures."],
     )
 

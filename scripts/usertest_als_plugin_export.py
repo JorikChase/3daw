@@ -26,7 +26,7 @@ recorded as JSON; `--live live.json` merges it into the report:
 Writes docs/tests/als-plugin-export/ (report.md, results.json). Set and track names are not
 written to the report (only the label, track ids and plug-in names).
 """
-import argparse, gzip, json, os, struct, sys, time, zlib
+import argparse, gzip, json, os, shutil, struct, sys, time, zlib
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,8 +39,8 @@ PLUGIN_TAGS = ("PluginDevice", "AuPluginDevice")
 STATE_TAGS = ("ProcessorState", "ControllerState", "Buffer")
 
 
-def headless_launch(binary, home, env_extra=None):
-    p, m, folder = launch_args(binary, home, ["--headless"], env_extra)
+def headless_launch(binary, home, env_extra=None, args=()):
+    p, m, folder = launch_args(binary, home, ["--headless", *[x for x in args if x != "--headless"]], env_extra)
     usertest_lib._last_mcp = m
     return p, int(m.url.rsplit(":", 1)[1].split("/")[0]), folder
 
@@ -105,7 +105,16 @@ def canon(el, ids, depth=0, states=None):
             txt = "<state>"
         a.append(txt)
     out = [" " * depth + " ".join(a)]
-    for c in el:
+    kids = list(el)
+    if el.tag == "Events" and kids and float(kids[0].get("Time", "0")) < -1e7:
+        # Live's default event (the value before the first breakpoint) never plays when a
+        # breakpoint at or before 0 follows (the import drops it then); else it is the value at 0
+        if len(kids) > 1 and float(kids[1].get("Time", "0")) <= 0:
+            kids = kids[1:]
+        else:
+            d = ET.Element(kids[0].tag, dict(kids[0].attrib, Time="0"))
+            kids = [d] + kids[1:]
+    for c in kids:
         out += canon(c, ids, depth + 1, states)
     return out
 
@@ -182,7 +191,7 @@ def part1(a):
         er = S.call("project_export_als", path=exp)
         S.data["export_seconds"] = round(time.time() - t0, 2)
         S.data["export_lines"] = er.get("lines", er.get("not_exported", []))
-        S.data["export"] = {k: v for k, v in er.items() if k not in ("lines", "not_exported")}
+        S.data["export"] = {k: v for k, v in er.items() if k not in ("lines", "not_exported", "path")}
         p = S.call("project_get")
         changed = [d["plugin"]["name"] for t in p["tracks"] for d in t["devices"] if d["kind"] == "plugin" and d["plugin"]["state_path"] != states0.get(d["id"])]
         S.data["states_saved_differently"] = changed
@@ -223,7 +232,6 @@ def part1(a):
         S.call("track_unfreeze", track=T["id"])
         crashes = sorted(usertest_lib.crash_reports() - S.crashes0)
         S.check("harness", "no_new_crash_reports", not [x for x in crashes if "3daw-" in os.path.basename(x) and "plughost" not in x], f"{len(crashes)} new crash reports")
-        S.data["files"] = {"export": exp, "export_frozen": exp_frozen}
         json.dump({"rows": S.rows, "data": S.data, "findings": findings, "abs": S.abs}, open(os.path.join(work, "part1.json"), "w"), indent=1, default=str)
     return 0
 
@@ -243,11 +251,20 @@ def report(a):
         S.data["live"] = lv.get("data", {})
         findings += lv.get("findings", [])
         S.abs += lv.get("abs", [])
+    S.data.pop("files", None)
+    if isinstance(S.data.get("export"), dict):
+        S.data["export"].pop("path", None)
     plugs = sorted({f"{d['name']} ({d['format'].upper()})" for d in S.data.get("plugins", [])})
     intro = (f"Set **{a.label}** (a scratch copy of one of Jorik's Live sets). Part 1: headless 3DAW (`--headless --no-audio`, cached plug-in catalog) opens it and exports it again; the two sets are compared as files. "
              f"Part 2: the exported scratch copy is opened in Ableton Live in the background (`open -g`, LiveBridge; the open set's path checked to be the scratch copy before every command) and compared with the original. Plug-ins: {', '.join(plugs) or 'none'}.")
     notes = [f"Import report: {S.data.get('import_counts')}", f"Export report: {S.data.get('export')}"]
-    return S.write_report("D130 .als export of third-party plug-ins", intro, findings, notes)
+    rc = S.write_report("D130 .als export of third-party plug-ins", intro, findings, notes)
+    # headless and LiveBridge: no screenshots
+    rp = os.path.join(OUT, "report.md")
+    txt = open(rp).read().replace("- `shots/`: one screenshot per step (1440 × 900 at 2×).", "- No screenshots: 3DAW ran headless and Live in the background (numbers come from LiveBridge and the renders).")
+    open(rp, "w").write(txt)
+    shutil.rmtree(os.path.join(OUT, "shots"), ignore_errors=True)
+    return rc
 
 
 def main():

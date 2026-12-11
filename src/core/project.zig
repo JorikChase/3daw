@@ -131,6 +131,14 @@ pub fn validEqConfig(c: EqConfig) bool {
     return true;
 }
 
+/// The real-valued settings table of a device (`Device.fx`): a native FX kind's, or (D100) a
+/// Live MIDI effect placeholder's that the engine plays; null for the rest.
+pub fn deviceSpecs(d: *const Device) ?[]const fx.Spec {
+    if (fxKind(d.kind)) |k| return fx.specs(k);
+    if (d.kind == .plugin and d.plugin.format == .live and !d.instrument) return fx.liveMidiSpecs(d.plugin.uid.slice());
+    return null;
+}
+
 /// M5 FX: the param table kind of a native FX device, or null for eq / shaper / plugin.
 pub fn fxKind(k: DeviceKind) ?fx.Kind {
     return switch (k) {
@@ -1440,7 +1448,10 @@ pub const Project = struct {
             .add_plugin => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (a.uid.len == 0) return error.BadValue;
-                const d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox, .origin = a.origin } };
+                var d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox, .origin = a.origin } };
+                if (deviceSpecs(&d)) |ss| for (ss, 0..) |sp, i| { // D100: a Live MIDI effect starts at Live's defaults
+                    d.fx[i] = sp.def;
+                };
                 const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
@@ -1726,8 +1737,7 @@ pub const Project = struct {
             .set_fx_param => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
                 const d = &p.tracks.items[loc.track].devices.items[loc.device];
-                const k = fxKind(d.kind) orelse return error.BadValue;
-                const ss = fx.specs(k);
+                const ss = deviceSpecs(d) orelse return error.BadValue;
                 if (a.param >= ss.len or !std.math.isFinite(a.value)) return error.BadValue;
                 d.fx[a.param] = fx.clampReal(ss[a.param], a.value);
             },
@@ -1764,63 +1774,9 @@ pub const Project = struct {
     }
 };
 
-/// Undo/redo by snapshot. `do` applies a command and records the state before it.
-/// Consecutive commands with the same `coalesce` key (e.g. one knob drag) form one undo step.
-pub const History = struct {
-    undo_stack: std.ArrayList(Project) = .empty,
-    redo_stack: std.ArrayList(Project) = .empty,
-    limit: usize = 200,
-    last_key: u64 = 0,
-
-    pub fn deinit(h: *History, gpa: std.mem.Allocator) void {
-        for (h.undo_stack.items) |*s| s.deinit(gpa);
-        for (h.redo_stack.items) |*s| s.deinit(gpa);
-        h.undo_stack.deinit(gpa);
-        h.redo_stack.deinit(gpa);
-    }
-
-    /// `coalesce` = 0 always makes a new undo step.
-    pub fn do(h: *History, gpa: std.mem.Allocator, p: *Project, cmd: Command, coalesce: u64) ApplyError!Applied {
-        const merge = coalesce != 0 and coalesce == h.last_key and h.undo_stack.items.len > 0;
-        var before: ?Project = if (merge) null else try p.clone(gpa);
-        errdefer if (before) |*b| b.deinit(gpa);
-        const r = try p.apply(gpa, cmd);
-        if (before) |b| {
-            if (h.undo_stack.items.len == h.limit) {
-                var old = h.undo_stack.orderedRemove(0);
-                old.deinit(gpa);
-            }
-            try h.undo_stack.append(gpa, b);
-            before = null;
-        }
-        for (h.redo_stack.items) |*s| s.deinit(gpa);
-        h.redo_stack.clearRetainingCapacity();
-        h.last_key = coalesce;
-        return r;
-    }
-
-    pub fn undo(h: *History, gpa: std.mem.Allocator, p: *Project) !bool {
-        var prev = h.undo_stack.pop() orelse return false;
-        errdefer prev.deinit(gpa);
-        try h.redo_stack.append(gpa, p.*);
-        const rev = p.revision;
-        p.* = prev;
-        p.revision = rev + 1;
-        h.last_key = 0;
-        return true;
-    }
-
-    pub fn redo(h: *History, gpa: std.mem.Allocator, p: *Project) !bool {
-        var next = h.redo_stack.pop() orelse return false;
-        errdefer next.deinit(gpa);
-        try h.undo_stack.append(gpa, p.*);
-        const rev = p.revision;
-        p.* = next;
-        p.revision = rev + 1;
-        h.last_key = 0;
-        return true;
-    }
-};
+/// Undo/redo (R27 H1): an operations DAG behind the API the snapshot History had (`do` with a
+/// coalesce key, `undo`, `redo`). See history/root.zig.
+pub const History = @import("history/root.zig").History;
 
 // ---- M4 MIDI ------------------------------------------------------------------------------
 // MIDI clips, notes with per-note expression (A13), the instrument slot (A14) and their commands.
