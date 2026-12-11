@@ -465,6 +465,7 @@ fn scanOne(gpa: std.mem.Allocator, fd: c_int, i: usize, format: T.Format, path: 
     defer arena_s.deinit();
     const arena = arena_s.allocator();
     switch (format) {
+        .live => return emit(fd, "E\t{d}\tLive devices are not scanned\n", .{i}),
         .clap => {
             var list: std.ArrayList(T.Info) = .empty;
             clap.list(arena, path, &list, false) catch |e| return emit(fd, "E\t{d}\t{s}\n", .{ i, @errorName(e) });

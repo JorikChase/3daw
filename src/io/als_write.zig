@@ -92,6 +92,8 @@ pub const Counts = struct {
     stand_ins: usize = 0,
     /// Devices written as a named neutral Utility (shaper, Tune, CLAP).
     placeholders: usize = 0,
+    /// D100: Live devices kept as `live` placeholders, written back as Live's own XML.
+    live_devices: usize = 0,
     /// Clips that cannot live where they are in Live (clips on group/return/main tracks).
     clips_dropped: usize = 0,
     automation_lanes: usize = 0,
@@ -215,6 +217,62 @@ pub fn render(gpa: std.mem.Allocator, p: *const core.Project, in: Inputs) Export
 const Val = struct { []const u8, []const u8 };
 
 /// Lowest and highest `{{@N}}` in a template.
+/// D100: a Live device's saved XML as a template for `W.inst`: the device's own `Id` becomes
+/// {{ID}}, and every global id inside it — `…Target Id="n"`, `Pointee Id="n"` and the
+/// `PointeeId Value="n"` that refer to them — becomes {{@n+1}}, so `inst` moves them into a
+/// fresh range (the +1 keeps an id of 0 inside the range). Braces in the XML itself are
+/// escaped Live would never write, so the template syntax cannot clash.
+fn liveTemplate(a: std.mem.Allocator, xml: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(a, xml.len + 64);
+    // the opening tag's Id
+    const gt = std.mem.indexOfScalar(u8, xml, '>') orelse return error.BadTemplate;
+    var i: usize = 0;
+    if (std.mem.indexOf(u8, xml[0..gt], " Id=\"")) |p| {
+        const v0 = p + 5;
+        const v1 = std.mem.indexOfScalarPos(u8, xml, v0, '"') orelse return error.BadTemplate;
+        try out.appendSlice(a, xml[0..v0]);
+        try out.appendSlice(a, "{{ID}}");
+        i = v1;
+    }
+    while (i < xml.len) {
+        // next `Id="` or `PointeeId Value="` whose element is a target, a pointee or a pointee id
+        const nx = std.mem.indexOfPos(u8, xml, i, "Id=\"") orelse break;
+        const v0 = nx + 4;
+        const v1 = std.mem.indexOfScalarPos(u8, xml, v0, '"') orelse break;
+        var ts = nx;
+        while (ts > 0 and xml[ts - 1] != '<') ts -= 1;
+        const head = xml[ts..nx];
+        const tag_end = std.mem.indexOfAny(u8, head, " \t\n") orelse head.len;
+        const tag = head[0..tag_end];
+        const global = std.mem.endsWith(u8, tag, "Target") or std.mem.eql(u8, tag, "Pointee");
+        const n = std.fmt.parseInt(u64, xml[v0..v1], 10) catch null;
+        if (global and n != null and std.mem.eql(u8, std.mem.trim(u8, head[tag_end..], " \t\n"), "")) {
+            try out.appendSlice(a, xml[i..v0]);
+            try out.print(a, "{{{{@{d}}}}}", .{n.? + 1});
+        } else {
+            try out.appendSlice(a, xml[i..v1]);
+        }
+        i = v1;
+    }
+    try out.appendSlice(a, xml[i..]);
+    // references: <PointeeId Value="n" />
+    var res: std.ArrayList(u8) = .empty;
+    var j: usize = 0;
+    const key = "<PointeeId Value=\"";
+    while (std.mem.indexOfPos(u8, out.items, j, key)) |p| {
+        const v0 = p + key.len;
+        const v1 = std.mem.indexOfScalarPos(u8, out.items, v0, '"') orelse break;
+        try res.appendSlice(a, out.items[j..v0]);
+        if (std.fmt.parseInt(u64, out.items[v0..v1], 10)) |n| {
+            try res.print(a, "{{{{@{d}}}}}", .{n + 1});
+        } else |_| try res.appendSlice(a, out.items[v0..v1]);
+        j = v1;
+    }
+    try res.appendSlice(a, out.items[j..]);
+    return res.items;
+}
+
 fn idRange(t: []const u8) ?[2]u64 {
     var lo: u64 = std.math.maxInt(u64);
     var hi: u64 = 0;
@@ -1131,6 +1189,17 @@ const W = struct {
                 try w.line("\"{s}\": CLAP {s} written as a Utility (Live hosts VST3 and AU)", .{ t.name.slice(), name });
                 return w.placeholder(ids, try w.str("CLAP: {s} (not exported)", .{name}));
             },
+            .live => {
+                // D100: a Live device kept from an imported set: its own XML, its automation
+                // target ids moved into a fresh range so they stay unique in this set
+                const xml = state orelse {
+                    try w.line("\"{s}\": Live device {s} has no saved XML; written as a Utility", .{ t.name.slice(), name });
+                    return w.placeholder(ids, try w.str("Live: {s}", .{name}));
+                };
+                const t_ = try liveTemplate(w.ar, xml);
+                c.live_devices += 1;
+                return w.inst(t_, &.{.{ "ID", ids }}, &.{});
+            },
         }
     }
 
@@ -1677,4 +1746,36 @@ test "D75: scenes, session clips and their launch settings survive 3daw → als 
             for (t.midi_clips.items) |c| try testing.expect(c.lane != P.none);
         }
     }
+}
+
+test "D100: a Live device 3DAW lacks survives als → 3daw → als as Live's own XML, ids renumbered" {
+    const gpa = testing.allocator;
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks>
+        \\<AudioTrack Id="1"><Name><EffectiveName Value="A"/></Name>
+        \\  <DeviceChain><Mixer><Volume><Manual Value="1"/></Volume></Mixer>
+        \\  <DeviceChain><Devices><Corpus Id="4"><On><Manual Value="true"/><AutomationTarget Id="70001"><LockEnvelope Value="0"/></AutomationTarget></On><Decay><Manual Value="0.75"/><AutomationTarget Id="70002"><LockEnvelope Value="0"/></AutomationTarget><ModulationTarget Id="70003"><LockEnvelope Value="0"/></ModulationTarget></Decay></Corpus></Devices></DeviceChain>
+        \\  </DeviceChain></AudioTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
+    ;
+    var r1 = try als.importAlsBytes(gpa, testing.io, xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    defer r1.deinit(gpa);
+    const d = r1.project.tracks.items[0].devices.items[0];
+    try testing.expectEqual(P.PluginFormat.live, d.plugin.format);
+    try testing.expectEqualStrings("Corpus", d.plugin.uid.slice());
+    try testing.expectEqual(@as(usize, 1), r1.report.counts.live_placeholders);
+    var ms: MemStates = .{ .items = r1.report.states };
+    var res = try render(gpa, &r1.project, .{ .media = &.{}, .ctx = &ms, .state = MemStates.get });
+    defer gpa.free(res.xml);
+    defer res.report.deinit();
+    try testing.expectEqual(@as(usize, 1), res.report.counts.live_devices);
+    // the device is back with its setting, under a new id and new target ids
+    try testing.expect(std.mem.indexOf(u8, res.xml, "<Decay><Manual Value=\"0.75\"/>") != null);
+    try testing.expect(std.mem.indexOf(u8, res.xml, "<Corpus Id=\"") != null);
+    try testing.expect(std.mem.indexOf(u8, res.xml, "70001") == null);
+    try testing.expect(std.mem.indexOf(u8, res.xml, "{{") == null);
+    // and imports again as the same placeholder
+    var r2 = try als.importAlsBytes(gpa, testing.io, res.xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only });
+    defer r2.deinit(gpa);
+    try testing.expectEqual(@as(usize, 1), r2.report.counts.live_placeholders);
 }
