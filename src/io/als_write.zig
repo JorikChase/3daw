@@ -273,6 +273,25 @@ fn liveTemplate(a: std.mem.Allocator, xml: []const u8) ![]u8 {
     return res.items;
 }
 
+/// D100: the shift `W.inst` will give template `t`'s `{{@N}}` ids when `next_id` is the next
+/// free id (call right before that `inst`).
+fn templateOffset(t: []const u8, next_id: u64) i64 {
+    const r = idRange(t) orelse return 0;
+    if (r[1] == 0) return 0;
+    return @as(i64, @intCast(next_id)) - @as(i64, @intCast(r[0]));
+}
+
+/// D100: the `{{@N}}` of the first `AutomationTarget` after the elements `path` (each found
+/// after the previous one; the leading tabs/newline pin the depth). Null if missing.
+fn templateTarget(t: []const u8, path: []const []const u8) ?u64 {
+    var pos: usize = 0;
+    for (path) |e| pos = (std.mem.indexOfPos(u8, t, pos, e) orelse return null) + e.len;
+    const key = "<AutomationTarget Id=\"{{@";
+    const a = (std.mem.indexOfPos(u8, t, pos, key) orelse return null) + key.len;
+    const b = std.mem.indexOfPos(u8, t, a, "}}") orelse return null;
+    return std.fmt.parseInt(u64, t[a..b], 10) catch null;
+}
+
 fn idRange(t: []const u8) ?[2]u64 {
     var lo: u64 = std.math.maxInt(u64);
     var hi: u64 = 0;
@@ -371,6 +390,11 @@ const W = struct {
     lines: std.ArrayList([]const u8) = .empty,
     /// D75: the clip being written sits in a session slot with these launch settings.
     sess: ?S.Launch = null,
+    /// D100: the automation envelopes of the track being written (its devices' and its
+    /// mixer's), and how many of its lanes they cover.
+    envs: std.ArrayList(u8) = .empty,
+    n_envs: usize = 0,
+    lanes_done: usize = 0,
 
     fn line(w: *W, comptime fmt: []const u8, args: anytype) !void {
         try w.lines.append(w.ar, try std.fmt.allocPrint(w.ar, fmt, args));
@@ -434,6 +458,9 @@ const W = struct {
         var main_vol: f64 = 1;
         var main_pan: f64 = 0;
         var main_devs: []const u8 = "";
+        w.envs = .empty;
+        w.n_envs = 0;
+        w.lanes_done = 0;
         if (main_i) |mi| {
             const mt = &p.tracks.items[mi];
             main_vol = try w.volume(mt);
@@ -443,8 +470,11 @@ const W = struct {
                 c.clips_dropped += mt.clips.items.len + mt.midi_clips.items.len;
                 try w.line("Main track: {d} clips not exported (Live's Main has no clips)", .{mt.clips.items.len + mt.midi_clips.items.len});
             }
+            // the set's own ids are written as they are (offset 0)
+            try w.mixerEnvelopes(mt, templateTarget(tmpl.set, &.{ "\t\t<MainTrack ", "\t\t\t\t<Mixer>", "\n\t\t\t\t\t<Volume>" }), templateTarget(tmpl.set, &.{ "\t\t<MainTrack ", "\t\t\t\t<Mixer>", "\n\t\t\t\t\t<Pan>" }), 0);
             try w.lossy(mt);
         }
+        const main_envs = w.envs.items;
 
         const tempo = std.math.clamp(p.tempo_bpm, 20, 999);
         const bpb = @max(p.beats_per_bar, 1);
@@ -465,6 +495,7 @@ const W = struct {
             .{ "TRACKS", tracks.items },
             .{ "SENDS_PRE", pre.items },
             .{ "MAIN_DEVICES", main_devs },
+            .{ "MAIN_ENVELOPES", main_envs },
         }, 0);
         return body;
     }
@@ -520,6 +551,9 @@ const W = struct {
             }, &.{}));
         }
 
+        w.envs = .empty;
+        w.n_envs = 0;
+        w.lanes_done = 0;
         const devs = try w.devices(t);
         var clips: []const u8 = "";
         var lanes: []const u8 = "";
@@ -539,7 +573,6 @@ const W = struct {
             },
             .main => unreachable,
         }
-        try w.lossy(t);
         if (role == .group) c.groups += 1;
         if (role == .ret) c.returns += 1;
 
@@ -560,6 +593,10 @@ const W = struct {
             .group => gslots = try w.groupSlots(),
             else => {},
         }
+        // D100: mixer envelopes, their targets where this `inst` will put them
+        const off = templateOffset(t_src, w.next_id);
+        try w.mixerEnvelopes(t, templateTarget(t_src, &.{ "\t\t<Mixer>", "\n\t\t\t<Volume>" }), templateTarget(t_src, &.{ "\t\t<Mixer>", "\n\t\t\t<Pan>" }), off);
+        try w.lossy(t);
         return w.inst(t_src, &.{
             .{ "ID", try w.str("{d}", .{live_id[ti]}) },
             .{ "NAME", t.name.slice() },
@@ -581,6 +618,7 @@ const W = struct {
             .{ "SLOTS", slots },
             .{ "FREEZE_SLOTS", freeze },
             .{ "GROUP_SLOTS", gslots },
+            .{ "ENVELOPES", w.envs.items },
         });
     }
 
@@ -690,9 +728,10 @@ const W = struct {
     /// Things a track has that the set cannot carry (reported, once per kind and track).
     fn lossy(w: *W, t: *const P.Track) !void {
         const c = &w.report.counts;
-        if (t.auto_lanes.items.len > 0) {
-            c.automation_lanes += t.auto_lanes.items.len;
-            try w.line("\"{s}\": {d} automation lanes not exported", .{ t.name.slice(), t.auto_lanes.items.len });
+        const left = t.auto_lanes.items.len -| w.lanes_done;
+        if (left > 0) {
+            c.automation_lanes += left;
+            try w.line("\"{s}\": {d} automation lanes not exported", .{ t.name.slice(), left });
         }
         if (t.modulators.items.len > 0) {
             c.modulators += t.modulators.items.len;
@@ -964,6 +1003,7 @@ const W = struct {
                     .reverb => tmpl.reverb,
                     else => tmpl.multiband,
                 };
+                try w.deviceEnvelopes(t, d, src);
                 return w.inst(src, vals.items, &.{});
             },
             .shaper, .tune, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => {
@@ -1031,6 +1071,7 @@ const W = struct {
         if (lost_bands > 0) try w.line("\"{s}\": EQ bands 9–24 ({d} in use) not exported (EQ Eight has 8)", .{ t.name.slice(), lost_bands });
         if (lost_kinds > 0) try w.line("\"{s}\": {d} EQ bands (band-pass / tilt) written as bells", .{ t.name.slice(), lost_kinds });
         if (lost_extra > 0) try w.line("\"{s}\": {d} EQ bands lose their L/R/M/S placement, dynamics or band bypass", .{ t.name.slice(), lost_extra });
+        try w.deviceEnvelopes(t, d, tmpl.eq8);
         return w.inst(tmpl.eq8, vals.items, &.{});
     }
 
@@ -1198,8 +1239,156 @@ const W = struct {
                 };
                 const t_ = try liveTemplate(w.ar, xml);
                 c.live_devices += 1;
-                return w.inst(t_, &.{.{ "ID", ids }}, &.{});
+                const filled = try w.inst(t_, &.{.{ "ID", ids }}, &.{});
+                // D100: the device's own envelopes (kept at import) go to the track, their
+                // targets renumbered together with the device's
+                const mark = std.mem.indexOf(u8, filled, als.live_envelopes_mark) orelse return filled;
+                try w.keptEnvelopes(filled[mark + als.live_envelopes_mark.len ..]);
+                return std.mem.trimEnd(u8, filled[0..mark], " \t\r\n");
             },
+        }
+    }
+
+    // ---- D100 automation envelopes
+
+    /// One exported breakpoint: time in beats, value in the Live parameter's units.
+    const Ev = struct { beats: f64, v: f64 };
+
+    /// A lane's points in time order (`t.auto_points` of that lane).
+    fn lanePoints(w: *W, t: *const P.Track, lane: core.Id) ![]P.AutoPoint {
+        var out: std.ArrayList(P.AutoPoint) = .empty;
+        for (t.auto_points.items) |pt| if (pt.lane == lane) try out.append(w.ar, pt);
+        std.mem.sort(P.AutoPoint, out.items, {}, struct {
+            fn lt(_: void, a: P.AutoPoint, b: P.AutoPoint) bool {
+                return a.tick < b.tick;
+            }
+        }.lt);
+        return out.items;
+    }
+
+    /// A lane → Live breakpoints (`conv` = normalised value → the Live parameter's value).
+    /// Live's envelopes are straight lines between breakpoints, so a 3DAW segment that is not
+    /// one is written as what it plays: a hold or the four stairs of a step as steps (two
+    /// breakpoints at one time), a curve or S-curve as 16 straight pieces.
+    fn laneEvents(w: *W, pts: []const P.AutoPoint, ctx: anytype, comptime conv: fn (@TypeOf(ctx), f32) f64) ![]Ev {
+        var out: std.ArrayList(Ev) = .empty;
+        for (pts, 0..) |pt, i| {
+            const beats = @as(f64, @floatFromInt(pt.tick)) / tpq;
+            if (i > 0) {
+                const a = pts[i - 1];
+                const t0 = @as(f64, @floatFromInt(a.tick)) / tpq;
+                const span = beats - t0;
+                switch (pt.shape) {
+                    .hold => try out.append(w.ar, .{ .beats = beats, .v = conv(ctx, a.value) }),
+                    .step => for (1..4) |k| {
+                        const u = @as(f64, @floatFromInt(k)) / 4;
+                        const v0 = core.project.auto_takes.segment(a.value, pt.value, @floatCast(u - 1e-6), pt.bend, .step);
+                        const v1 = core.project.auto_takes.segment(a.value, pt.value, @floatCast(u), pt.bend, .step);
+                        try out.append(w.ar, .{ .beats = t0 + span * u, .v = conv(ctx, v0) });
+                        try out.append(w.ar, .{ .beats = t0 + span * u, .v = conv(ctx, v1) });
+                    },
+                    .curve, .s_curve => if (pt.shape == .s_curve or @abs(pt.bend) > 1e-6) for (1..16) |k| {
+                        const u: f32 = @as(f32, @floatFromInt(k)) / 16;
+                        try out.append(w.ar, .{ .beats = t0 + span * u, .v = conv(ctx, core.project.auto_takes.segment(a.value, pt.value, u, pt.bend, pt.shape)) });
+                    },
+                }
+            }
+            try out.append(w.ar, .{ .beats = beats, .v = conv(ctx, pt.value) });
+        }
+        return out.items;
+    }
+
+    /// One `AutomationEnvelope` on target `id` into the track's envelope block. The first
+    /// breakpoint's value is also Live's default event (the value before it).
+    fn envelope(w: *W, id: u64, evs: []const Ev, ev: plug.builtin.Event) !void {
+        if (evs.len == 0) return;
+        const tag = if (ev == .boolean) "BoolEvent" else "FloatEvent";
+        const o = &w.envs;
+        if (o.items.len > 0) try o.append(w.ar, '\n');
+        try o.print(w.ar, "<AutomationEnvelope Id=\"{d}\">\n\t<EnvelopeTarget>\n\t\t<PointeeId Value=\"{d}\" />\n\t</EnvelopeTarget>\n\t<Automation>\n\t\t<Events>\n", .{ w.n_envs, id });
+        try w.event(tag, 0, .{ .beats = -63072000, .v = evs[0].v });
+        for (evs, 1..) |e, k| try w.event(tag, k, e);
+        try o.appendSlice(w.ar, "\t\t</Events>\n\t\t<AutomationTransformViewState>\n\t\t\t<IsTransformPending Value=\"false\" />\n\t\t\t<TimeAndValueTransforms />\n\t\t</AutomationTransformViewState>\n\t</Automation>\n</AutomationEnvelope>");
+        w.n_envs += 1;
+    }
+
+    fn event(w: *W, tag: []const u8, k: usize, e: Ev) !void {
+        const v = if (std.mem.eql(u8, tag, "BoolEvent")) boolean(e.v >= 0.5) else try w.num(e.v);
+        try w.envs.print(w.ar, "\t\t\t<{s} Id=\"{d}\" Time=\"{s}\" Value=\"{s}\" />\n", .{ tag, k, try w.num(e.beats), v });
+    }
+
+    /// Track gain / pan lanes → Live's Volume / Pan envelopes (`vol`, `pan`: the template's
+    /// target ids, `off`: the shift `inst` gives them).
+    fn mixerEnvelopes(w: *W, t: *const P.Track, vol: ?u64, pan: ?u64, off: i64) !void {
+        const conv = struct {
+            fn gain(_: void, v: f32) f64 {
+                if (v <= 0) return live_vol_min;
+                return std.math.clamp(std.math.pow(f64, 10, (-60 + 66 * @as(f64, v)) / 20), live_vol_min, live_vol_max);
+            }
+            fn panv(_: void, v: f32) f64 {
+                return std.math.clamp(-1 + 2 * @as(f64, v), -1, 1);
+            }
+        };
+        for (t.auto_lanes.items) |l| {
+            if (l.addr.owner != t.id or !l.on) continue;
+            const is_gain = l.addr.param == P.params.track_gain;
+            if (!is_gain and l.addr.param != P.params.track_pan) continue;
+            const base = (if (is_gain) vol else pan) orelse continue;
+            const pts = try w.lanePoints(t, l.id);
+            const evs = if (is_gain) try w.laneEvents(pts, {}, conv.gain) else try w.laneEvents(pts, {}, conv.panv);
+            if (evs.len == 0) continue;
+            try w.envelope(@intCast(@as(i64, @intCast(base)) + off), evs, .float);
+            w.lanes_done += 1;
+        }
+    }
+
+    /// Lanes on device `d`'s parameters → envelopes on the Live device it is written as (`src`,
+    /// about to be `inst`ed). Parameters Live's device lacks stay in the "not exported" count.
+    fn deviceEnvelopes(w: *W, t: *const P.Track, d: *const P.Device, src: []const u8) !void {
+        const B = plug.builtin;
+        const off = templateOffset(src, w.next_id);
+        for (t.auto_lanes.items) |l| {
+            if (l.addr.owner != d.id or !l.on) continue;
+            const real0 = B.fromNorm(d.kind, l.addr.param, 0) orelse continue;
+            const lp = B.liveParam(d.kind, l.addr.param, real0) orelse continue;
+            var buf: [3][]const u8 = undefined;
+            var path: []const []const u8 = undefined;
+            if (lp.band) |band| {
+                buf = .{ try w.str("\n\t<Bands.{d}>", .{band}), "\n\t\t<ParameterA>", try w.str("\n\t\t\t<{s}>", .{lp.name}) };
+                path = &buf;
+            } else {
+                buf[0] = try w.str("\n\t<{s}>", .{lp.name});
+                path = buf[0..1];
+            }
+            const base = templateTarget(src, path) orelse continue;
+            const Ctx = struct { kind: P.DeviceKind, param: u32 };
+            const conv = struct {
+                fn f(c: Ctx, v: f32) f64 {
+                    const real = B.fromNorm(c.kind, c.param, v) orelse return 0;
+                    return (B.liveParam(c.kind, c.param, real) orelse return 0).v;
+                }
+            }.f;
+            const evs = try w.laneEvents(try w.lanePoints(t, l.id), Ctx{ .kind = d.kind, .param = l.addr.param }, conv);
+            if (evs.len == 0) continue;
+            try w.envelope(@intCast(@as(i64, @intCast(base)) + off), evs, lp.ev);
+            w.lanes_done += 1;
+        }
+    }
+
+    /// A Live placeholder's kept envelopes (already renumbered) → the track's block, each with
+    /// the next envelope id.
+    fn keptEnvelopes(w: *W, xml: []const u8) !void {
+        const open = "<AutomationEnvelope Id=\"";
+        var i: usize = 0;
+        while (std.mem.indexOfPos(u8, xml, i, open)) |a| {
+            const v0 = a + open.len;
+            const v1 = std.mem.indexOfScalarPos(u8, xml, v0, '"') orelse break;
+            const close = "</AutomationEnvelope>";
+            const e = (std.mem.indexOfPos(u8, xml, v1, close) orelse break) + close.len;
+            if (w.envs.items.len > 0) try w.envs.append(w.ar, '\n');
+            try w.envs.print(w.ar, "{s}{d}{s}", .{ xml[a..v0], w.n_envs, xml[v1..e] });
+            w.n_envs += 1;
+            i = e;
         }
     }
 
@@ -1778,4 +1967,77 @@ test "D100: a Live device 3DAW lacks survives als → 3daw → als as Live's own
     var r2 = try als.importAlsBytes(gpa, testing.io, res.xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only });
     defer r2.deinit(gpa);
     try testing.expectEqual(@as(usize, 1), r2.report.counts.live_placeholders);
+}
+
+test "D100: device-parameter and mixer automation survive als → 3daw → als → 3daw" {
+    const gpa = testing.allocator;
+    var r1 = try als.importAlsBytes(gpa, testing.io, als.test_device_automation_set, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    defer r1.deinit(gpa);
+    var ms: MemStates = .{ .items = r1.report.states };
+    var res = try render(gpa, &r1.project, .{ .media = &.{}, .ctx = &ms, .state = MemStates.get });
+    defer gpa.free(res.xml);
+    defer res.report.deinit();
+    try testing.expect(std.mem.indexOf(u8, res.xml, "{{") == null);
+    try testing.expectEqual(@as(usize, 0), res.report.counts.automation_lanes); // every lane exported
+    // Corpus's envelope points at Corpus's renumbered Decay target
+    const dec = std.mem.indexOf(u8, res.xml, "<Decay><Manual Value=\"0.75\"/><AutomationTarget Id=\"").? + "<Decay><Manual Value=\"0.75\"/><AutomationTarget Id=\"".len;
+    const dec_id = res.xml[dec..std.mem.indexOfScalarPos(u8, res.xml, dec, '"').?];
+    try testing.expect(!std.mem.eql(u8, dec_id, "401"));
+    const ref = try std.fmt.allocPrint(gpa, "<PointeeId Value=\"{s}\"/>", .{dec_id});
+    defer gpa.free(ref);
+    try testing.expect(std.mem.indexOf(u8, res.xml, ref) != null);
+
+    var r2 = try als.importAlsBytes(gpa, testing.io, res.xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only, .keep_states = true });
+    defer r2.deinit(gpa);
+    const c2 = r2.report.counts;
+    try testing.expectEqual(@as(usize, 3), c2.device_automation_imported); // EQ gain, EQ on, threshold (now a Compressor)
+    try testing.expectEqual(@as(usize, 1), c2.device_automation_kept);
+    try testing.expectEqual(@as(usize, 1), c2.automation_imported); // the combined fader lane
+    try testing.expectEqual(@as(usize, 0), c2.automated_params);
+    const a = &r1.project.tracks.items[0];
+    const b = &r2.project.tracks.items[0];
+    try testing.expectEqual(a.auto_lanes.items.len, b.auto_lanes.items.len);
+    for (a.auto_lanes.items) |la| {
+        // the lane on the same parameter of the device at the same chain position
+        const owner_i = for (a.devices.items, 0..) |d, i| {
+            if (d.id == la.addr.owner) break i;
+        } else null;
+        const owner_b = if (owner_i) |i| b.devices.items[i].id else b.id;
+        const lb = for (b.auto_lanes.items) |l| {
+            if (l.addr.eql(.{ .owner = owner_b, .param = la.addr.param })) break l;
+        } else return error.TestLaneMissing;
+        var pa: std.ArrayList(P.AutoPoint) = .empty;
+        defer pa.deinit(gpa);
+        var pb: std.ArrayList(P.AutoPoint) = .empty;
+        defer pb.deinit(gpa);
+        for (a.auto_points.items) |p| if (p.lane == la.id) try pa.append(gpa, p);
+        for (b.auto_points.items) |p| if (p.lane == lb.id) try pb.append(gpa, p);
+        try testing.expectEqual(pa.items.len, pb.items.len);
+        for (pa.items, pb.items) |x, y| {
+            try testing.expectEqual(x.tick, y.tick);
+            try testing.expectApproxEqAbs(x.value, y.value, 1e-4);
+        }
+    }
+}
+
+test "D100: curved, held and stepped automation segments export as what they play" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = t, .param = P.params.track_pan } } })).created;
+    const q = time.quarters;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 0, .value = 0 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = q(4), .value = 1, .bend = 0.5 } });
+    var res = try render(gpa, &p, .{ .media = &.{} });
+    defer gpa.free(res.xml);
+    defer res.report.deinit();
+    var r = try als.importAlsBytes(gpa, testing.io, res.xml, "/nonexistent-3daw-test/Set.als", "/nonexistent-3daw-test/out", .{ .media = .locate_only });
+    defer r.deinit(gpa);
+    const pts = r.project.tracks.items[0].auto_points.items;
+    try testing.expectEqual(@as(usize, 17), pts.len); // start, 15 inner, end
+    // the middle breakpoint sits on 3DAW's curve, not on the straight line
+    const mid = core.project.auto_takes.segment(0, 1, 0.5, 0.5, .curve);
+    try testing.expectApproxEqAbs(mid, pts[8].value, 1e-4);
+    try testing.expect(@abs(mid - 0.5) > 0.05);
 }
