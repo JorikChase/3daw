@@ -107,6 +107,8 @@ pub const Counts = struct {
     utility_imported: usize = 0,
     /// Live built-ins with no 3DAW mapping (by name in `Report.skipped_builtins`).
     builtins_skipped: usize = 0,
+    /// D100: Live Compressor / Glue / Delay / Reverb / Limiter / Saturator imported as 3DAW devices.
+    builtins_mapped: usize = 0,
     /// VST3/AU plug-ins imported onto group or return tracks.
     bus_plugins: usize = 0,
     /// Arrangement audio clips found in the set.
@@ -715,7 +717,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         if (tr.sends.items.len > 0) tr.sends.items[tr.sends.items.len - 1][1] = !std.mem.eql(u8, val orelse "true", "false");
                     } else if (L == 8 and eqPath(s[0..7], 4, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
-                        dev = .{ .tag = t.name };
+                        dev = .{ .tag = t.name, .bi = .{ .kind = plug.builtin.kindOf(t.name) } };
                         dev_depth = L;
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "Sample", "ArrangerAutomation", "Events", "AudioClip" })) {
                         clip = .{ .time = fnum(t.attr("Time")) };
@@ -803,7 +805,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         set.time_sig = inum(val);
                     } else if (L == 7 and eqPath(s[0..6], 3, &.{ "DeviceChain", "DeviceChain", "Devices" })) {
                         counts.devices += 1;
-                        dev = .{ .tag = t.name };
+                        dev = .{ .tag = t.name, .bi = .{ .kind = plug.builtin.kindOf(t.name) } };
                         dev_depth = L;
                     } else if (eqPath(s, 3, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
                         env_depth = L;
@@ -1157,7 +1159,8 @@ const Builder = struct {
         if (c.plugin_state_errors > 0) try b.line("{d} plug-in states unreadable (plug-in added with its defaults)", .{c.plugin_state_errors});
         if (c.vst2_replaced > 0) try b.line("{d} VST2 plug-ins loaded as their installed VST3/AU ({d} with default settings)", .{ c.vst2_replaced, c.vst2_defaults });
         if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped: not installed as VST3/AU (3DAW does not host VST2)", .{c.vst2_plugins});
-        const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped;
+        if (c.builtins_mapped > 0) try b.line("{d} Live Compressor / Glue / Delay / Reverb / Limiter / Saturator devices imported as 3DAW devices (our sound, their settings)", .{c.builtins_mapped});
+        const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped + c.builtins_mapped;
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
@@ -1443,6 +1446,19 @@ const Builder = struct {
                 if (pan != t.pan) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
                 if (bi.mute) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
                 if (plug.builtin.utilityLoss(bi)) |what| try b.line("Utility on \"{s}\": {s} not imported", .{ track_name, what });
+            },
+            .compressor, .glue, .delay, .reverb, .limiter, .saturator => {
+                const bi = &d.bi;
+                const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = plug.builtin.deviceKind(bi.kind).? } });
+                var buf: [24][2]f32 = undefined;
+                for (plug.builtin.fxParams(bi, &buf)) |pv| {
+                    _ = b.p.apply(b.gpa, .{ .set_fx_param = .{ .device = dev, .param = @intFromFloat(pv[0]), .value = pv[1] } }) catch |e| switch (e) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => {},
+                    };
+                }
+                if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+                counts.builtins_mapped += 1;
             },
             .none => if (d.format == .none) {
                 counts.builtins_skipped += 1;
@@ -1994,7 +2010,8 @@ test "R10 fixture parses" {
     try testing.expectEqual(@as(usize, 5), r.project.tracks.items.len); // M4: + 2 returns, + main
     try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[2].role);
     try testing.expectEqual(core.project.TrackRole.ret, r.project.tracks.items[3].role);
-    try testing.expectEqual(@as(usize, 2), c.builtins_skipped); // Reverb, Delay on the returns
+    try testing.expectEqual(@as(usize, 0), c.builtins_skipped);
+    try testing.expectEqual(@as(usize, 2), c.builtins_mapped); // D100: Reverb, Delay on the returns
     try testing.expectEqualStrings("1-Audio", r.project.tracks.items[0].name.slice());
     const clip = r.project.tracks.items[0].clips.items[0];
     try testing.expectEqual(@as(core.Tick, 0), clip.start);
@@ -2208,6 +2225,7 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .set_track_gain = .{ .track = t1, .db = linToDb(0.5) } });
     _ = try want.apply(gpa, .{ .set_track_pan = .{ .track = t1, .pan = -0.25 } });
     _ = try want.apply(gpa, .{ .set_track_solo = .{ .track = t1, .on = true } });
+    _ = try want.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .reverb } }); // D100: Live's Reverb
     // kick: timeline beat 4..8, content from clip beat 1 = 0.5 s = 24000 frames
     const k1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(4), .length = time.quarters(4), .offset = 24000, .name = Name.from("kick"), .color = clip_palette[5] } })).created;
     // M4 stretch: warped clips keep their markers (0 s ↔ beat 0, 0.5 s ↔ beat 1), mode, pitch;
@@ -2239,9 +2257,11 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .set_clip_warp = .{ .clip = g1, .on = true, .mode = .beats } });
     // M5 MIDI: the MIDI track (its one clip is empty: CurrentStart = CurrentEnd)
     _ = try want.apply(gpa, .{ .add_track = .{ .name = Name.from("Keys"), .color = liveColor(13), .kind = .midi } });
-    // M4: the return track (Reverb, Delay skipped), then membership and the send
+    // M4: the return track (D100: its Reverb and Delay as 3DAW devices), then membership and the send
     const ret = (try want.apply(gpa, .{ .add_track = .{ .name = Name.from("A-Reverb"), .color = liveColor(13) } })).created;
     _ = try want.apply(gpa, .{ .set_track_role = .{ .track = ret, .role = .ret } });
+    _ = try want.apply(gpa, .{ .add_device = .{ .track = ret, .kind = .reverb } });
+    _ = try want.apply(gpa, .{ .add_device = .{ .track = ret, .kind = .delay } });
     _ = try want.apply(gpa, .{ .set_track_parent = .{ .track = t1, .parent = grp } });
     _ = try want.apply(gpa, .{ .set_send = .{ .track = t1, .target = ret, .db = linToDb(0.5) } });
     _ = try core.project.ensureMain(&want, gpa); // Live's Main track (no devices, 0 dB)
@@ -2257,7 +2277,8 @@ test "synthetic set imports to the exact expected project" {
     try testing.expectEqual(@as(usize, 1), r.report.counts.returns_imported);
     try testing.expectEqual(@as(usize, 1), r.report.counts.grouped_tracks);
     try testing.expectEqual(@as(usize, 1), r.report.counts.sends_imported);
-    try testing.expectEqual(@as(usize, 3), r.report.counts.builtins_skipped); // Reverb ×2, Delay
+    try testing.expectEqual(@as(usize, 0), r.report.counts.builtins_skipped);
+    try testing.expectEqual(@as(usize, 3), r.report.counts.builtins_mapped); // D100: Reverb ×2, Delay
 
     const c = r.report.counts;
     try testing.expectEqual(@as(usize, 2), c.audio_tracks);
@@ -2363,7 +2384,9 @@ test "M4: EQ Eight, Utility and plug-ins on group and return tracks (hand-built 
     // Utility folded: -6 dB fader + -6 dB utility, pan 0.2 + 0.5; width loss reported
     try testing.expectApproxEqAbs(@as(f32, -12.0412), kick.gain_db, 1e-3);
     try testing.expectApproxEqAbs(@as(f32, 0.7), kick.pan, 1e-6);
-    try testing.expectEqual(@as(usize, 0), kick.devices.items.len);
+    // D100: its two Compressors and the Saturator became 3DAW devices (no settings stored: defaults)
+    try testing.expectEqual(@as(usize, 3), kick.devices.items.len);
+    try testing.expectEqual(core.project.DeviceKind.compressor, kick.devices.items[0].kind);
     // returns: the bypassed AU (no state) and an empty one; one send (the other is switched off), pre-fader
     try testing.expectEqual(core.project.TrackRole.ret, ra.role);
     try testing.expect(ra.devices.items[0].bypass);
@@ -2375,12 +2398,13 @@ test "M4: EQ Eight, Utility and plug-ins on group and return tracks (hand-built 
     try testing.expectEqual(@as(usize, 1), c.eq8_imported);
     try testing.expectEqual(@as(usize, 1), c.utility_imported);
     try testing.expectEqual(@as(usize, 2), c.plugins_imported);
-    try testing.expectEqual(@as(usize, 3), c.builtins_skipped);
+    try testing.expectEqual(@as(usize, 0), c.builtins_skipped);
+    try testing.expectEqual(@as(usize, 3), c.builtins_mapped); // D100: Compressor ×2, Saturator
     try testing.expectEqual(@as(usize, 1), c.sends_imported);
     var saw_skip = false;
     var saw_width = false;
     for (r.report.lines) |l| {
-        saw_skip = saw_skip or std.mem.indexOf(u8, l, "Compressor2 ×2, Saturator ×1") != null;
+        saw_skip = saw_skip or std.mem.indexOf(u8, l, "3 Live Compressor / Glue") != null;
         saw_width = saw_width or std.mem.indexOf(u8, l, "width/mono not imported") != null;
     }
     try testing.expect(saw_skip and saw_width);
