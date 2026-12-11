@@ -260,6 +260,10 @@ pub const PluginRef = struct {
     state_path: Name = .{},
     /// Run out of process (D46: opt-in, or set automatically after a crash).
     sandbox: bool = false,
+    /// D130: the Live device element this plug-in was imported from (`.als`), kept relative to
+    /// the project folder ("plugins/<hash>.als.xml"), so `.als` export writes it back as Live
+    /// stored it. Empty = not from a Live set.
+    origin: Name = .{},
 };
 
 pub const Device = struct {
@@ -743,7 +747,7 @@ pub const Command = union(enum) {
     set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power },
 
     add_device: struct { track: Id, kind: DeviceKind, index: ?u32 = null },
-    add_plugin: struct { track: Id, format: PluginFormat, uid: Name, name: Name = .{}, index: ?u32 = null, sandbox: bool = false },
+    add_plugin: struct { track: Id, format: PluginFormat, uid: Name, name: Name = .{}, index: ?u32 = null, sandbox: bool = false, origin: Name = .{} },
     set_plugin_state: struct { device: Id, state_path: Name },
     set_plugin_sandbox: struct { device: Id, on: bool },
     /// Sets the shape of a shaper device or a shaper lane (`target` = device id or lane id).
@@ -1432,7 +1436,7 @@ pub const Project = struct {
             .add_plugin => |a| {
                 const t = p.findTrack(a.track) orelse return error.NotFound;
                 if (a.uid.len == 0) return error.BadValue;
-                const d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
+                const d: Device = .{ .id = p.next_id, .kind = .plugin, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox, .origin = a.origin } };
                 const at = if (a.index) |i| @min(i, t.devices.items.len) else t.devices.items.len;
                 try t.devices.insert(gpa, at, d);
                 p.next_id += 1;
@@ -1932,6 +1936,8 @@ pub const midi_cmd = struct {
         uid: Name = .{},
         name: Name = .{},
         sandbox: bool = false,
+        /// D130: the Live device element the plug-in came from (see `PluginRef.origin`).
+        origin: Name = .{},
         /// A native instrument (sampler, drums, specimen) instead of a plug-in (`uid` unused).
         kind: DeviceKind = .plugin,
         pub const docs = .{ .kind = "plugin (default) or a native instrument: sampler, drums (16 pads), specimen (Alien Studio synth)." };
@@ -1999,7 +2005,7 @@ fn applyMidi(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
                 return out;
             }
             if (a.uid.len == 0) return out;
-            const d: Device = .{ .id = p.next_id, .kind = .plugin, .instrument = true, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox } };
+            const d: Device = .{ .id = p.next_id, .kind = .plugin, .instrument = true, .plugin = .{ .format = a.format, .uid = a.uid, .name = a.name, .sandbox = a.sandbox, .origin = a.origin } };
             try t.devices.insert(gpa, 0, d);
             t.kind = .midi;
             p.next_id += 1;

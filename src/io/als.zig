@@ -592,7 +592,14 @@ const TrackX = struct {
 
 /// D100: one track envelope: its target id and its events (beats, value); the default event
 /// (time −63072000, the value before the first breakpoint) is kept at time −1.
-const EnvX = struct { target: []const u8, events: std.ArrayList([2]f64) = .empty };
+/// D130: `raw` = the envelope element as the set has it (kept with a plug-in it automates when
+/// it cannot become a lane, so `.als` export can write it back).
+const EnvX = struct { target: []const u8, events: std.ArrayList([2]f64) = .empty, raw: []const u8 = "" };
+
+/// Offset of the `<` of the tag just read (its name points into `xml`).
+fn tagStart(xml: []const u8, t: Xml.Tag) usize {
+    return @intFromPtr(t.name.ptr) - @intFromPtr(xml.ptr) - 1;
+}
 
 const SetX = struct {
     creator: []const u8 = "",
@@ -654,6 +661,9 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
     var env_target: []const u8 = "";
     var env_events: std.ArrayList([2]f64) = .empty;
     var main_base: usize = 0;
+    // D130: where the device / envelope element being read starts (its raw XML is kept)
+    var dev_start: usize = 0;
+    var env_start: usize = 0;
 
     while (true) {
         switch (try x.next()) {
@@ -730,6 +740,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         counts.devices += 1;
                         dev = .{ .tag = t.name, .bi = .{ .kind = plug.builtin.kindOf(t.name) } };
                         dev_depth = L;
+                        dev_start = tagStart(xml, t);
                     } else if (eqPath(s, 4, &.{ "DeviceChain", "MainSequencer", "Sample", "ArrangerAutomation", "Events", "AudioClip" })) {
                         clip = .{ .time = fnum(t.attr("Time")) };
                         clip_depth = L;
@@ -764,6 +775,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_points = 0;
                         env_target = "";
                         env_events = .empty;
+                        env_start = tagStart(xml, t);
                     }
                     continue;
                 }
@@ -821,11 +833,13 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         counts.devices += 1;
                         dev = .{ .tag = t.name, .bi = .{ .kind = plug.builtin.kindOf(t.name) } };
                         dev_depth = L;
+                        dev_start = tagStart(xml, t);
                     } else if (eqPath(s, 3, &.{ "AutomationEnvelopes", "Envelopes", "AutomationEnvelope" })) {
                         env_depth = L;
                         env_points = 0;
                         env_target = "";
                         env_events = .empty;
+                        env_start = tagStart(xml, t);
                     }
                 }
             },
@@ -837,18 +851,19 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     if (std.mem.eql(u8, stack.items[2], "Tracks")) {
                         if (env_points > 0) {
                             counts.automated_params += 1;
-                            if (track) |*tp| try tp.envs.append(ar, .{ .target = env_target, .events = env_events });
+                            if (track) |*tp| try tp.envs.append(ar, .{ .target = env_target, .events = env_events, .raw = xml[env_start..x.pos] });
                         }
                         env_events = .empty;
                     } else {
                         try set.main_envs.append(ar, .{ env_target, env_points });
                         // D130: plug-ins on Main map their envelopes like a track's
-                        if (env_points > 0) try set.main.envs.append(ar, .{ .target = env_target, .events = env_events });
+                        if (env_points > 0) try set.main.envs.append(ar, .{ .target = env_target, .events = env_events, .raw = xml[env_start..x.pos] });
                         env_events = .empty;
                     }
                 }
                 if (dev != null and L == dev_depth) {
                     var d = dev.?;
+                    d.raw = xml[dev_start..x.pos];
                     d.name = try decode(ar, d.name);
                     d.user_name = try decode(ar, d.user_name);
                     if (track) |*tr| {
@@ -1638,10 +1653,26 @@ const Builder = struct {
                 },
             };
         }
+        defer if (blob) |bl| b.gpa.free(bl);
+        // same naming as the app's own saves (plugin_ctl.saveStates)
+        var nb: [48]u8 = undefined;
+        const rel: []const u8 = if (blob) |bl| try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{std.hash.Wyhash.hash(0x3da3, bl)}) else "";
+        // D130: the device element as Live stored it (and its envelopes that cannot be lanes),
+        // so `.als` export writes it back unchanged where nothing changed here
+        const kept = try plug.keptDevice(b.ar, d, rel, try b.unmappedEnvs(d, envs));
+        var ob: [48]u8 = undefined;
+        const origin = try std.fmt.bufPrint(&ob, "plugins/{x:0>16}.als.xml", .{std.hash.Wyhash.hash(0x3da3, kept)});
+        if (b.opts.media == .copy) {
+            var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
+            defer pd.close(b.io);
+            try pd.createDirPath(b.io, "plugins");
+            try pd.writeFile(b.io, .{ .sub_path = origin, .data = kept });
+        }
+        if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, origin), .bytes = kept });
         const dev = if (instrument)
-            try b.cmd(.{ .set_instrument = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } })
+            try b.cmd(.{ .set_instrument = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()), .origin = Name.from(origin) } })
         else
-            try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
+            try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()), .origin = Name.from(origin) } });
         if (instrument) counts.instruments_imported += 1;
         // an automated on/off switch: the lane decides (Live's automation overrides the switch)
         if (!d.on and !onAutomated(d, envs)) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
@@ -1651,10 +1682,6 @@ const Builder = struct {
 
         var has_state = false;
         if (blob) |bl| {
-            defer b.gpa.free(bl);
-            // same naming as the app's own saves (plugin_ctl.saveStates)
-            var nb: [48]u8 = undefined;
-            const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{std.hash.Wyhash.hash(0x3da3, bl)});
             if (b.opts.media == .copy) {
                 var pd = try Io.Dir.cwd().createDirPathOpen(b.io, b.project_dir, .{});
                 defer pd.close(b.io);
@@ -1668,6 +1695,19 @@ const Builder = struct {
             has_state = true;
         }
         try b.plugins.append(b.ar, .{ .track = track_name, .name = d.displayName(), .format = format, .uid = try b.ar.dupe(u8, uid), .device = dev, .state = has_state });
+    }
+
+    /// D130: the raw envelopes aimed at device `d` that do not become 3DAW lanes (a VST2's
+    /// parameters, a target outside the parameter list); kept with the device for `.als` export.
+    fn unmappedEnvs(b: *Builder, d: *const plug.DevX, envs: []const EnvX) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (envs) |*e| {
+            if (e.events.items.len == 0 or e.raw.len == 0 or !plug.ownsTarget(d, e.target)) continue;
+            if (d.on_target.len > 0 and std.mem.eql(u8, e.target, d.on_target)) continue;
+            if (d.format != .vst2 and plug.paramOf(d, e.target) != null) continue;
+            try out.append(b.ar, e.raw);
+        }
+        return out.items;
     }
 
     fn onAutomated(d: *const plug.DevX, envs: []const EnvX) bool {

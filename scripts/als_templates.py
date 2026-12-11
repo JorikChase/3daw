@@ -121,9 +121,12 @@ def strip_track(tr):
     setv(tr, "TrackGroupId", "{{GROUP_ID}}")
     if tr.find("TrackUnfolded") is not None:
         setv(tr, "TrackUnfolded", "true")
-    clear(tr.find("AutomationEnvelopes/Envelopes"))
+    # plug-in automation envelopes (als_write: the track's devices' parameters and on/off)
+    mark(tr.find("AutomationEnvelopes/Envelopes"), "ENVELOPES")
     if tr.find("Freeze") is not None:
-        setv(tr, "Freeze", "false")
+        setv(tr, "Freeze", "{{FREEZE=false}}")
+    if tr.find("NeedArrangerRefreeze") is not None:
+        setv(tr, "NeedArrangerRefreeze", "{{REFREEZE=true}}")
     for k in ("SavedPlayingSlot",):
         if tr.find(k) is not None:
             setv(tr, k, "-1")
@@ -171,6 +174,9 @@ def strip_track(tr):
         if ev is None:
             ev = ms.find("ClipTimeable/ArrangerAutomation/Events")
         mark(ev, "CLIPS")
+    fs = dc.find("FreezeSequencer")
+    if fs is not None:  # a frozen track's audio (als_write: the track's frozen media)
+        mark(fs.find("Sample/ArrangerAutomation/Events"), "FREEZE_CLIPS")
     tl = tr.find("TakeLanes/TakeLanes")
     if tl is not None:
         mark(tl, "TAKE_LANES")
@@ -272,8 +278,8 @@ def strip_device(d, plugin=None):
     setv(d, "UserName", "{{USER_NAME}}")
     if plugin:
         pl = d.find("ParameterList")
-        if pl is not None:
-            clear(pl)
+        if pl is not None:  # als_write: one entry per automated parameter
+            mark(pl, "PARAMETER_LIST")
         info = d.find("PluginDesc")[0]
         setv(info, "NumAudioInputs", "{{AUDIO_INS}}")
         setv(info, "NumAudioOutputs", "1")
@@ -394,6 +400,8 @@ def skeleton(root):
             elif pid == ts_id:
                 e.set("Value", "{{TIME_SIG}}")
             evs.append(e)
+    # plug-in automation on Main's devices (als_write) after the kept tempo/meter envelopes
+    ET.SubElement(main.find("AutomationEnvelopes/Envelopes"), "__BLOCK__", K="MAIN_ENVELOPES")
     clear(main.find("DeviceChain/Mixer/Sends")) if main.find("DeviceChain/Mixer/Sends") is not None else None
     # Main's sends list stays empty (Live keeps none on Main)
     for k in ("Locators/Locators", "GroovePool/Grooves", "DetailClipKeyMidis", "ContentLanes", "ExpressionLanes"):

@@ -113,6 +113,7 @@ pub fn sanitize(p: *P.Project) usize {
             fx.name(&d.plugin.uid);
             fx.name(&d.plugin.name);
             fx.name(&d.plugin.state_path);
+            fx.name(&d.plugin.origin);
             // M5 FX: every param into its spec's range (choices/toggles rounded), the key a track
             if (P.fxKind(d.kind)) |k| for (core.fx.specs(k), 0..) |sp, i| {
                 const want = if (finite(d.fx[i])) core.fx.clampReal(sp, d.fx[i]) else sp.def;

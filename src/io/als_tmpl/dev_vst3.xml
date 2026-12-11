@@ -93,7 +93,9 @@
 		<FirstNoteChannel Value="1" />
 		<LastNoteChannel Value="15" />
 	</MpeSettings>
-	<ParameterList />
+	<ParameterList>
+		{{*PARAMETER_LIST}}
+	</ParameterList>
 	<AxisX Value="0" />
 	<AxisY Value="0" />
 	<SideChain>

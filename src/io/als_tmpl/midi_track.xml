@@ -15,7 +15,9 @@
 	</Name>
 	<Color Value="{{COLOR}}" />
 	<AutomationEnvelopes>
-		<Envelopes />
+		<Envelopes>
+			{{*ENVELOPES}}
+		</Envelopes>
 	</AutomationEnvelopes>
 	<TrackGroupId Value="{{GROUP_ID}}" />
 	<TrackUnfolded Value="true" />
@@ -33,8 +35,8 @@
 	<LinkedTrackGroupId Value="-1" />
 	<SavedPlayingSlot Value="-1" />
 	<SavedPlayingOffset Value="0" />
-	<Freeze Value="false" />
-	<NeedArrangerRefreeze Value="true" />
+	<Freeze Value="{{FREEZE=false}}" />
+	<NeedArrangerRefreeze Value="{{REFREEZE=true}}" />
 	<PostProcessFreezeClips Value="0" />
 	<DeviceChain>
 		<AutomationLanes>
@@ -705,7 +707,9 @@
 			<KeepRecordMonitoringLatency Value="true" />
 			<Sample>
 				<ArrangerAutomation>
-					<Events />
+					<Events>
+						{{*FREEZE_CLIPS}}
+					</Events>
 					<AutomationTransformViewState>
 						<IsTransformPending Value="false" />
 						<TimeAndValueTransforms />
