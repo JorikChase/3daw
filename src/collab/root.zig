@@ -12,7 +12,8 @@
 const std = @import("std");
 const core = @import("core");
 pub const ffi = @import("ffi.zig");
-pub const schema = @import("schema.zig");
+/// R27: the schema moved to core (the op-DAG history uses it); collab keeps this name.
+pub const schema = @import("core").schema;
 
 const P = core.project;
 const Allocator = std.mem.Allocator;

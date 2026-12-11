@@ -1,0 +1,42 @@
+R27 benchmark  (checkpoint every 64 steps, load cost 300 steps, verify=false, baseline=true, diff=scoped)
+
+W1 (D119 'large'): 65 tracks, 1024 clips, 1128 steps recorded in 115 ms
+  project.json (a save)                  1205.1 KiB
+  TODAY  History: 200 steps kept (limit 200), RAM 52.8 MiB
+  TODAY  crash backup (200 step files + current): 222.4 MiB  (toJson 219 ms)
+  D124   crash backup capped at 30 steps:         36.5 MiB
+  R27    op DAG, ALL 1128 steps: pack 735.8 KiB + nodes 121.3 KiB = 857.1 KiB  (raw 2704.8 KiB before deflate)
+  R27    of which the last 200 steps' ops:         116.1 KiB (+ checkpoints)
+  TODAY  History.do (clone) per step n= 1128  p50      16.0 µs  p95      23.0 µs  max     100.0 µs  mean      15.7 µs
+  R27    record (diff+inverse+store) n= 1128  p50      61.0 µs  p95      78.0 µs  max    2776.0 µs  mean      85.8 µs
+  R27    one full checkpoint: 79.0 KiB deflated (969.5 KiB raw), write 8.43 ms (unchanged: 2.21 ms), load 1.84 ms, materialize 1.56 ms
+  R27    doc arena 6.9 MiB, fields 41544, maps 1091
+
+W2 (300 mixed edits incl. coalesced EQ drags): 298 new nodes, pack +337.5 KiB (1160 B/step)
+  TODAY  History.do (clone) per call n=  356  p50      25.0 µs  p95      37.0 µs  max     111.0 µs  mean      24.0 µs
+  R27    record/amend per call       n=  356  p50      47.0 µs  p95     181.0 µs  max    6878.0 µs  mean     146.9 µs
+
+Undo/redo 100 steps back and forth
+  TODAY  History.undo/redo           n=  200  p50       0.0 µs  p95       0.0 µs  max       2.0 µs  mean       0.1 µs
+  R27    DAG move (ops)              n=  200  p50       3.0 µs  p95      17.0 µs  max      61.0 µs  mean       5.6 µs
+  R27    project rebuild/overlay     n=  200  p50      12.0 µs  p95    1586.0 µs  max    2017.0 µs  mean     366.5 µs
+  R27    undo/redo total             n=  200  p50      15.0 µs  p95    1603.0 µs  max    2020.0 µs  mean     372.1 µs
+
+Random jumps across the whole history (1427 nodes)
+  R27    DAG move                    n=  200  p50    1040.0 µs  p95    2594.0 µs  max    2816.0 µs  mean    1112.5 µs
+  R27    project rebuild             n=  200  p50     812.0 µs  p95    1625.0 µs  max    2037.0 µs  mean     832.4 µs
+  R27    jump total                  n=  200  p50    1713.0 µs  p95    4080.0 µs  max    4463.0 µs  mean    1944.9 µs
+  mean distance 479 steps, 113/200 via a checkpoint
+  TODAY  only the last 200 steps on one line are reachable; forks: none (redo is cleared by the next edit)
+
+Fork: go back 150 steps, make 60 different edits there (branch B)
+  branch B: 60 nodes, pack +30.0 KiB; A's 150 steps are kept (today they are destroyed)
+  R27    A <-> B switch total        n=   20  p50    2044.0 µs  p95    2561.0 µs  max    2659.0 µs  mean    2219.7 µs
+  0/20 switches via a checkpoint
+  merge B into A: 2960 keys applied, 11 conflicts (A kept), 4.4 ms merge + 1.9 ms rebuild
+
+On disk (history/pack + history/nodes)
+  everything (1488 nodes, 2 forks + merge):  1278.5 KiB   (3610 objects, 3032 dedup hits)
+  written to /private/tmp/claude-501/s/462752229416/scratchpad/r27out in 2.4 ms
+  GC keeping both forks + merge:  1488 -> 1488 nodes, pack 1118.6 -> 1109.2 KiB (drops amended-away ops)
+  GC dropping fork B:              1488 -> 1428 nodes, pack 1109.2 -> 1079.2 KiB

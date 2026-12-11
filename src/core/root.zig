@@ -11,6 +11,10 @@ pub const arrange = @import("arrange.zig");
 pub const tracks = @import("tracks.zig");
 /// D111 render dialog options (⌘R).
 pub const render_opts = @import("render_opts.zig");
+/// The collab document schema (R6), shared by collab and the history (R27).
+pub const schema = @import("schema.zig");
+/// R27: the project history (op DAG, persistence, tiers).
+pub const history = @import("history/root.zig");
 
 pub const Tick = time.Tick;
 pub const Id = project.Id;
@@ -43,4 +47,6 @@ test {
     _ = arrange;
     _ = tracks;
     _ = render_opts;
+    _ = schema;
+    _ = history;
 }

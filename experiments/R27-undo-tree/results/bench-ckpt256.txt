@@ -1,0 +1,33 @@
+R27 benchmark  (checkpoint every 256 steps, load cost 300 steps, verify=false, baseline=false, diff=scoped)
+
+W1 (D119 'large'): 65 tracks, 1024 clips, 1128 steps recorded in 82 ms
+  project.json (a save)                  1205.1 KiB
+  R27    op DAG, ALL 1128 steps: pack 700.8 KiB + nodes 121.3 KiB = 822.1 KiB  (raw 2609.5 KiB before deflate)
+  R27    of which the last 200 steps' ops:         116.1 KiB (+ checkpoints)
+  R27    record (diff+inverse+store) n= 1128  p50      62.0 µs  p95      79.0 µs  max    3618.0 µs  mean      71.9 µs
+  R27    doc arena 6.9 MiB, fields 41544, maps 1091
+
+W2 (300 mixed edits incl. coalesced EQ drags): 298 new nodes, pack +205.6 KiB (706 B/step)
+  R27    record/amend per call       n=  356  p50      45.0 µs  p95     185.0 µs  max    9786.0 µs  mean      90.5 µs
+
+Undo/redo 100 steps back and forth
+  R27    DAG move (ops)              n=  200  p50       3.0 µs  p95      22.0 µs  max      72.0 µs  mean       6.9 µs
+  R27    project rebuild/overlay     n=  200  p50      12.0 µs  p95    2053.0 µs  max    2752.0 µs  mean     465.6 µs
+  R27    undo/redo total             n=  200  p50      16.0 µs  p95    2084.0 µs  max    2761.0 µs  mean     472.5 µs
+
+Random jumps across the whole history (1427 nodes)
+  R27    DAG move                    n=  200  p50    1417.0 µs  p95    3132.0 µs  max    3414.0 µs  mean    1399.6 µs
+  R27    project rebuild             n=  200  p50     852.0 µs  p95    1795.0 µs  max    2279.0 µs  mean     918.4 µs
+  R27    jump total                  n=  200  p50    2100.0 µs  p95    4736.0 µs  max    5499.0 µs  mean    2317.9 µs
+  mean distance 479 steps, 103/200 via a checkpoint
+
+Fork: go back 150 steps, make 60 different edits there (branch B)
+  branch B: 60 nodes, pack +30.1 KiB; A's 150 steps are kept (today they are destroyed)
+  R27    A <-> B switch total        n=   20  p50    2250.0 µs  p95    2763.0 µs  max    2795.0 µs  mean    2367.5 µs
+  0/20 switches via a checkpoint
+  merge B into A: 2960 keys applied, 11 conflicts (A kept), 4.4 ms merge + 2.0 ms rebuild
+
+On disk (history/pack + history/nodes)
+  everything (1488 nodes, 2 forks + merge):  1111.6 KiB   (3416 objects, 668 dedup hits)
+  GC keeping both forks + merge:  1488 -> 1488 nodes, pack 951.8 -> 942.3 KiB (drops amended-away ops)
+  GC dropping fork B:              1488 -> 1428 nodes, pack 942.3 -> 912.2 KiB

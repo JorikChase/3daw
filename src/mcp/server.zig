@@ -489,6 +489,14 @@ const hand_tools = [_]Hand{
             return .{ .dialog_answer = .{ .paths = a.paths } };
         }
     }.f),
+    hand("recovery_answer", "Answer the crash-recovery offer", "D119: recover (or discard) the unsaved work of a crashed session that `status_get.project.offer` names, as the recovery dialog's buttons do. R27: the work comes back with its whole undo history, at its newest complete step. Error when nothing is offered.", struct {
+        recover: bool = true,
+        pub const docs = .{ .recover = "true = Recover, false = Discard." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .recovery_answer = .{ .recover = a.recover } };
+        }
+    }.f),
     hand("clip_reverse", "Reverse clips", "Live's R: each audio clip plays its window backwards. A reversed copy of the sample is rendered off the UI thread (`<name>-R.wav`, shared with peers), then swapped in as one undo step per clip; fades swap ends, warp markers and gain points mirror. Reversing again uses the original sample. wait=false returns at once (status shows progress).", struct {
         clips: []const core.Id,
         wait: bool = true,

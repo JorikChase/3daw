@@ -1,0 +1,33 @@
+W1 (D119 'large'): 65 tracks, 1128 steps, 1130 nodes (incl. silent), every step kept
+  record (History.do: apply + scoped diff + ops) n=  1128  p50     77.3 µs  p95    236.3 µs  max   7548.9 µs
+  backup, UI thread (Sync.collect)         n=    59  p50     10.9 µs  p95    174.0 µs  max   3199.3 µs
+  backup, worker (append + fsync)          n=    59  p50    762.3 µs  p95   1231.6 µs  max   2082.4 µs
+  tier job, worker (seal, deflate best)    n=     2  p50  35244.0 µs  p95  35244.0 µs  max  35244.0 µs
+  W1 history folder: 718.6 KiB on disk for 1128 steps (652 B/step): hot.pack 472.9, warm segs 117.6, cold segs 0.0 (2 files), nodes.log 128.0, refs.bin 0.05 KiB
+  W1 reopen: load 8.41 ms, materialize head 3.87 ms, exact true, first undo 92.9 µs, 1128 undo steps
+  W1: undo every step                      n=  1128  p50     64.3 µs  p95    331.1 µs  max   2309.3 µs
+      rebuild = overlay                    n=    40  p50     29.7 µs  p95     70.8 µs  max    607.3 µs
+      rebuild = tracks                     n=  1024  p50     65.5 µs  p95    328.9 µs  max   2309.3 µs
+      rebuild = full                       n=    64  p50     94.4 µs  p95    370.6 µs  max   1976.9 µs
+  W1: redo every step                      n=  1128  p50     74.0 µs  p95    390.5 µs  max   1989.3 µs
+  jump head -> hot node (segment not cached) n=    30  p50   4425.0 µs  p95   7854.8 µs  max   9002.0 µs
+  jump head -> hot node (cached)           n=    30  p50   4528.7 µs  p95   7990.6 µs  max   8292.2 µs
+  jump head -> warm node (segment not cached) n=    30  p50   2949.1 µs  p95   4933.8 µs  max   4976.1 µs
+  jump head -> warm node (cached)          n=    30  p50   2555.6 µs  p95   4624.5 µs  max   8659.9 µs
+  doc arena 4582 KiB (live 790 KiB); store RAM 591 KiB
+
+W3 (12 000 mixed steps, 16 tracks): 2255 clips, 12001 nodes; nodes per tier: hot 737, warm 5120, cold 6144
+  record                                   n=  9585  p50    112.0 µs  p95    390.3 µs  max  19231.1 µs
+  backup, UI thread                        n=   647  p50     30.8 µs  p95   4405.1 µs  max  15692.4 µs
+  backup, worker                           n=   647  p50    824.5 µs  p95   1968.7 µs  max   4534.9 µs
+  tier job, worker                         n=    47  p50 117066.3 µs  p95 170099.6 µs  max 177633.0 µs
+  W3 history folder: 6078.1 KiB on disk for 12000 steps (519 B/step): hot.pack 1079.3, warm segs 2931.1, cold segs 708.2 (23 files), nodes.log 1359.5, refs.bin 0.05 KiB
+  bytes per step by tier (objects only): hot 1500, warm 586, cold 118
+  W3 reopen: load 30.52 ms, materialize head 4.33 ms, exact true, first undo 102.3 µs, 12000 undo steps
+  jump head -> hot node (segment not cached) n=    30  p50  12451.2 µs  p95  61624.0 µs  max  81575.5 µs
+  jump head -> hot node (cached)           n=    30  p50  12854.0 µs  p95  75240.0 µs  max  76218.5 µs
+  jump head -> warm node (segment not cached) n=    30  p50  10295.7 µs  p95  15619.4 µs  max  18260.7 µs
+  jump head -> warm node (cached)          n=    30  p50  10067.1 µs  p95  15771.6 µs  max  15939.4 µs
+  jump head -> cold node (segment not cached) n=    30  p50   9889.4 µs  p95  24254.4 µs  max  31206.0 µs
+  jump head -> cold node (cached)          n=    30  p50   5727.3 µs  p95  13662.9 µs  max  14524.2 µs
+  W3: undo the last 2000 steps             n=  2000  p50    248.7 µs  p95   2116.7 µs  max   3899.4 µs

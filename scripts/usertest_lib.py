@@ -25,15 +25,15 @@ def crash_reports():
     return set(glob.glob(os.path.join(DIAG, "3daw-*.ips")))
 
 
-def launch(binary, home, env_extra=None):
+def launch(binary, home, env_extra=None, args=()):
     """Start 3DAW; returns (proc, port, project_folder). The MCP port comes from the log line
-    (the --port flag is not honoured)."""
+    (the --port flag is not honoured). `args`: extra flags (e.g. --headless)."""
     os.makedirs(home, exist_ok=True)
     logp = os.path.join(home, "app.log")
     log = open(logp, "w")
     env = dict(os.environ, HOME=home, TDAW_DIALOGS="stub")
     env.update(env_extra or {})
-    p = subprocess.Popen([os.path.abspath(binary), "--no-audio", "--no-plugin-scan"], stdout=log, stderr=subprocess.STDOUT, env=env, cwd=REPO)
+    p = subprocess.Popen([os.path.abspath(binary), "--no-audio", "--no-plugin-scan"] + list(args), stdout=log, stderr=subprocess.STDOUT, env=env, cwd=REPO)
     folder = None
     for _ in range(240):
         time.sleep(0.25)
@@ -51,8 +51,8 @@ def launch(binary, home, env_extra=None):
 
 
 class Session:
-    def __init__(self, part, out, binary="zig-out/bin/3daw", env=None):
-        self.part, self.out, self.binary, self.env = part, os.path.abspath(out), binary, env or {}
+    def __init__(self, part, out, binary="zig-out/bin/3daw", env=None, args=()):
+        self.part, self.out, self.binary, self.env, self.args = part, os.path.abspath(out), binary, env or {}, tuple(args)
         self.rows, self.shots, self.data, self.abs = [], [], {}, []
         self.n_shot = 0
 
@@ -65,7 +65,7 @@ class Session:
         self.scratch = tempfile.mkdtemp(prefix=f"3daw-ut-{self.part}-")
         self.home = os.path.join(self.scratch, "home")
         self.crashes0 = crash_reports()
-        self.proc, self.port, self.project_folder = launch(self.binary, self.home, self.env)
+        self.proc, self.port, self.project_folder = launch(self.binary, self.home, self.env, self.args)
         self.m = Mcp(self.port)
         self.m.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": f"usertest-{self.part}", "version": "0"}})
         self.t_start = time.time()
