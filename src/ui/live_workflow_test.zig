@@ -250,6 +250,25 @@ test "Live workflow: ⌘D on a clicked clip selects the copy, so ⌘D again cont
     try testing.expectEqual(@as(Tick, 16 * tpq), arrsel.range(&f.v).end);
 }
 
+test "Live workflow: ⌘D, ⌘Z, ⌘D: the undo hands the selection back to the original, the next ⌘D copies it again" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, .{}); // clip "0..4 q"
+    const c0 = f.v.sel_clip.?;
+    const n0 = f.clipsOn(0);
+    try f.key(.d, cmd);
+    try f.frame();
+    try testing.expect(f.v.sel_clip.? != c0); // the copy is selected
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try f.frame();
+    try testing.expectEqual(n0, f.clipsOn(0));
+    try testing.expectEqual(@as(?Id, c0), f.v.sel_clip); // back on the original (before: nothing selected)
+    try f.key(.d, cmd); // before the fix this was a no-op, so a later ⌘Z took more than the copy away
+    try testing.expectEqual(n0 + 1, f.clipsOn(0));
+}
+
 test "Live workflow: Cmd-click multi-selection, ←/→ nudge by the grid, ⌘⌥F fades, ⌫ deletes all of them" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);

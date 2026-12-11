@@ -1617,8 +1617,11 @@ pub const View = struct {
         v.gsw.frame +%= 1; // D109: glass switches (glass_switch.zig)
         @import("patlib_ui.zig").tick(v, p); // D94: pattern audition, a pattern waiting for its new clip
 
-        // selection may point at deleted things (undo, MCP)
-        if (v.sel_clip) |c| if (p.findClip(c) == null) {
+        // selection may point at deleted things (undo, MCP); a ⌘D's copies taken back by ⌘Z
+        // hand the selection back to what was copied
+        const sel_gone = (if (v.sel_clip) |c| p.findClip(c) == null else false) or
+            (if (v.pr.sel_clip) |id| core.project.findMidiClip(p, id) == null else false);
+        if (sel_gone and arrsel.copiesGone(v, p)) {} else if (v.sel_clip) |c| if (p.findClip(c) == null) {
             v.sel_clip = null;
         };
         if (v.sel_track) |t| if (p.trackIndex(t) == null) {

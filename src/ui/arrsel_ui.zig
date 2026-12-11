@@ -61,6 +61,12 @@ pub const State = struct {
     dup_follow: [16]DupAt = undefined,
     dup_n: u8 = 0,
     dup_wait: u8 = 0,
+    /// The clips that ⌘D copied (pending, then of the copies now selected): when ⌘Z takes the
+    /// copies away, these are selected again, so the next ⌘D works on them (Live).
+    dup_pend: [16]Id = undefined,
+    dup_pend_n: u8 = 0,
+    dup_src: [16]Id = undefined,
+    dup_src_n: u8 = 0,
     /// ⌘C / ⌘X: clips by value (core.arrange.ClipData) and the time length they cover.
     board: []A.ClipData = &.{},
     board_span: Tick = 0,
@@ -140,6 +146,7 @@ pub fn selectedClips(v: *const View, p: *const core.Project, out: *std.ArrayList
 /// Select one clip (and its span) as a title-bar click does.
 pub fn selectClip(v: *View, p: *const core.Project, id: Id) void {
     const any = core.project.findAnyClip(p, id) orelse return;
+    v.arr.dup_src_n = 0; // a new selection: an undo no longer goes back to a ⌘D's originals
     switch (any) {
         .audio => |l| {
             const c = p.tracks.items[l.track].clips.items[l.clip];
@@ -846,6 +853,8 @@ fn expectCopies(v: *View, p: *const core.Project, cls: []const Id) void {
     };
     v.arr.dup_n = 0;
     v.arr.dup_wait = 0;
+    v.arr.dup_pend_n = @intCast(@min(cls.len, v.arr.dup_pend.len));
+    @memcpy(v.arr.dup_pend[0..v.arr.dup_pend_n], cls[0..v.arr.dup_pend_n]);
     if (hi <= lo) return;
     for (cls) |id| if (clipSpan(p, id)) |sp| {
         if (v.arr.dup_n == v.arr.dup_follow.len) break;
@@ -887,13 +896,21 @@ pub fn followCopies(v: *View, p: *const core.Project) void {
     }
     const n = v.arr.dup_n;
     v.arr.dup_n = 0;
+    selectClips(v, p, ids[0..n]);
+    v.arr.dup_src_n = v.arr.dup_pend_n;
+    @memcpy(v.arr.dup_src[0..v.arr.dup_src_n], v.arr.dup_pend[0..v.arr.dup_pend_n]);
+}
+
+/// Select `ids` (one: as a title-bar click does; several: the multi-selection over their span).
+fn selectClips(v: *View, p: *const core.Project, ids: []const Id) void {
+    if (ids.len == 0) return;
     selectClip(v, p, ids[0]);
-    if (n == 1) return;
+    if (ids.len == 1) return;
     v.sel_clip = null;
     v.pr.sel_clip = null;
     var lo: Tick = std.math.maxInt(Tick);
     var hi: Tick = std.math.minInt(Tick);
-    for (ids[0..n]) |id| if (clipSpan(p, id)) |sp| {
+    for (ids) |id| if (clipSpan(p, id)) |sp| {
         lo = @min(lo, sp.start);
         hi = @max(hi, sp.end);
         v.arr.clips.append(v.gpa, id) catch {};
@@ -904,6 +921,19 @@ pub fn followCopies(v: *View, p: *const core.Project) void {
     };
     v.arr.t0 = lo;
     v.arr.t1 = hi;
+}
+
+/// The selected clips are gone (undo, MCP). If they were the copies of a ⌘D, select what was
+/// copied again, as Live's undo restores the selection. True when it did.
+pub fn copiesGone(v: *View, p: *const core.Project) bool {
+    const n = v.arr.dup_src_n;
+    if (n == 0) return false;
+    v.arr.dup_src_n = 0;
+    var ids: [16]Id = undefined;
+    @memcpy(ids[0..n], v.arr.dup_src[0..n]);
+    for (ids[0..n]) |id| if (core.project.findAnyClip(p, id) == null) return false;
+    selectClips(v, p, ids[0..n]);
+    return true;
 }
 
 fn giveUp(v: *View) void {

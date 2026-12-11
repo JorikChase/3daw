@@ -1513,6 +1513,36 @@ test "compile: positions, solo/mute, slots stay stable and are reused" {
     try testing.expect(g2.tracks[0].slot != sb);
 }
 
+test "clip loop: an unwarped looped audio clip compiles to one plain copy per pass, at any pass count" {
+    // the clip-loop A/B of usertest live_selection (looped clip vs ⌘D copies) at several pass counts
+    const gpa = testing.allocator;
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const x = [_]f32{0.25} ** 96_000; // 2 s at 48 kHz = 4 beats at 120 BPM
+    _ = try store.putCopy(1, 48000, &.{&x});
+    var p: core.Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-x.wav", 48000, 1, 96_000);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("A") } })).created;
+    const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = core.time.quarters(4) } })).created;
+    _ = try p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = true, .start = 0, .end = 96_000 } });
+    for ([_]u32{ 1, 2, 4, 5, 8 }) |passes| {
+        _ = try p.apply(gpa, .{ .trim_clip = .{ .clip = c, .start = 0, .length = core.time.quarters(4 * passes), .offset = 0 } });
+        var slots: SlotMap = .{};
+        const g = try compile(gpa, &p, &store, 48000, &slots);
+        defer g.destroy(gpa);
+        const cl = g.tracks[0].clips;
+        try testing.expectEqual(@as(usize, passes), cl.len);
+        for (cl, 0..) |k, i| {
+            try testing.expectEqual(@as(i64, @intCast(i * 96_000)), k.start);
+            try testing.expectEqual(@as(i64, @intCast((i + 1) * 96_000)), k.end);
+            try testing.expectEqual(@as(u64, 0), k.offset);
+            try testing.expectEqual(@as(f64, 1), k.ratio);
+            try testing.expect(k.warp == null);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- M3 targets
 
 /// Resolve every automation lane (on, with points) and route (modulator on) into per-track

@@ -102,8 +102,11 @@ def run(S, findings, notes):
     m.call("ui_key", key="escape")
     time.sleep(0.2)
 
-    # ---- 4. help overlay
+    # ---- 4. help overlay (⌘? lists the panel under the pointer: the lanes, not the headers,
+    # which D117 put on the right of the lanes)
     focus_arrangement()
+    lx, ly, lw, lh = S.tree()["arrangement.selection"]["bounds"]  # the lanes' rect
+    m.call("ui_hover", x=lx + lw * 0.4, y=ly + lh * 0.5)
     m.call("ui_key", key="slash", cmd=True, shift=True)
     time.sleep(0.3)
     txt = " ".join(str(n.get("name", "")) + " " + str(n.get("value", "")) for n in S.tree().values())

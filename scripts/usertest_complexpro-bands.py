@@ -26,7 +26,7 @@ Build first: `zig build -Doptimize=ReleaseFast`.
 import argparse, math, os, shutil, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session, Timer, Q  # noqa: E402
+from usertest_lib import Session, Timer, Q, select_clip  # noqa: E402
 from theme_shots import write_wav  # noqa: E402
 from usertest_render import read_wav  # noqa: E402
 
@@ -189,7 +189,8 @@ def run_side(S, side, audio):
             m.call("clip_set_warp", clip=cid, on=True, mode="complex_pro_hq")
             return
         node = f"arrangement.track.{tid}.clip.{cid}"
-        m.call("ui_drag", **{"from": node, "to": node})  # scroll to it + select
+        m.call("ui_drag", **{"from": node, "to": node})  # scroll to it
+        select_clip(m, node)  # D122 default (Live grammar): the title strip selects the clip
         tm = Timer("pick Complex Pro HQ in the clip bar")
         for _ in range(8):
             if clip_of(tid, cid)["warp"]["mode"] == "complex_pro_hq":

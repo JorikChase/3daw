@@ -256,7 +256,7 @@ def main():
         chips = [k_ for k_ in t if k_.startswith("browser.chip.")]
         S.check("browser", "content_chips", len(chips) == 11, chips)
         S.check("browser", "top_bar", all(f"browser.{k_}" in t for k_ in ("back", "fwd", "search", "filter", "view")), "back, forward, search, filter, view")
-        S.check("browser", "name_column_sort_menu", "browser.sort" in t and "browser.cols" in t, "Name ▲ and …")
+        S.check("browser", "name_column_sort_menu", "browser.column.name" in t and "browser.cols" in t, "Name ▲ (browser.column.name since the layout leftovers) and …")
         S.check("browser", "footer_tags_preview", "browser.tag_add" in t and "browser.preview" in t, "Tags Add…, preview")
         m.call("ui_click", id="browser.place.audio_effects")
         t = S.tree()
@@ -265,6 +265,10 @@ def main():
         if items:
             m.call("ui_click", id=items[0]["id"])
             m.call("ui_click", id="browser.tag_add")
+            # since the layout leftovers, Add… is a menu of the collections: choose Favorites
+            fav_item = next((k_ for k_, n in S.tree().items() if k_.startswith("ctx_menu.item.") and n.get("name", "").startswith("Favorites")), None)
+            if fav_item:
+                m.call("ui_click", id=fav_item)
             m.call("ui_click", id="browser.place.favorites")
             t = S.tree()
             fav = [n["name"] for k_, n in t.items() if k_.startswith("browser.item.") and n["states"]["visible"]]

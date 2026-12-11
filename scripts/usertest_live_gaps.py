@@ -22,7 +22,7 @@ Each part has an A/B against the old 3DAW path or Live's equivalent: steps, time
 import argparse, gzip, math, os, re, shutil, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session, Timer, Q  # noqa: E402
+from usertest_lib import Session, Timer, Q, select_clip  # noqa: E402
 from theme_shots import write_wav  # noqa: E402
 from usertest_render import read_wav, peak_db  # noqa: E402
 
@@ -294,13 +294,13 @@ def run(S, findings, notes):
     # B: double-click the waveform at the late hit to add a marker, add markers at beats 3 and 5
     # so only that hit moves, drag the marker onto beat 4
     tB = Timer("B: warp markers: warp on, double-click at beats 3, 5 and the late hit, drag it onto beat 4")
-    m.call("ui_click", id=clip_node(td, cd))
+    select_clip(m, clip_node(td, cd))
     m.call("ui_click", id="clip_bar.warp")
     tB.step("click Warp (clip bar)")
     c = next(x for x in track(td)["clips"] if x["id"] == cd)
     S.check("warp", "warp.on_two_markers", c["warp"]["on"] and len(track(td)["warp_markers"]) == 2, f"warp {c['warp']}, markers {len(track(td)['warp_markers'])}")
     # zoom so a pixel is a few ms: the clip fills most of the lanes
-    m.call("ui_click", id=clip_node(td, cd))
+    select_clip(m, clip_node(td, cd))
     m.call("ui_key", key="w")  # fit width
     time.sleep(0.2)
     node = clip_node(td, cd)
@@ -558,7 +558,8 @@ def run(S, findings, notes):
         res = {}
         for mode in ("complex_pro", "complex_pro_hq"):
             if mode == "complex_pro_hq":
-                m.call("ui_drag", **{"from": clip_node(th, ch_), "to": clip_node(th, ch_)})  # scroll to it + select
+                m.call("ui_drag", **{"from": clip_node(th, ch_), "to": clip_node(th, ch_)})  # scroll to it
+                select_clip(m, clip_node(th, ch_))  # D122 default (Live grammar): the title strip selects
                 tm = Timer("pick Complex Pro HQ in the clip bar")
                 for _ in range(8):
                     if next(x for x in track(th)["clips"] if x["id"] == ch_)["warp"]["mode"] == "complex_pro_hq":
@@ -607,6 +608,7 @@ def run(S, findings, notes):
     m3 = m.call("media_import", path=w3)["media"]
     c3 = m.call("clip_add", track=th3, media=m3, start=0, length=2 * Q)["created"]
     m.call("ui_drag", **{"from": clip_node(th3, c3), "to": clip_node(th3, c3)})
+    select_clip(m, clip_node(th3, c3))  # the title strip selects (D122 default, Live grammar)
     m.call("ui_click", id="clip_bar.warp")
     mode3 = next(x for x in track(th3)["clips"] if x["id"] == c3)["warp"]["mode"]
     S.check("hq", "default_not_hq", mode3 != "complex_pro_hq", f"Warp switched on in a new project: mode {mode3} (unchanged default)")
