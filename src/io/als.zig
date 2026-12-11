@@ -613,6 +613,20 @@ fn eqPath(s: []const []const u8, base: usize, comptime path: []const []const u8)
     return true;
 }
 
+/// D100 render parity: source frames of silence Live keeps at the start of a decoded file that
+/// the system decoder (AudioToolbox) trims. Measured on Live 12.2.7 with MP3s from our own
+/// encoder at 44.1 and 48 kHz: Live places a click 1057 source frames after its true position,
+/// AudioToolbox 528, so 529 (Layer III's decoder delay). AAC (m4a) lined up with no offset.
+pub fn liveDecoderDelay(path: []const u8) usize {
+    return if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".mp3")) 529 else 0;
+}
+
+test "D100: Live keeps the MP3 decoder delay, nothing for other formats" {
+    try testing.expectEqual(@as(usize, 529), liveDecoderDelay("/a/b/Bell.MP3"));
+    try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.m4a"));
+    try testing.expectEqual(@as(usize, 0), liveDecoderDelay("/a/b/x.wav"));
+}
+
 /// D100: a Live mixer automation value → 3DAW's normalised lane value (see `mixerAutomation`).
 fn autoNorm(param: u32, x: f64) f32 {
     if (param == core.project.params.track_pan) return @floatCast(std.math.clamp((x + 1) / 2, 0, 1));
