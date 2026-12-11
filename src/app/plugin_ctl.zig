@@ -179,6 +179,7 @@ pub const PluginCtl = struct {
                 };
             } else |e| std.log.warn("plugin state {s} missing: {t}", .{ p, e });
         }
+        inst.edited = false; // as saved
         return inst;
     }
 
@@ -302,14 +303,24 @@ pub const PluginCtl = struct {
     pub fn saveStates(c: *PluginCtl, e: *engine.Engine, p: *const core.Project, folder: []const u8, out: *std.ArrayList(StateChange)) !void {
         for (p.tracks.items) |t| for (t.devices.items) |d| {
             if (d.kind != .plugin) continue;
+            // D130: the Live device it came from goes with the project (Save As)
+            keepState(c, d.plugin.origin.slice(), folder);
             const inst = e.pluginInstance(d.id) orelse {
                 // D120: a plug-in that is not running (not installed here) keeps the state it
                 // was saved with; Save As carries that file to the new folder
                 keepState(c, d.plugin.state_path.slice(), folder);
                 continue;
             };
+            // D130: nobody edited it since its state was restored or saved: that file still is
+            // its state (a plug-in that stamps its state with the save time would otherwise make
+            // a "new" state every save, and lose a Live set's original chunk on .als export)
+            if (!inst.edited and d.plugin.state_path.len > 0) {
+                keepState(c, d.plugin.state_path.slice(), folder);
+                continue;
+            }
             const blob = inst.getState(c.gpa) catch continue;
             defer c.gpa.free(blob);
+            inst.edited = false;
             const h = std.hash.Wyhash.hash(0x3da3, blob);
             var nb: [48]u8 = undefined;
             const rel = try std.fmt.bufPrint(&nb, "plugins/{x:0>16}.bin", .{h});

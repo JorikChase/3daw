@@ -104,6 +104,7 @@ const PluginJ = struct {
     name: []const u8 = "",
     state_path: []const u8 = "",
     sandbox: bool = false,
+    origin: []const u8 = "",
 };
 const DeviceJ = struct {
     id: core.Id,
@@ -227,7 +228,7 @@ fn deviceJ(d: *const core.Device) DeviceJ {
         .eq_cfg = if (d.kind == .eq) d.eq_cfg else null,
         .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
         .shape_on = d.shape_on,
-        .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox } else null,
+        .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox, .origin = d.plugin.origin.slice() } else null,
         .fx = if (P.deviceSpecs(d)) |ss| d.fx[0..ss.len] else &.{},
         .sidechain = d.sidechain,
     };
@@ -240,7 +241,7 @@ fn deviceCore(d: DeviceJ) core.Device {
     if (d.eq_cfg) |cfg| nd.eq_cfg = cfg;
     if (d.shape) |sj| nd.shape = sj.toCore();
     nd.shape_on = d.shape_on;
-    if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox };
+    if (d.plugin) |pj| nd.plugin = .{ .format = pj.format, .uid = core.Name.from(pj.uid), .name = core.Name.from(pj.name), .state_path = core.Name.from(pj.state_path), .sandbox = pj.sandbox, .origin = core.Name.from(pj.origin) };
     if (P.fxKind(d.kind)) |k| { // M5 FX: defaults, then the saved values (clamped)
         const ss = core.fx.specs(k);
         nd.fx = core.fx.defaults(k);
@@ -660,6 +661,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
                     try testing.expectEqualStrings(c.plugin.name.slice(), d.plugin.name.slice());
                     try testing.expectEqualStrings(c.plugin.state_path.slice(), d.plugin.state_path.slice());
                     try testing.expectEqual(c.plugin.sandbox, d.plugin.sandbox);
+                    try testing.expectEqualStrings(c.plugin.origin.slice(), d.plugin.origin.slice());
                 },
             }
         }
@@ -826,7 +828,7 @@ fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
     _ = try p.apply(gpa, .{ .add_shaper_module = .{ .device = sh, .target = .liquid, .index = 0 } });
     _ = try p.apply(gpa, .{ .set_lane_on = .{ .lane = sh, .on = false } });
     _ = try p.apply(gpa, .{ .set_shape_preset = .{ .target = cr, .preset = 3 } });
-    const pl = (try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .vst3, .uid = core.Name.from("ABCDEF0123456789ABCDEF0123456789"), .name = core.Name.from("Pro-Q 4"), .index = 0 } })).created;
+    const pl = (try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .vst3, .uid = core.Name.from("ABCDEF0123456789ABCDEF0123456789"), .name = core.Name.from("Pro-Q 4"), .index = 0, .origin = core.Name.from("plugins/0123456789abcdef.als.xml") } })).created;
     _ = try p.apply(gpa, .{ .set_plugin_state = .{ .device = pl, .state_path = core.Name.from("plugins/1f2e3d.bin") } });
     _ = try p.apply(gpa, .{ .set_plugin_sandbox = .{ .device = pl, .on = true } });
     _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t2, .format = .au, .uid = core.Name.from("aufx:dely:appl") } });
