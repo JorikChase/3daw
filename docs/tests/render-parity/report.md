@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet.** Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after round 2, §3b). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -170,6 +170,39 @@ Before the warp-slope fix, P3's stems had corr 0.25–0.33 and nulls of +1 dB (d
 
 For the P5 rows where Live is silent and 3DAW is not (T10, T12, T13, T16), the most likely cause is skipped automation (mixer or device). Not traced per track.
 
+## 3b. Round 2 (branch `claude/render-parity-2`): what still failed, steps (a)–(d)
+
+Same Live renders as round 1 (nothing in the sets changed). Only the 3DAW side was rebuilt and
+re-rendered after each step.
+
+| step | change | effect on the parity numbers |
+|---|---|---|
+| (a) compressed media | `.als` import decodes MP3 / AAC (m4a) / FLAC / ALAC… to WAV through the app's AudioToolbox decoder (`Options.decode`) | P3: the m4a track plays (lag 0, corr 0.97 before its Glue); P3 Main corr 0.78 → 0.97. P5: all 7 MP3s play. |
+| (b) automation | Live Volume / Pan envelopes become 3DAW track-gain / track-pan lanes | P5: 1 of 18 automations imported (the only mixer one); the other 17 target devices and are still skipped |
+| (c) Beats | a sped-up Beats clip whose loop starts past the sample start opens a slice at its own first frame | P2 T11 null −14.9 → −38.1 dB (corr 0.9837 → 0.9999); T14's mid-sample clip lag +1536 → 0; no stem got worse |
+| (d) Live devices | Compressor, Glue, Delay, Reverb, Limiter, Saturator → 3DAW devices with Live's main settings | P3: Glue imported, but ours compresses ~10 dB harder than Live's on that track (T01 −8.1 LU vs Live; Main corr 0.97 → 0.92). P5: 16 devices mapped, 21 still skipped. |
+
+New findings, not fixed (they need controlled tests in Live, which was not available after
+round 1):
+
+- **MP3 start offset.** Decoded MP3 tracks sit ~575 samples (at 48 kHz) early against Live:
+  P5 T05–T07, lags −570…−579. A test MP3 encoded with 3DAW's own encoder puts its click 528
+  samples late through AudioToolbox, at both 44.1 and 48 kHz (encoder plus decoder delay). Live's
+  placement of the same file is the missing number.
+- **24 kHz MP3s are 6–13 dB louder** in 3DAW than in Live (P5 T02, T03), with large lags. A
+  rate or length mismatch for MPEG-2 files is suspected.
+- **Glue calibration.** Live's Glue reduces P3 T01 by ~2 dB at threshold −17 dB, ratio 4,
+  attack 1 ms; our compressor with the same numbers reduces ~10 dB. Glue's threshold, knee and
+  detector need measuring with a test signal.
+- **Beats.** Clips that start at the sample start still lead Live by 56–80 samples. Slowed-down
+  clips keep the running slice; that rule is provisional until a Beats click test.
+- **Placeholders.** Live devices with no 3DAW counterpart are still dropped. Keeping them as
+  placeholder devices that carry Live's state (for export back to Live) needs a new device kind
+  across core, engine, file format, collab and UI.
+
+Net change on Main: P3 null −4.1 → −7.8 dB, corr 0.78 → 0.92. P5 Main is still uncorrelated
+(0.04): its tracks run through Corpus, Erosion, Max devices and other effects that aren't mapped.
+
 ## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
 
 1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
@@ -228,10 +261,10 @@ In order of how much of Jorik's material each item blocks:
    misplaces slices that begin mid-sample (loop start ≠ sample start) by up to 32 ms. The next
    step is a click/transient test set through Live's Beats mode (a single-transient sample,
    loop start offsets of 0, ½ and 1 beat, Preserve settings) to pin the segmentation rule.
-3. **Compressed media: m4a/AAC (P3) and MP3 (P5, 7 files).** 3DAW imports these as
-   placeholders, so they play silence. A system-decoder path (AudioToolbox on macOS) would
-   cover both; the importer already converts AIFF.
-4. **Automation and clip fades** (P5: 18 automated parameters, 84 fades). Live's measured
+3. **Compressed media (P3, P5).** These now decode (round 2, a). Left: the MP3 start offset and
+   the level of 24 kHz MP3s (§3b).
+4. **Automation and clip fades** (P5: 18 automated parameters, 84 fades). Mixer Volume/Pan
+   automation now imports (round 2, b); device-parameter automation does not yet. Live's measured
    smoothing (R1 §4.1: ~2 ms ramps, 4 ms clip-edge declick) needs to be matched as well. Unfaded
    clip edges also differ by Live's 4 ms default declick, which was not visible in P1–P3.
 5. **A 48 kHz-media project** for category A on real material. The click test proves A on
@@ -248,6 +281,8 @@ In order of how much of Jorik's material each item blocks:
   crash are plug-in-hosting flow tests (`installed: .als plug-ins …` reads Jorik's installed
   plug-in states; `app plugins: plugin_add …` hit a BADF in the plug-in host). Neither touches
   the changed code, and another session was running the suite at the same time.
+- **Round 2 suite (capped, `zig build test`):** 931/951 passed, 19 skipped, 1 failed. The
+  failure is the same `installed: .als plug-ins …` flow test as in round 1.
 - **Re-checked after the last commit:** `test-dsp`, `test-engine` and `test-io` binaries all
   pass (143/147, 104/108, 70/72; the rest skipped).
 - **Save prompts:** switching sets made Live ask to save the previous scratch copy. I didn't
