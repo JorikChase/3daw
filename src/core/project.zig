@@ -419,6 +419,10 @@ pub const params = struct {
     pub fn isMidiCc(param: u32) ?u7 {
         return if (param >= midi_cc_base and param < midi_cc_base + 128) @intCast(param - midi_cc_base) else null;
     }
+    /// D130: a plug-in device's on/off switch (Live's device activator), owner = the device;
+    /// automated values ≥ 0.5 = on. Outside the VST3 ParamID range (≤ 0x7fffffff) and far above
+    /// any AU parameter id, so it never collides with a plug-in's own parameters.
+    pub const device_on: u32 = 0xFFFF_FF00;
 };
 
 pub const AutoLane = struct {

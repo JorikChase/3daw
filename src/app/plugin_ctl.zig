@@ -51,6 +51,10 @@ pub const PluginCtl = struct {
     params_dev: core.Id = 0,
     params: []plugins.Param = &.{},
     crash_reported: std.ArrayList(core.Id) = .empty,
+    /// D130: devices whose plug-in refused its saved state (kept as placeholders, warned once).
+    rejected: std.ArrayList(core.Id) = .empty,
+    /// The newest such plug-in's name, until `frame` reports it.
+    reject_name: ?core.Name = null,
     engine: ?*engine.Engine = null,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, o: Options) !PluginCtl {
@@ -92,6 +96,7 @@ pub const PluginCtl = struct {
         c.loaded.deinit(c.gpa);
         c.pending_sandbox.deinit(c.gpa);
         c.crash_reported.deinit(c.gpa);
+        c.rejected.deinit(c.gpa);
         c.params_arena.deinit();
         c.gpa.free(c.marker_path);
     }
@@ -141,6 +146,7 @@ pub const PluginCtl = struct {
         const lc: *Loader = @ptrCast(@alignCast(ctx.?));
         return lc.ctl.load(device, ref, sr, max_block, lc.offline) catch |e| {
             std.log.warn("plugin {s} ({s}) not loaded: {t}", .{ ref.name.slice(), ref.uid.slice(), e });
+            if (e == error.StateRejected) lc.ctl.noteRejected(device, ref);
             return null;
         };
     }
@@ -164,13 +170,31 @@ pub const PluginCtl = struct {
             const p = try std.fmt.bufPrint(&b, "{s}/{s}", .{ c.folder, ref.state_path.slice() });
             if (Io.Dir.cwd().readFileAlloc(c.io, p, c.gpa, .limited(256 << 20))) |blob| {
                 defer c.gpa.free(blob);
-                inst.setState(blob) catch |e| std.log.warn("plugin state {s} not restored: {t}", .{ p, e });
+                // D130: a plug-in that will not take its saved state (a Live set's, ours) would
+                // play its defaults: keep the device a placeholder (pass-through, state kept).
+                // An empty state (a plug-in that saves none) has nothing to restore.
+                if (blob.len > 0) inst.setState(blob) catch |e| {
+                    std.log.warn("plugin state {s} not restored: {t}", .{ p, e });
+                    return error.StateRejected;
+                };
             } else |e| std.log.warn("plugin state {s} missing: {t}", .{ p, e });
         }
         return inst;
     }
 
-    pub const Frame = struct { republish: bool = false, crashed: ?[]const u8 = null, rescanned: bool = false, touches: []const Touch = &.{} };
+    fn noteRejected(c: *PluginCtl, device: core.Id, ref: *const core.project.PluginRef) void {
+        for (c.rejected.items) |d| if (d == device) return;
+        c.rejected.append(c.gpa, device) catch return;
+        c.reject_name = ref.name;
+    }
+
+    /// D130: has the plug-in of `device` refused its saved state (a placeholder)?
+    pub fn isRejected(c: *const PluginCtl, device: core.Id) bool {
+        for (c.rejected.items) |d| if (d == device) return true;
+        return false;
+    }
+
+    pub const Frame = struct { republish: bool = false, crashed: ?[]const u8 = null, rescanned: bool = false, touches: []const Touch = &.{}, rejected: ?core.Name = null };
 
     /// Main thread, once per frame: plugin idle (latency changes → republish), sandbox crashes,
     /// a finished background scan (catalog reloaded).
@@ -197,6 +221,8 @@ pub const PluginCtl = struct {
             }
         }
         out.touches = touches.items;
+        out.rejected = c.reject_name;
+        c.reject_name = null;
         if (c.scan_thread != null and c.scan_done.load(.acquire)) {
             c.scan_thread.?.join();
             c.scan_thread = null;

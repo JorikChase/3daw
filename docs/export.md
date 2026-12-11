@@ -16,6 +16,28 @@ Branch `claude/bounce-freeze`. Code: `src/engine/export.zig` (rendering and enco
 | **Bounce in place** | Clips or a whole track replaced by their render. The original stays hidden and restorable. | `bounce_in_place` | Bounce selected track / clip in place | Bounce selected track in place |
 | **Cancel** | Stop the running render | `job_cancel` | Cancel the running render / export | Cancel the running export |
 
+The track header's right-click menu has Live's **Freeze Track**, and on a frozen track **Unfreeze
+Track** and **Flatten** (D130). A frozen track's lane is drawn iced over the frozen audio, as in
+Live (UI tree: `arrangement.track.<id>.frozen`).
+
+### Third-party plug-ins (D130)
+
+- A freeze is **kept as media**, never rendered again: a third-party plug-in may not render the same
+  twice. The file is in the project's `media/`, saved with the project, and stays through undo and
+  redo (media is never pruned), so undoing an unfreeze brings back the same audio.
+- A track whose switched-on plug-in **did not load** (not installed, crashed, or refused its saved
+  settings) is not frozen (`PluginNotLoaded`): the freeze would bake in a pass-through and be kept
+  for good. A switched-off (bypassed) plug-in does not block it.
+- A plug-in that loads but **refuses its saved settings** stays a placeholder (passes audio, its
+  settings kept, a warning), instead of playing with its defaults.
+- **.als import** (`src/io/als.zig`, `als_plugins.zig`): each VST3/AU device's saved state is
+  restored; its automation envelopes become lanes of the plug-in's own parameters (Live stores
+  the plug-in's parameter id in `ParameterList/*/ParameterId` and normalised values, as 3DAW
+  does); the device's on/off envelope becomes a `params.device_on` lane (steps), which the engine
+  applies per 32-sample grid chunk. A VST2 loaded as its installed VST3/AU twin keeps its on/off
+  automation; its parameter envelopes are reported, not mapped (VST2 indices are not the twin's
+  ids). Live's curved segments import as straight ones.
+
 ### Export options
 
 These apply to mixdown and to every stem.
@@ -144,6 +166,10 @@ These apply to mixdown and to every stem.
 | Project file keeps `Track.freeze` | `src/io/project_file.zig` |
 | Tool names (`track_set_freeze`, `track_unfreeze`, `track_flatten`, `bounce_apply`) | `src/mcp/codec.zig` |
 | Typed options (both shells) | `src/engine/export.zig`, `src/app/palette.zig` |
+| D130: a plug-in track with parameter and on/off automation freezes byte-identically (with and without the plug-in loaded), survives save/reopen, unfreezes; an unloaded plug-in refuses the freeze | `src/engine/tests.zig` ("D130: …") |
+| D130: .als plug-in parameter / on/off / Main-track envelopes → lanes; VST2 twin reported | `src/io/als.zig` ("D130: …") |
+| D130: track header menu Freeze Track / Unfreeze Track / Flatten; frozen lane drawn, not hit | `src/ui/ctx_menu_test.zig` ("D130: …") |
+| D130 user test on a real Live set with installed plug-ins (headless) | `scripts/usertest_plugin_freeze.py` → `docs/tests/plugin-freeze/` |
 | Web: rendered audio through MemFs is exact; a stems folder zips and unzips | `src/web/tests.zig` |
 
 ## Not done / known limits

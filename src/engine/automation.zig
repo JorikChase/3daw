@@ -92,6 +92,8 @@ pub const Kind = union(enum) {
     /// `field == .shaper_param` (module param p, normalised ↔ real through `spec`).
     shaper: struct { idx: u16, field: Field, p: u8 = 0, spec: core.fx.Spec = .{ .name = "", .min = 0, .max = 1, .def = 0 } },
     plugin: struct { idx: u16, id: u32 },
+    /// D130: plug-in `idx` (into Track.plugins) switched on/off (`params.device_on`, ≥ 0.5 = on).
+    plugin_on: u16,
     /// M5 FX: index into Track.fxs, param index, its spec (normalised → real).
     fx: struct { idx: u16, param: u16, spec: core.fx.Spec },
     /// MIDI depth: MIDI CC n of the track, sent to its instrument (piano-roll CC lanes).

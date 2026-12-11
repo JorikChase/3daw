@@ -276,7 +276,7 @@ pub const Core = struct {
             .tune_learn => |x| _ = try c.tuneLearn(x.device),
             .tune_forget => |x| try c.tuneForget(x.device),
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
-            .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .browser_add_folder, .inst_preset, .file_action, .render_dialog, .recovery, .missing_media => try h.vt.plugin(h.ctx, r),
+            .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .browser_add_folder, .inst_preset, .file_action, .render_dialog, .track_render, .recovery, .missing_media => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
             .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }

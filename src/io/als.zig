@@ -169,6 +169,12 @@ pub const Counts = struct {
     automated_params: usize = 0,
     /// D100: track Volume / Pan envelopes imported as automation lanes.
     automation_imported: usize = 0,
+    /// D130: plug-in parameter envelopes imported as lanes of the plug-in's parameters ...
+    plugin_automation_imported: usize = 0,
+    /// ... and plug-in on/off envelopes imported as device on/off lanes.
+    plugin_on_automation: usize = 0,
+    /// ... and envelopes of a VST2 loaded as its VST3/AU twin (parameter ids differ): skipped.
+    plugin_automation_unmapped: usize = 0,
     tempo_automated: bool = false,
     media_copied: usize = 0,
     media_converted: usize = 0,
@@ -688,6 +694,8 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         const tm = fnum(t.attr("Time"));
                         if (tm > default_event_time + 1) env_points += 1;
                         if (std.mem.eql(u8, t.name, "FloatEvent")) try env_events.append(ar, .{ if (tm > default_event_time + 1) tm else -1, fnum(t.attr("Value")) });
+                        // D130: a device's on/off envelope (Live writes BoolEvents)
+                        if (std.mem.eql(u8, t.name, "BoolEvent")) try env_events.append(ar, .{ if (tm > default_event_time + 1) tm else -1, if (isTrue(t.attr("Value"))) 1 else 0 });
                     }
                     continue;
                 }
@@ -700,7 +708,10 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                     }
                     const tr = if (track) |*tp| tp else continue;
                     if (dev) |*d| {
-                        if (L > dev_depth) plug.field(d, s[dev_depth..], val, x.text());
+                        if (L > dev_depth) {
+                            plug.field(d, s[dev_depth..], val, x.text());
+                            try plug.paramField(ar, d, s[dev_depth..], val, t.attr("Id"));
+                        }
                         continue;
                     }
                     if (clip) |*c| {
@@ -808,7 +819,10 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                 if (std.mem.eql(u8, s[2], "MainTrack") or std.mem.eql(u8, s[2], "MasterTrack")) {
                     main_base = 3;
                     if (dev) |*d| {
-                        if (L > dev_depth) plug.field(d, s[dev_depth..], val, x.text());
+                        if (L > dev_depth) {
+                            plug.field(d, s[dev_depth..], val, x.text());
+                            try plug.paramField(ar, d, s[dev_depth..], val, t.attr("Id"));
+                        }
                         continue;
                     }
                     if (eqPath(s, 3, &.{ "DeviceChain", "Mixer", "Volume", "Manual" })) {
@@ -830,6 +844,7 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                         env_depth = L;
                         env_points = 0;
                         env_target = "";
+                        env_events = .empty;
                     }
                 }
             },
@@ -844,7 +859,12 @@ fn parseSet(ar: std.mem.Allocator, xml: []const u8, counts: *Counts) !SetX {
                             if (track) |*tp| try tp.envs.append(ar, .{ .target = env_target, .events = env_events });
                         }
                         env_events = .empty;
-                    } else try set.main_envs.append(ar, .{ env_target, env_points });
+                    } else {
+                        try set.main_envs.append(ar, .{ env_target, env_points });
+                        // D130: plug-ins on Main map their envelopes like a track's
+                        if (env_points > 0) try set.main.envs.append(ar, .{ .target = env_target, .events = env_events });
+                        env_events = .empty;
+                    }
                 }
                 if (dev != null and L == dev_depth) {
                     var d = dev.?;
@@ -1183,6 +1203,8 @@ const Builder = struct {
         const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped + c.builtins_mapped;
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
+        if (c.plugin_automation_imported + c.plugin_on_automation > 0) try b.line("{d} plug-in parameter and {d} plug-in on/off automations imported as lanes", .{ c.plugin_automation_imported, c.plugin_on_automation });
+        if (c.plugin_automation_unmapped > 0) try b.line("{d} automations of VST2 plug-ins loaded as their VST3/AU skipped (parameter ids differ; freeze the track in Live before exporting, or re-draw them)", .{c.plugin_automation_unmapped});
         if (c.automated_params > 0) try b.line("{d} automated parameters skipped", .{c.automated_params});
         if (c.clip_envelopes > 0) try b.line("{d} clip envelopes skipped", .{c.clip_envelopes});
         if (c.session_clips > c.session_clips_imported) try b.line("{d} session clips skipped", .{c.session_clips - c.session_clips_imported});
@@ -1428,7 +1450,7 @@ const Builder = struct {
             if (want_inst and !isMidiEffect(d)) {
                 want_inst = false;
                 if (d.format != .none and d.isInstrument() and d.hasId()) {
-                    try b.pluginAs(tid, track_name, d, true);
+                    try b.pluginAs(tid, track_name, d, true, tr.envs.items);
                     continue;
                 }
                 if (d.format == .none and d.bi.kind == .none) {
@@ -1439,7 +1461,7 @@ const Builder = struct {
                 }
                 counts.midi_tracks_no_instrument += 1;
             }
-            try b.device(tid, track_name, d);
+            try b.device(tid, track_name, d, tr.envs.items);
         }
         if (want_inst) counts.midi_tracks_no_instrument += 1;
     }
@@ -1449,7 +1471,7 @@ const Builder = struct {
         return d.format == .none and (std.mem.startsWith(u8, d.tag, "Midi") or std.mem.eql(u8, d.tag, "MxDeviceMidiEffect"));
     }
 
-    fn device(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
+    fn device(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, envs: []const EnvX) !void {
         const counts = &b.report.counts;
         switch (d.bi.kind) {
             .eq8 => {
@@ -1496,7 +1518,7 @@ const Builder = struct {
                 gop.value_ptr.* += 1;
                 // MIDI effects run before the instrument in Live: not kept (no slot for them here)
                 if (!isMidiEffect(d)) try b.livePlaceholder(tid, d, false);
-            } else try b.plugin(tid, track_name, d),
+            } else try b.pluginAs(tid, track_name, d, false, envs),
         }
     }
     // ---- end M4 mixer
@@ -1603,12 +1625,10 @@ const Builder = struct {
     }
     // ---- end M5 MIDI
 
-    fn plugin(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX) !void {
-        return b.pluginAs(tid, track_name, d, false);
-    }
-
     /// `instrument`: M5 MIDI, into the track's instrument slot (`set_instrument`).
-    fn pluginAs(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, instrument: bool) !void {
+    /// D130: `envs` = the track's automation envelopes; those aimed at this device's parameters or
+    /// its on/off switch become 3DAW plug-in automation lanes (`pluginAutomation`).
+    fn pluginAs(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, instrument: bool, envs: []const EnvX) !void {
         const counts = &b.report.counts;
         var ub: [64]u8 = undefined;
         var uid: []const u8 = undefined;
@@ -1651,8 +1671,10 @@ const Builder = struct {
         else
             try b.cmd(.{ .add_plugin = .{ .track = tid, .format = format, .uid = Name.from(uid), .name = Name.from(d.displayName()) } });
         if (instrument) counts.instruments_imported += 1;
-        if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        // an automated on/off switch: the lane decides (Live's automation overrides the switch)
+        if (!d.on and !onAutomated(d, envs)) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
         counts.plugins_imported += 1;
+        try b.pluginAutomation(tid, dev, d, envs);
         if (b.p.findTrack(tid).?.role != .normal) counts.bus_plugins += 1;
 
         var has_state = false;
@@ -1697,6 +1719,50 @@ const Builder = struct {
         }
         _ = try b.cmd(.{ .set_plugin_state = .{ .device = dev, .state_path = Name.from(rel) } });
         if (b.opts.keep_states) try b.states.append(b.ar, .{ .path = try b.ar.dupe(u8, rel), .bytes = try b.ar.dupe(u8, d.raw) });
+    }
+
+    fn onAutomated(d: *const plug.DevX, envs: []const EnvX) bool {
+        if (d.on_target.len == 0) return false;
+        for (envs) |*e| if (e.events.items.len > 0 and std.mem.eql(u8, e.target, d.on_target)) return true;
+        return false;
+    }
+
+    /// D130: Live's automation of a plug-in → 3DAW lanes on plug-in device `dev`: a parameter's
+    /// envelope → the lane of the same plug-in parameter id (Live stores the plug-in's own id
+    /// and normalised values, as 3DAW does); the on/off envelope → `params.device_on`, as steps.
+    /// The default event goes at tick 0; a step (two events at one time) keeps its order one
+    /// tick apart. A VST2 loaded as its VST3/AU twin keeps only on/off: its parameter ids are
+    /// indices, not the twin's ids (reported).
+    fn pluginAutomation(b: *Builder, tid: core.Id, dev: core.Id, d: *const plug.DevX, envs: []const EnvX) !void {
+        const counts = &b.report.counts;
+        for (envs) |*e| {
+            if (e.events.items.len == 0) continue;
+            const on = d.on_target.len > 0 and std.mem.eql(u8, e.target, d.on_target);
+            const param: u32 = if (on) core.project.params.device_on else if (plug.paramOf(d, e.target)) |pp| pp.id else continue;
+            if (!on and d.format == .vst2) {
+                counts.automated_params -|= 1; // reported on its own line instead
+                counts.plugin_automation_unmapped += 1;
+                continue;
+            }
+            const lane = try b.cmd(.{ .add_auto_lane = .{ .track = tid, .addr = .{ .owner = dev, .param = param } } });
+            var last: core.Tick = -1;
+            var prev: ?f32 = null;
+            for (e.events.items) |ev| {
+                var tick = time.quarters(@max(ev[0], 0));
+                const v: f32 = @floatCast(std.math.clamp(ev[1], 0, 1));
+                // on/off holds its value until the next event: a point one tick before each change
+                if (on) if (prev) |pv| if (pv != v and tick - 1 > last) {
+                    _ = try b.cmd(.{ .add_auto_point = .{ .lane = lane, .tick = tick - 1, .value = pv } });
+                    last = tick - 1;
+                };
+                if (tick <= last) tick = last + 1;
+                last = tick;
+                prev = v;
+                _ = try b.cmd(.{ .add_auto_point = .{ .lane = lane, .tick = tick, .value = v } });
+            }
+            counts.automated_params -|= 1;
+            if (on) counts.plugin_on_automation += 1 else counts.plugin_automation_imported += 1;
+        }
     }
 
     /// Installed VST3 (preferred) or AU whose name matches, ignoring case.
@@ -2712,6 +2778,117 @@ test "D100: Live Volume and Pan automation import as track-gain / track-pan lane
     try testing.expectApproxEqAbs(@as(f32, 0.5), pts[4].value, 1e-6);
     try testing.expectEqual(time.quarters(2), pts[5].tick);
     try testing.expectApproxEqAbs(@as(f32, 0), pts[5].value, 1e-6);
+}
+
+test "D130: plug-in parameter and on/off automation import as lanes of the plug-in's own parameters" {
+    // VST3 + AU on a track, a VST2 loaded as its installed VST3 twin, an AU on Main. Live stores
+    // each plug-in parameter's own id (`ParameterId`) and normalised values; on/off is BoolEvents.
+    const xml =
+        \\<Ableton Creator="t"><LiveSet><Tracks><AudioTrack Id="1"><Name><EffectiveName Value="Fx"/></Name><DeviceChain><DeviceChain><Devices>
+        \\<PluginDevice Id="0"><On><Manual Value="false"/><AutomationTarget Id="40"><LockEnvelope Value="0"/></AutomationTarget></On>
+        \\  <PluginDesc><Vst3PluginInfo><Name Value="Shaper"/><DeviceType Value="2"/><Preset><Vst3Preset><Uid><Fields.0 Value="1"/><Fields.1 Value="2"/><Fields.2 Value="3"/><Fields.3 Value="4"/></Uid></Vst3Preset></Preset></Vst3PluginInfo></PluginDesc>
+        \\  <ParameterList>
+        \\    <PluginFloatParameter Id="0"><ParameterName Value="Cutoff"/><ParameterId Value="1982"/><ParameterValue><Manual Value="0.3"/><AutomationTarget Id="41"/><ModulationTarget Id="91"/></ParameterValue></PluginFloatParameter>
+        \\    <PluginEnumParameter Id="1"><ParameterName Value="Mode"/><ParameterId Value="7"/><ParameterValue><Manual Value="1"/><AutomationTarget Id="42"/></ParameterValue></PluginEnumParameter>
+        \\  </ParameterList></PluginDevice>
+        \\<AuPluginDevice Id="1"><On><Manual Value="true"/><AutomationTarget Id="46"/></On><PluginDesc><AuPluginInfo><Name Value="Box"/>
+        \\  <ComponentType Value="1635083896"/><ComponentSubType Value="1684368505"/><ComponentManufacturer Value="1634758764"/></AuPluginInfo></PluginDesc>
+        \\  <ParameterList><PluginFloatParameter Id="0"><ParameterName Value="Mix"/><ParameterId Value="-2"/><ParameterValue><Manual Value="1"/><AutomationTarget Id="43"/></ParameterValue></PluginFloatParameter></ParameterList></AuPluginDevice>
+        \\<PluginDevice Id="2"><On><Manual Value="true"/><AutomationTarget Id="45"/></On><PluginDesc><VstPluginInfo><PlugName Value="Twin"/><Preset><VstPreset/></Preset></VstPluginInfo></PluginDesc>
+        \\  <ParameterList><PluginFloatParameter Id="0"><ParameterName Value="Width"/><ParameterId Value="3"/><ParameterValue><Manual Value="1"/><AutomationTarget Id="44"/></ParameterValue></PluginFloatParameter></ParameterList></PluginDevice>
+        \\</Devices></DeviceChain></DeviceChain>
+        \\<AutomationEnvelopes><Envelopes>
+        \\<AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="40"/></EnvelopeTarget><Automation><Events>
+        \\<BoolEvent Id="1" Time="-63072000" Value="false"/><BoolEvent Id="2" Time="4" Value="true"/><BoolEvent Id="3" Time="8" Value="false"/></Events></Automation></AutomationEnvelope>
+        \\<AutomationEnvelope Id="1"><EnvelopeTarget><PointeeId Value="41"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="0.5"/><FloatEvent Id="2" Time="0" Value="0.2"/><FloatEvent Id="3" Time="4" Value="0.9" CurveControl1X="0.3" CurveControl1Y="0.5" CurveControl2X="0.6" CurveControl2Y="1"/></Events></Automation></AutomationEnvelope>
+        \\<AutomationEnvelope Id="2"><EnvelopeTarget><PointeeId Value="43"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="1"/><FloatEvent Id="2" Time="2" Value="0.25"/><FloatEvent Id="3" Time="2" Value="0.75"/></Events></Automation></AutomationEnvelope>
+        \\<AutomationEnvelope Id="3"><EnvelopeTarget><PointeeId Value="44"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="0"/><FloatEvent Id="2" Time="1" Value="1"/></Events></Automation></AutomationEnvelope>
+        \\<AutomationEnvelope Id="4"><EnvelopeTarget><PointeeId Value="45"/></EnvelopeTarget><Automation><Events>
+        \\<BoolEvent Id="1" Time="-63072000" Value="true"/><BoolEvent Id="2" Time="16" Value="false"/></Events></Automation></AutomationEnvelope>
+        \\</Envelopes></AutomationEnvelopes></AudioTrack></Tracks>
+        \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/><AutomationTarget Id="77"/></Tempo></Mixer>
+        \\<DeviceChain><Devices><AuPluginDevice Id="3"><On><Manual Value="true"/><AutomationTarget Id="51"/></On><PluginDesc><AuPluginInfo><Name Value="Lim"/>
+        \\  <ComponentType Value="1635083896"/><ComponentSubType Value="1819112562"/><ComponentManufacturer Value="1634758764"/></AuPluginInfo></PluginDesc>
+        \\  <ParameterList><PluginFloatParameter Id="0"><ParameterName Value="Ceiling"/><ParameterId Value="0"/><ParameterValue><Manual Value="0.5"/><AutomationTarget Id="50"/></ParameterValue></PluginFloatParameter></ParameterList></AuPluginDevice>
+        \\</Devices></DeviceChain></DeviceChain>
+        \\<AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="50"/></EnvelopeTarget><Automation><Events>
+        \\<FloatEvent Id="1" Time="-63072000" Value="0.5"/><FloatEvent Id="2" Time="8" Value="0.1"/></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
+        \\</MainTrack></LiveSet></Ableton>
+    ;
+    const twin = [_]Installed{.{ .format = .vst3, .uid = "0000000A0000000B0000000C0000000D", .name = "Twin" }};
+    var r = try importAlsBytes(testing.allocator, testing.io, xml, "/nope/t.als", "/nope/t.3daw", .{ .media = .locate_only, .installed = &twin });
+    defer r.deinit(testing.allocator);
+    const c = r.report.counts;
+    try testing.expectEqual(@as(usize, 3), c.plugin_automation_imported); // Cutoff, Mix, Main's Ceiling
+    try testing.expectEqual(@as(usize, 2), c.plugin_on_automation); // Shaper, Twin
+    try testing.expectEqual(@as(usize, 1), c.plugin_automation_unmapped); // Twin's Width (a VST2 index)
+    try testing.expectEqual(@as(usize, 0), c.automated_params); // every envelope accounted for
+    const P = core.project;
+    const t = &r.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 3), t.devices.items.len);
+    const sh = &t.devices.items[0];
+    const box = &t.devices.items[1];
+    const tw = &t.devices.items[2];
+    // switched off in Live but its on/off is automated: the lane decides, the device is not bypassed
+    try testing.expect(!sh.bypass);
+    try testing.expectEqual(P.PluginFormat.vst3, tw.plugin.format);
+    const Lane = struct {
+        fn points(tr: *const core.Track, owner: core.Id, param: u32, out: *[8]P.AutoPoint) ![]P.AutoPoint {
+            var lane: ?core.Id = null;
+            for (tr.auto_lanes.items) |l| if (l.addr.owner == owner and l.addr.param == param) {
+                lane = l.id;
+            };
+            const id = lane orelse return error.NoLane;
+            var n: usize = 0;
+            for (tr.auto_points.items) |p| if (p.lane == id) {
+                out[n] = p;
+                n += 1;
+            };
+            return out[0..n];
+        }
+    };
+    var buf: [8]P.AutoPoint = undefined;
+    // on/off: off, on at beat 4, off at beat 8, held as steps (a point one tick before each change)
+    const on = try Lane.points(t, sh.id, P.params.device_on, &buf);
+    try testing.expectEqual(@as(usize, 5), on.len);
+    const want_on = [_]struct { core.Tick, f32 }{ .{ 0, 0 }, .{ time.quarters(4) - 1, 0 }, .{ time.quarters(4), 1 }, .{ time.quarters(8) - 1, 1 }, .{ time.quarters(8), 0 } };
+    for (on, want_on) |p, w| {
+        try testing.expectEqual(w[0], p.tick);
+        try testing.expectEqual(w[1], p.value);
+    }
+    // the parameter's own id (1982), Live's normalised values as they are
+    const cut = try Lane.points(t, sh.id, 1982, &buf);
+    try testing.expectEqual(@as(usize, 3), cut.len);
+    try testing.expectEqual(@as(f32, 0.5), cut[0].value);
+    try testing.expectEqual(@as(core.Tick, 1), cut[1].tick); // the default and beat 0 kept in order
+    try testing.expectApproxEqAbs(@as(f32, 0.2), cut[1].value, 1e-6);
+    try testing.expectEqual(time.quarters(4), cut[2].tick);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), cut[2].value, 1e-6);
+    try testing.expectError(error.NoLane, Lane.points(t, sh.id, 7, &buf)); // Mode: not automated
+    // AU: the id as Live writes it (signed) keeps its bits; a step at beat 2 stays in order
+    const mix = try Lane.points(t, box.id, 0xFFFF_FFFE, &buf);
+    try testing.expectEqual(@as(usize, 3), mix.len);
+    try testing.expectEqual(time.quarters(2), mix[1].tick);
+    try testing.expectEqual(time.quarters(2) + 1, mix[2].tick);
+    try testing.expectEqual(@as(f32, 0.75), mix[2].value);
+    try testing.expectError(error.NoLane, Lane.points(t, box.id, P.params.device_on, &buf)); // 46: no envelope
+    // the VST2 twin: on/off kept, its parameter envelope not (VST2 index ≠ the VST3's ParamID)
+    try testing.expectEqual(@as(usize, 3), (try Lane.points(t, tw.id, P.params.device_on, &buf)).len);
+    try testing.expectError(error.NoLane, Lane.points(t, tw.id, 3, &buf));
+    // Main: its plug-in's envelope too
+    const main = for (r.project.tracks.items) |*x| {
+        if (x.role == .main) break x;
+    } else return error.NoMain;
+    try testing.expectEqual(@as(usize, 1), main.devices.items.len);
+    const ceil = try Lane.points(main, main.devices.items[0].id, 0, &buf);
+    try testing.expectEqual(@as(usize, 2), ceil.len);
+    try testing.expectApproxEqAbs(@as(f32, 0.1), ceil[1].value, 1e-6);
+    var saw = false;
+    for (r.report.lines) |l| saw = saw or std.mem.indexOf(u8, l, "2 plug-in on/off automations imported") != null;
+    try testing.expect(saw);
 }
 
 test "D69: Live take lanes import as playlists with their clips; unfolded lanes are shown" {

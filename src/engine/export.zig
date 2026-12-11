@@ -490,7 +490,7 @@ pub fn prepareTrack(gpa: std.mem.Allocator, project: *const core.Project, media:
     if (job != .freeze and t.kind != .audio) return error.BadValue;
     const ext = trackExtent(project, track) orelse return error.BadValue;
     const r = range orelse .{ ext.start, ext.end };
-    return Render.prepare(gpa, project, media, loader, .{
+    const re = try Render.prepare(gpa, project, media, loader, .{
         .start = r[0],
         .end = r[1],
         .tail = if (job == .bounce_clips) .none else .{ .exact = max_auto_tail_s },
@@ -499,6 +499,14 @@ pub fn prepareTrack(gpa: std.mem.Allocator, project: *const core.Project, media:
         .render_from = 0,
         .workers = workers,
     });
+    errdefer re.destroy();
+    // D130: a plug-in that did not load (not installed, crashed, refused its saved state) would
+    // be baked in as silence or pass-through and the result kept for good: refuse instead
+    if (job != .bounce_clips) for (t.devices.items) |*d| {
+        if (d.kind != .plugin or d.bypass) continue;
+        if (re.off.slots.plugins.instance(d.id) == null) return error.PluginNotLoaded;
+    };
+    return re;
 }
 
 /// The rendered track as a 32-bit float WAV (exact samples), from a finished one-stream render.

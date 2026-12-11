@@ -454,6 +454,9 @@ pub const Request = union(enum) {
     file_action: enum { save, save_as, open },
     /// D111 ⌘R render dialog.
     render_dialog: RenderDialogReq,
+    /// D130: the track header menu's Freeze Track / Unfreeze Track / Flatten (Live's): freeze
+    /// renders on a worker and keeps the audio as project media.
+    track_render: struct { track: core.Id, op: enum { freeze, unfreeze, flatten } },
     /// D119 crash recovery dialog: recover or discard the crashed session's unsaved work.
     recovery: RecoveryAnswer,
     /// D120 missing media dialog.

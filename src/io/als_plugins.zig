@@ -43,6 +43,16 @@ pub const DevX = struct {
     param_count: u32 = 0,
     /// M4: Live built-ins we map (EQ Eight, Utility); `bi.kind` is set from the tag.
     bi: builtin.Builtin = .{},
+    /// D130: the device's on/off switch automation target (`On/AutomationTarget Id`).
+    on_target: []const u8 = "",
+    /// D130: the plug-in's parameters as Live lists them (`ParameterList`), for mapping
+    /// automation envelopes to the plug-in's own parameter ids.
+    params: std.ArrayList(Param) = .empty,
+
+    /// One `ParameterList` entry: Live's `ParameterId` is the plug-in's own id (VST3 ParamID, AU
+    /// parameter id; VST2: the parameter index), automated through `target`. Values (Manual,
+    /// envelopes) are normalised 0..1, like 3DAW's.
+    pub const Param = struct { id: u32 = 0, name: []const u8 = "", target: []const u8 = "" };
 
     pub fn hasId(d: *const DevX) bool {
         return switch (d.format) {
@@ -108,6 +118,38 @@ pub fn field(d: *DevX, rel: []const []const u8, value: ?[]const u8, text: []cons
         d.vst3[i] = int32(value);
         d.vst3_fields |= @as(u4, 1) << i;
     }
+}
+
+/// D130: what `field` cannot see (it gets only `Value`): the `Id` of automation targets and the
+/// parameter list. `id_attr` = the element's `Id` attribute. Strings point into the XML.
+pub fn paramField(ar: std.mem.Allocator, d: *DevX, rel: []const []const u8, value: ?[]const u8, id_attr: ?[]const u8) std.mem.Allocator.Error!void {
+    const R = rel.len;
+    if (R == 2 and eq(rel[0], "On") and eq(rel[1], "AutomationTarget")) {
+        d.on_target = id_attr orelse "";
+        return;
+    }
+    if (R < 2 or !eq(rel[0], "ParameterList")) return;
+    if (d.format == .none) return; // a Live built-in's list is not a plug-in's
+    if (R == 2) {
+        if (std.mem.startsWith(u8, rel[1], "Plugin") and std.mem.endsWith(u8, rel[1], "Parameter")) try d.params.append(ar, .{});
+        return;
+    }
+    if (d.params.items.len == 0) return;
+    const p = &d.params.items[d.params.items.len - 1];
+    if (R == 3 and eq(rel[2], "ParameterId")) {
+        p.id = int32(value);
+    } else if (R == 3 and eq(rel[2], "ParameterName")) {
+        p.name = value orelse "";
+    } else if (R == 4 and eq(rel[2], "ParameterValue") and eq(rel[3], "AutomationTarget")) {
+        p.target = id_attr orelse "";
+    }
+}
+
+/// D130: the plug-in parameter id automated by `target`, or null.
+pub fn paramOf(d: *const DevX, target: []const u8) ?*const DevX.Param {
+    if (target.len == 0) return null;
+    for (d.params.items) |*p| if (p.target.len > 0 and eq(p.target, target)) return p;
+    return null;
 }
 
 fn eq(a: []const u8, b: []const u8) bool {

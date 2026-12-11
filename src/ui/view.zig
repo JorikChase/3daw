@@ -353,6 +353,8 @@ pub const Target = union(enum) {
     clip_gain: Id, // audio clip: its gain line
     // Live-style headers (live_hdr_ui): fold triangle, view switch (I/O S R M), I/O row, clip bar gain slider
     lane_fold: Id,
+    /// D130: a frozen track's lane (drawn iced, as Live; for the UI tree only, never hit).
+    frozen: Id,
     view_switch: u8,
     track_io: Id,
     clip_gain_bar: Id,
@@ -1505,6 +1507,7 @@ pub const View = struct {
         while (i > 0) {
             i -= 1;
             const n = v.nodes.items[i];
+            if (n.target == .frozen) continue; // a marker, not a control
             if (n.rect.contains(x, y) and n.clip.contains(x, y)) return n.target;
         }
         return .none;
@@ -2838,6 +2841,7 @@ pub const View = struct {
         }
         @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
         piano.emitArrangeClips(v, e, L, p, tr, i);
+        if (tr.freeze.media != 0) emitFrozen(v, e, L, p, tr, lane);
         shaper.emitTrackLanes(v, e, L, p, tr, i, row);
         if (L.hdr_right) live_hdr.emitHeaderRight(v, e, L, p, tr, i, row, sel_t) else { // D117
             v.emitHeader(e, L, tr, i, row, sel_t);
@@ -2846,6 +2850,23 @@ pub const View = struct {
         }
         automation.emitTrack(v, e, L, p, tr, i, row);
         @import("takes_ui.zig").emitTrack(v, e, L, p, tr, i, row);
+    }
+
+    /// D130: Live draws a frozen track's clips iced over (light blue, the clips still visible
+    /// below) and leaves its devices greyed: the same here, over the frozen audio's span (the
+    /// clips it replaces) on the main lane.
+    pub const frozen_ice = tk.rgba(150, 205, 255, 90);
+    fn emitFrozen(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *const core.Track, lane: Rect) void {
+        const m = p.findMedia(tr.freeze.media) orelse return;
+        const secs = @as(f64, @floatFromInt(m.frames)) / m.sample_rate;
+        const len = core.time.sampleToTick(secs * p.sample_rate, p.tempo_bpm, p.sample_rate);
+        const x0 = v.tickToX(L, tr.freeze.start);
+        const x1 = v.tickToX(L, tr.freeze.start + len);
+        const r = Rect{ .x = x0, .y = lane.y, .w = @max(1, x1 - x0), .h = lane.h - 1 / v.scale };
+        e.rect(r.intersect(L.lanes), frozen_ice, 0, L.lanes);
+        // the iced edge Live draws along the top of a frozen clip
+        e.rect((Rect{ .x = r.x, .y = r.y, .w = r.w, .h = 2 }).intersect(L.lanes), tk.rgba(190, 228, 255, 200), 0, L.lanes);
+        v.node(.{ .frozen = tr.id }, r, L.lanes);
     }
 
     fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: usize, row: Rect, sel: bool) void {
