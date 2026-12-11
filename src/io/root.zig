@@ -18,12 +18,15 @@ pub const aaf = @import("aaf.zig");
 /// D111: AIFF and FLAC writers (render dialog).
 pub const pcm_out = @import("pcm_out.zig");
 pub const mp3 = @import("mp3.zig");
+/// D120: find missing media again (fingerprints, folder search, matching).
+pub const media_search = @import("media_search.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
 
 test {
     _ = wav;
+    _ = media_search;
     _ = media;
     _ = project_file;
     _ = summary;

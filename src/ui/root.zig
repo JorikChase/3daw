@@ -15,6 +15,8 @@ pub const view = @import("view.zig");
 pub const render = @import("render_ui.zig");
 /// D119 crash recovery dialog.
 pub const recovery = @import("recovery_ui.zig");
+/// D120 missing media dialog.
+pub const missing = @import("missing_ui.zig");
 /// R14 §6 renderer primitives (shapes, plots, arcs, 7-segment, LED bars).
 pub const prim = @import("prim.zig");
 /// R22 Liquid Glass: glass shapes, toggle, slider bubble (Kind.glass; docs/research/R22-liquid-glass.md).

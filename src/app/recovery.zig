@@ -35,6 +35,10 @@ pub const manifest_name = "manifest.json";
 pub const lock_name = "lock";
 pub const media_dir = "media";
 
+/// Crash tests (app/test_hooks.zig): called at "snapshot" between the step files and the
+/// manifest.
+pub var hook: ?*const fn ([]const u8) void = null;
+
 extern "c" fn flock(fd: c_int, op: c_int) c_int;
 const LOCK_EX = 2;
 const LOCK_NB = 4;
@@ -235,6 +239,7 @@ pub fn write(gpa: std.mem.Allocator, io: Io, s: *Snapshot) !void {
             m.copied = true;
         }
     }
+    if (hook) |h| h("snapshot");
     const mj = try std.json.Stringify.valueAlloc(gpa, s.manifest, .{});
     defer gpa.free(mj);
     try writeAtomic(s.dir, manifest_name, mj);

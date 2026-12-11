@@ -50,6 +50,16 @@ pub const Summaries = struct {
         s.map.clearRetainingCapacity();
     }
 
+    /// D120: drop one media's summary (its file was relinked or replaced); rebuilt by `sync`.
+    pub fn forget(s: *Summaries, id: core.MediaId) void {
+        const kv = s.map.fetchRemove(id) orelse return;
+        const e = kv.value;
+        if (e.thread) |t| t.join();
+        if (!e.failed) e.sum.deinit(s.gpa);
+        s.gpa.free(e.onsets);
+        s.gpa.destroy(e);
+    }
+
     /// Start builds for media the project has and the cache does not (import, open, takes).
     /// Buffers in a MediaStore are immutable and outlive the build (stores are freed only after
     /// `reset`/`deinit`).

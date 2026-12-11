@@ -1,0 +1,197 @@
+{
+ "part": "missing-media",
+ "date": "2026-12-11",
+ "passed": 20,
+ "total": 20,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "fingerprints.saved",
+   "pass": true,
+   "detail": "5 media with size + quick hash in project.json"
+  },
+  {
+   "step": "open",
+   "id": "dialog.shown",
+   "pass": true,
+   "detail": "{\"visible\": true, \"missing\": 5, \"found\": 2, \"plugins\": 1, \"searching\": false, \"files_seen\": 6}"
+  },
+  {
+   "step": "open",
+   "id": "listed",
+   "pass": true,
+   "detail": "5 rows: ['media/0001-kick.wav', 'media/0002-vox.wav', 'media/0003-pad.wav', 'media/0004-fx.wav', 'media/0005-snare.wav']"
+  },
+  {
+   "step": "open",
+   "id": "plugin.missing",
+   "pass": true,
+   "detail": "[{\"device\": 8, \"track\": 2, \"name\": \"Ghost Synth\", \"format\": \"clap\", \"uid\": \"com.example.not-installed\", \"state\": \"plugins/ghost.bin\"}]"
+  },
+  {
+   "step": "kick",
+   "id": "auto.hash",
+   "pass": true,
+   "detail": "found by hash: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/old/bounces/0001-kick.wav"
+  },
+  {
+   "step": "vox",
+   "id": "auto.renamed",
+   "pass": true,
+   "detail": "found by hash: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/home/Music/lead vocal FINAL.wav"
+  },
+  {
+   "step": "pad",
+   "id": "choose",
+   "pass": true,
+   "detail": "choose, candidates ['/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/libA/pad.wav', '/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/libB/pad.wav']"
+  },
+  {
+   "step": "fx",
+   "id": "still.missing",
+   "pass": true,
+   "detail": "not near the project"
+  },
+  {
+   "step": "snare",
+   "id": "still.missing",
+   "pass": true,
+   "detail": "only a renamed copy with another name"
+  },
+  {
+   "step": "open",
+   "id": "offline.clips",
+   "pass": true,
+   "detail": "clips marked offline: ['pad', 'fx', 'snare']"
+  },
+  {
+   "step": "open",
+   "id": "plays",
+   "pass": true,
+   "detail": "the engine runs with offline clips (silence)"
+  },
+  {
+   "step": "pad",
+   "id": "next",
+   "pass": true,
+   "detail": "› shows candidate 2 of 2"
+  },
+  {
+   "step": "pad",
+   "id": "use",
+   "pass": true,
+   "detail": "found: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/libB/pad.wav"
+  },
+  {
+   "step": "fx",
+   "id": "search.folder",
+   "pass": true,
+   "detail": "found by hash: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/external drive/Projects/2025/stems/0004-fx.wav"
+  },
+  {
+   "step": "snare",
+   "id": "locate",
+   "pass": true,
+   "detail": "found: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/backup/snare (copy).wav; copied back as media/0005-snare.wav"
+  },
+  {
+   "step": "kick",
+   "id": "replace",
+   "pass": true,
+   "detail": "{\"id\": 1, \"path\": \"media/0001-clap.wav\", \"sample_rate\": 48000, \"channels\": 1, \"frames\": 7000, \"bytes\": 14044, \"hash\": 9669206927915325261}"
+  },
+  {
+   "step": "done",
+   "id": "none.missing",
+   "pass": true,
+   "detail": "missing_media 0, missing_plugins 1"
+  },
+  {
+   "step": "reopen",
+   "id": "clean",
+   "pass": true,
+   "detail": "media rows 0, plug-ins [{\"device\": 8, \"track\": 2, \"name\": \"Ghost Synth\", \"format\": \"clap\", \"uid\": \"com.example.not-installed\", \"state\": \"plugins/ghost.bin\"}]"
+  },
+  {
+   "step": "robust",
+   "id": "bad.file.refused",
+   "pass": true,
+   "detail": "media_missing: NotWav"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Automatic search covers the project folder (depth 8) and its parent (4), the samples library, recent file-dialog folders, ~/Music, ~/Desktop and ~/Downloads (6).",
+  "A match needs the name (or 3DAW's `NNNN-` name) plus size/length, or the size + quick hash alone (renamed files). Ties are never auto-relinked.",
+  "Found files are copied into the project's media folder, so there is no separate Collect and Save: 3DAW projects never reference files outside their folder."
+ ],
+ "shots": [
+  "01-dialog-after-auto-search.png",
+  "02-offline-clips.png",
+  "03-pad-candidate-2.png",
+  "04-all-found.png",
+  "05-arrangement-relinked.png",
+  "06-reopened.png"
+ ],
+ "data": {
+  "plugin_placeholder_nodes": [],
+  "matrix": [
+   {
+    "case": "moved deeper next to the project",
+    "action": "Automatic search",
+    "expect": "relinked by hash",
+    "pass": true
+   },
+   {
+    "case": "renamed into ~/Music",
+    "action": "Automatic search (user library)",
+    "expect": "relinked by hash despite the new name",
+    "pass": true
+   },
+   {
+    "case": "gone; two look-alikes near the project",
+    "action": "Search lists both; ‹ › then Use",
+    "expect": "the chosen one relinked",
+    "pass": true
+   },
+   {
+    "case": "moved to another drive/folder",
+    "action": "Search Folder… (recursive)",
+    "expect": "relinked by hash",
+    "pass": true
+   },
+   {
+    "case": "renamed copy elsewhere",
+    "action": "Locate… that file",
+    "expect": "relinked, copied into the project under its own name",
+    "pass": true
+   },
+   {
+    "case": "a different file wanted",
+    "action": "Replace…",
+    "expect": "media points at the new file (name, length); project unsaved",
+    "pass": true
+   },
+   {
+    "case": "plug-in not installed",
+    "action": "placeholder device",
+    "expect": "passes audio, state file kept through saves",
+    "pass": true
+   },
+   {
+    "case": "a damaged file chosen",
+    "action": "Replace…",
+    "expect": "refused, media unchanged",
+    "pass": true
+   }
+  ],
+  "wall_seconds": 9.2,
+  "app_log_tail": "re (copy).wav\ninfo: Relinked snare (copy).wav\ninfo: missing: media 1 replaced from /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/other/clap.wav\ninfo: Replaced with clap.wav\ninfo: job project_save started\ninfo: recovery: saved, backup cleared\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/Song.3daw\ninfo: 3DAW d91ff8f-20261211 starting; macOS 26.6.2; pid 1678\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.538 (build 538); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\nwarning: plugin Ghost Synth (com.example.not-installed) not loaded: NotInCatalog\nwarning: missing: 0 audio file(s) and 1 plug-in(s) not found for /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/Song.3daw\nwarning: 1 plug-in(s) not installed: their devices pass audio through and keep their settings\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-missing-media-jwrhlrdu/work/Song.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

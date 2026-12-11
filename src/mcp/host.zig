@@ -168,6 +168,14 @@ pub const ProjectStatus = struct {
     /// When the last backup was written (ms since the epoch; 0 = none yet) and how many so far.
     backup_ms: i64 = 0,
     backups: u64 = 0,
+    /// The last backup could not be written (read-only or full disk); it is retried.
+    backup_failing: bool = false,
+    /// Cost of the last backup: UI-thread time (cloning) and worker time (JSON, fsync, rename).
+    backup_build_us: u64 = 0,
+    backup_write_ms: f64 = 0,
+    /// D120: media whose file was not found (their clips are offline) and plug-ins not installed.
+    missing_media: u32 = 0,
+    missing_plugins: u32 = 0,
     /// A crashed session's unsaved work waiting for recover / discard.
     offer: ?struct { name: []const u8, saved_ms: i64, undo_steps: u32 } = null,
 };
@@ -313,6 +321,17 @@ pub const LiveRequest = union(enum) {
     overdub: ?bool,
     /// Live's Session Record button (scene: where to start looking for free slots).
     session_record: ?core.Id,
+};
+
+/// D120 `media_missing`: list | search (folder, or automatic) | locate | replace | pick | open |
+/// close | recheck. Strings live in the job arena.
+pub const MissingRequest = struct {
+    op: []const u8 = "list",
+    media: ?core.MediaId = null,
+    path: ?[]const u8 = null,
+    folder: ?[]const u8 = null,
+    index: ?usize = null,
+    wait: bool = false,
 };
 
 pub const ThemeRequest = union(enum) {
@@ -477,6 +496,8 @@ pub const Host = struct {
         screenshot: *const fn (*anyopaque, arena: std.mem.Allocator, node: ?[]const u8) anyerror![]u8,
         /// D59 themes: list / get / set / patch; writes one JSON value.
         theme: *const fn (*anyopaque, ThemeRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
+        /// D120 missing media; writes one JSON value.
+        media_missing: *const fn (*anyopaque, MissingRequest, *Stringify) anyerror!void,
         live: *const fn (*anyopaque, LiveRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
     };
 
@@ -649,6 +670,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "screenshot")) return error.Unsupported;
                 return self(p).screenshot(a, node);
             }
+            fn media_missing(p: *anyopaque, r: MissingRequest, s: *Stringify) anyerror!void {
+                if (!@hasDecl(T, "mediaMissing")) return error.Unsupported;
+                return self(p).mediaMissing(r, s);
+            }
             fn theme(p: *anyopaque, r: ThemeRequest, a: std.mem.Allocator, s: *Stringify) anyerror!void {
                 if (!@hasDecl(T, "theme")) return error.Unsupported;
                 return self(p).theme(r, a, s);
@@ -699,6 +724,7 @@ pub const Host = struct {
                 .typeText = typeText,
                 .screenshot = screenshot,
                 .theme = theme,
+                .media_missing = media_missing,
                 .live = live,
             };
         };
@@ -769,6 +795,7 @@ pub const Request = union(enum) {
     type_text: []const u8,
     screenshot: ?[]const u8,
     theme: ThemeRequest,
+    media_missing: MissingRequest,
     live: LiveRequest,
 };
 
@@ -1056,6 +1083,7 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
             try s.write(.{ .ok = true, .typed = t.len });
         },
         .theme => |r| try h.theme(p, r, job.arena, s),
+        .media_missing => |r| try h.media_missing(p, r, s),
         .live => |r| try h.live(p, r, job.arena, s),
         .screenshot => unreachable,
     }

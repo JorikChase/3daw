@@ -45,7 +45,7 @@ const P = core.project;
 
 // ---- JSON mirror (plain data, slices instead of ArrayLists, strings instead of Name)
 
-const MediaJ = struct { id: core.MediaId, path: []const u8, sample_rate: f64, channels: u8, frames: u64 };
+const MediaJ = struct { id: core.MediaId, path: []const u8, sample_rate: f64, channels: u8, frames: u64, bytes: u64 = 0, hash: u64 = 0 };
 const ClipJ = struct {
     id: core.Id,
     name: []const u8 = "",
@@ -330,7 +330,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const ms = try a.alloc(MediaJ, p.media.items.len);
-    for (p.media.items, ms) |*m, *o| o.* = .{ .id = m.id, .path = m.path.slice(), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames };
+    for (p.media.items, ms) |*m, *o| o.* = .{ .id = m.id, .path = m.path.slice(), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames, .bytes = m.bytes, .hash = m.hash };
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
@@ -397,7 +397,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     };
     errdefer p.deinit(gpa);
     try p.media.ensureTotalCapacity(gpa, f.media.len);
-    for (f.media) |m| p.media.appendAssumeCapacity(.{ .id = m.id, .path = core.Name.from(m.path), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames });
+    for (f.media) |m| p.media.appendAssumeCapacity(.{ .id = m.id, .path = core.Name.from(m.path), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames, .bytes = m.bytes, .hash = m.hash });
     try p.tracks.ensureTotalCapacity(gpa, f.tracks.len);
     for (f.tracks) |t| {
         var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .role = t.role, .parent = t.parent, .xfade = t.xfade, .monitor = t.monitor };

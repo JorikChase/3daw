@@ -276,7 +276,12 @@ pub const PluginCtl = struct {
     pub fn saveStates(c: *PluginCtl, e: *engine.Engine, p: *const core.Project, folder: []const u8, out: *std.ArrayList(StateChange)) !void {
         for (p.tracks.items) |t| for (t.devices.items) |d| {
             if (d.kind != .plugin) continue;
-            const inst = e.pluginInstance(d.id) orelse continue;
+            const inst = e.pluginInstance(d.id) orelse {
+                // D120: a plug-in that is not running (not installed here) keeps the state it
+                // was saved with; Save As carries that file to the new folder
+                keepState(c, d.plugin.state_path.slice(), folder);
+                continue;
+            };
             const blob = inst.getState(c.gpa) catch continue;
             defer c.gpa.free(blob);
             const h = std.hash.Wyhash.hash(0x3da3, blob);
@@ -288,6 +293,16 @@ pub const PluginCtl = struct {
             try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = abs, .data = blob });
             if (!std.mem.eql(u8, d.plugin.state_path.slice(), rel)) try out.append(c.gpa, .{ .device = d.id, .path = core.Name.from(rel) });
         };
+    }
+
+    fn keepState(c: *PluginCtl, rel: []const u8, folder: []const u8) void {
+        if (rel.len == 0 or std.mem.eql(u8, std.mem.trimEnd(u8, folder, "/"), std.mem.trimEnd(u8, c.folder, "/"))) return;
+        var sb: [std.fs.max_path_bytes]u8 = undefined;
+        var db: [std.fs.max_path_bytes]u8 = undefined;
+        const src = std.fmt.bufPrint(&sb, "{s}/{s}", .{ c.folder, rel }) catch return;
+        const dst = std.fmt.bufPrint(&db, "{s}/{s}", .{ folder, rel }) catch return;
+        const cwd = Io.Dir.cwd();
+        cwd.copyFile(src, cwd, dst, c.io, .{ .make_path = true, .replace = true }) catch |e| std.log.warn("plugin state {s} not copied: {t}", .{ src, e });
     }
 
     /// Shared session: states go through `Session.addBlob` (BLAKE3, `plugins/<hash>.bin`,

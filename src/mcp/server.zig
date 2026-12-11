@@ -930,6 +930,19 @@ const hand_tools = [_]Hand{
             return .{ .type_text = a.text };
         }
     }.f),
+    hand("media_missing", "Missing media", "D120: audio files of the project that were not found (their clips play silence and show offline) and plug-ins not installed. op: list (default) | search (in `folder`, or automatic: project folder and around it, samples library, recent folders, ~/Music, ~/Desktop, ~/Downloads; `wait` returns when done) | locate (`media` + `path`: that file is this media, copied into the project) | replace (`media` + `path`: another file in its place, any name or length) | pick (`media` + `index`: use that search candidate) | open / close (the dialog) | recheck (look again, e.g. after files came back). Unambiguous matches (same hash, or one best match by size / length) are relinked automatically; several candidates are listed for a pick. Returns {searching, files_seen, media:[{media, path, state: missing|choose|found, found, by, candidates:[{path, by: hash|size|length|name, score}]}], offline, plugins:[...]}.", struct {
+        op: []const u8 = "list",
+        media: ?u32 = null,
+        path: ?[]const u8 = null,
+        folder: ?[]const u8 = null,
+        index: ?u32 = null,
+        wait: bool = false,
+        pub const docs = .{ .op = "list | search | locate | replace | pick | open | close | recheck", .media = "Media id (locate, replace, pick).", .path = "Audio file (locate, replace).", .folder = "search: folder to search recursively; omitted = automatic search.", .index = "pick: candidate index (0 = best).", .wait = "search / recheck: return when the search has finished." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .media_missing = .{ .op = a.op, .media = a.media, .path = a.path, .folder = a.folder, .index = if (a.index) |i| i else null, .wait = a.wait } };
+        }
+    }.f),
     hand("ui_theme_list", "List themes", "D59 themes in design/themes (plus the built-in Studio Dark/Light): [{id, name, current}]. Classic (Live-style) is the default look (D77, D122); every look is in the top bar's workspace menu (ui_click transport.layouts, then Look: …) and in ⇧Space (Look: <name>), or ui_theme_set.", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .{ .theme = .list };

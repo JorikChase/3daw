@@ -41,11 +41,14 @@ const Worker = struct {
     err: ?anyerror = null,
     gpa: std.mem.Allocator,
     io: Io,
+    write_ns: i96 = 0,
 
     fn run(w: *Worker) void {
+        const t0 = Io.Timestamp.now(w.io, .awake).nanoseconds;
         rec.write(w.gpa, w.io, &w.snap) catch |e| {
             w.err = e;
         };
+        w.write_ns = Io.Timestamp.now(w.io, .awake).nanoseconds - t0;
         w.done.store(true, .release);
     }
 
@@ -79,6 +82,10 @@ pub const State = struct {
     snapshots: u64 = 0,
     last_ms: i64 = 0,
     warned: bool = false,
+    /// The last attempt failed (status `backup_failing`).
+    failing: bool = false,
+    build_us: u64 = 0,
+    write_ms: f64 = 0,
     /// A crashed session's snapshot waiting for an answer.
     offer: ?rec.Found = null,
     offer_shown: bool = false,
@@ -117,7 +124,10 @@ pub fn init(app: *App, root: ?[]const u8) void {
             _ = std.c.rename(old, moved);
             s.lock_fd = rec.lock(dir) catch -1;
         } else s.lock_fd = fd;
-    } else |e| std.log.warn("recovery: no lock in {s} ({t}); crash recovery is off", .{ dir, e });
+    } else |e| {
+        std.log.warn("recovery: no lock in {s} ({t}); crash recovery is off", .{ dir, e });
+        app.sayWarn("Crash recovery is off: its folder is not writable ({t})", .{e});
+    }
     if (s.lock_fd < 0) {
         app.gpa.free(dir);
         return;
@@ -222,12 +232,19 @@ fn warnOnce(app: *App, e: anyerror) void {
     if (app.rec.warned) return;
     app.rec.warned = true;
     std.log.warn("recovery: backup not written ({t})", .{e});
+    app.sayWarn("Backup of unsaved work failed ({t}); retrying. Save to be safe.", .{e});
 }
 
 fn finish(app: *App, w: *Worker) void {
     const s = &app.rec;
     defer w.destroy();
-    if (w.err) |e| return warnOnce(app, e);
+    s.write_ms = @as(f64, @floatFromInt(w.write_ns)) / 1e6;
+    if (w.err) |e| {
+        s.failing = true;
+        return warnOnce(app, e);
+    }
+    if (s.failing) std.log.info("recovery: backups are written again", .{});
+    s.failing = false;
     s.warned = false;
     s.written.clearRetainingCapacity();
     for (w.revs) |r| s.written.put(app.gpa, r, {}) catch {};
@@ -301,6 +318,7 @@ fn build(app: *App, sig: Sig) !*Worker {
 
 fn start(app: *App, sig: Sig, now: i96) !void {
     const w = try build(app, sig);
+    app.rec.build_us = @intCast(@divFloor(Io.Timestamp.now(app.io, .awake).nanoseconds - now, 1000));
     errdefer w.destroy();
     app.rec.last_start = now;
     w.thread = try std.Thread.spawn(.{}, Worker.run, .{w});
@@ -356,6 +374,7 @@ pub fn answer(app: *App, a: Answer) !void {
         },
         .recover => {
             try restore(app, &f);
+            @import("test_hooks.zig").hit("recover");
             // our own snapshot now holds it all: only then the crashed one goes
             flushNow(app) catch |e| {
                 std.log.warn("recovery: recovered, but the new backup failed ({t}); the old one is kept", .{e});
@@ -472,6 +491,11 @@ pub fn mcpStatus(app: *const App) mcp.host.ProjectStatus {
         .backup_current = upToDate(app),
         .backup_ms = s.last_ms,
         .backups = s.snapshots,
+        .backup_failing = s.failing,
+        .backup_build_us = s.build_us,
+        .backup_write_ms = s.write_ms,
+        .missing_media = @import("missing_ctl.zig").counts(app).media,
+        .missing_plugins = @import("missing_ctl.zig").counts(app).plugins,
     };
     if (s.offer) |*f| out.offer = .{ .name = f.manifest().name, .saved_ms = f.manifest().saved_ms, .undo_steps = @intCast(f.manifest().undo.len) };
     return out;
