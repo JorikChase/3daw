@@ -26,8 +26,11 @@
 //!   envelopes on Live's parameter ids (`ParameterList`, entries added for parameters Live did
 //!   not list) and on/off (`On`, BoolEvents); envelopes the import could not make lanes of are
 //!   written back as they were.
-//! - D130: a frozen track: `Freeze` on, its frozen audio as the freeze sequencer's clip, the
-//!   devices (and their automation) kept behind it, as Live keeps them
+//! - D130: a frozen track goes unfrozen (its devices, clips and plug-in automation: Live plays
+//!   it live) with its frozen audio on a take lane "3DAW freeze", so the rendered audio travels
+//!   with the set without playing over it. Live's own frozen-track layout is not written: no
+//!   set Live saved with a frozen track was available to learn it from, and a guessed one
+//!   (`Freeze` on + a freeze-sequencer clip) crashed Live 12.2.7 while loading
 //! - native devices as Live stand-ins: EQ → EQ Eight (bands 1–8), compressor → Compressor,
 //!   limiter → Limiter, saturator → Saturator, delay → Delay, reverb → Reverb, multiband →
 //!   Multiband Dynamics (main parameters mapped, see `standIn`); shaper, Tune and CLAP plug-ins
@@ -125,7 +128,7 @@ pub const Counts = struct {
     plugin_envelopes: usize = 0,
     /// D130: envelopes the import kept as they were (not lanes), written back.
     kept_envelopes: usize = 0,
-    /// D130: frozen tracks written frozen (their frozen audio in the freeze sequencer).
+    /// D130: frozen tracks written unfrozen with their frozen audio on a take lane.
     frozen_tracks: usize = 0,
     eq_devices: usize = 0,
     /// Native devices written as the matching Live device with mapped parameters.
@@ -582,6 +585,17 @@ const W = struct {
                 const r = try w.trackClips(t, &take_counter);
                 clips = r[0];
                 lanes = r[1];
+                // D130: the frozen audio as one more take lane
+                const fz = try w.freezeClip(t, take_counter);
+                if (fz.len > 0) {
+                    take_counter += 1;
+                    const lane = try w.inst(tmpl.take_lane, &.{
+                        .{ "ID", try w.str("{d}", .{t.playlists.items.len}) },
+                        .{ "NAME", "3DAW freeze" },
+                    }, &.{.{ "CLIPS", fz }});
+                    lanes = if (lanes.len > 0) try std.mem.concat(w.ar, u8, &.{ lanes, "\n", lane }) else lane;
+                    w.report.counts.take_lanes += 1;
+                }
             },
             .group, .ret => {
                 const n = t.clips.items.len + t.midi_clips.items.len;
@@ -605,12 +619,10 @@ const W = struct {
         var slots: []const u8 = "";
         var freeze: []const u8 = "";
         var gslots: []const u8 = "";
-        var frozen: []const u8 = "";
         switch (role) {
             .normal => {
                 slots = try w.slotList(ti, true);
                 freeze = try w.slotList(ti, false);
-                frozen = try w.freezeClip(t);
             },
             .group => gslots = try w.groupSlots(),
             else => {},
@@ -628,11 +640,11 @@ const W = struct {
             .{ "SOLO", boolean(t.solo) },
             .{ "LANES_FOLDED", boolean(!t.show_lanes) },
             .{ "TAKE_COUNTER", try w.str("{d}", .{take_counter}) },
-            .{ "FREEZE", boolean(frozen.len > 0) },
-            .{ "REFREEZE", boolean(frozen.len == 0) },
+            .{ "FREEZE", "false" },
+            .{ "REFREEZE", "true" },
         }, &.{
             .{ "ENVELOPES", envs },
-            .{ "FREEZE_CLIPS", frozen },
+            .{ "FREEZE_CLIPS", "" },
             .{ "SENDS", sends.items },
             .{ "DEVICES", devs },
             .{ "CLIPS", clips },
@@ -1567,11 +1579,16 @@ const W = struct {
         return w.str("{d}", .{x});
     }
 
-    /// D130: a frozen track's frozen audio as the freeze sequencer's clip ("" = not frozen). The
-    /// media starts at `freeze.start` (before 0: the clip starts at 0, further into the file).
-    fn freezeClip(w: *W, t: *const P.Track) ExportError![]const u8 {
+    /// D130: a frozen track's frozen audio as a take-lane clip ("" = not frozen, or a MIDI track,
+    /// whose lanes hold MIDI). The media starts at `freeze.start` (before 0: the clip starts at
+    /// 0, further into the file).
+    fn freezeClip(w: *W, t: *const P.Track, take: usize) ExportError![]const u8 {
         const fz = t.freeze;
         if (fz.media == 0) return "";
+        if (t.kind != .audio) {
+            try w.line("\"{s}\": frozen MIDI track written unfrozen (Live plays its instrument); its frozen audio is not in the set", .{t.name.slice()});
+            return "";
+        }
         const m = w.p.findMedia(fz.media) orelse {
             try w.line("\"{s}\": frozen, but its frozen audio is not in the project; written unfrozen", .{t.name.slice()});
             return "";
@@ -1587,10 +1604,11 @@ const W = struct {
         if (offset >= m.frames) return "";
         const secs = @as(f64, @floatFromInt(m.frames - offset)) / rate;
         const cl: P.Clip = .{ .id = 0, .name = t.name, .media = fz.media, .start = start, .length = @max(1, time.quarters(secs * k)), .offset = offset };
-        const xml = try w.audioClip(t, &cl, 0, 0);
+        const xml = try w.audioClip(t, &cl, 0, take);
         if (xml.len == 0) return "";
         w.report.counts.audio_clips -= 1;
         w.report.counts.frozen_tracks += 1;
+        try w.line("\"{s}\": frozen here; written unfrozen (Live plays its devices), its frozen audio on the take lane \"3DAW freeze\"", .{t.name.slice()});
         return xml;
     }
 
@@ -2562,7 +2580,7 @@ test "D130: plug-ins made here get a parameter list for their automation; curves
     try testing.expectEqual(@as(u32, 0x80000001), bt.auto_lanes.items[0].addr.param);
 }
 
-test "D130: a frozen track goes frozen, its frozen audio in the freeze sequencer, its devices kept" {
+test "D130: a frozen track goes unfrozen with its devices, its frozen audio on a take lane" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2576,33 +2594,42 @@ test "D130: a frozen track goes frozen, its frozen audio in the freeze sequencer
     _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = 8 * q } });
     _ = try p.apply(gpa, .{ .add_plugin = .{ .track = t, .format = .au, .uid = Name.from("aufx:dely:appl"), .name = Name.from("AUDelay") } });
     _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Dry") } });
-    _ = try p.apply(gpa, .{ .set_track_freeze = .{ .track = t, .media = 2, .start = 0 } });
+    _ = try p.apply(gpa, .{ .set_track_freeze = .{ .track = t, .media = 2, .start = 4 * q } });
     const refs = [_]MediaRef{ .{ .abs = "/p/media/0001-take.wav", .rel = "media/0001-take.wav", .exists = true }, .{ .abs = "/p/media/0002-Synth freeze.wav", .rel = "media/0002-Synth freeze.wav", .exists = true } };
     var out = try render(gpa, &p, .{ .media = &refs });
     defer gpa.free(out.xml);
     defer out.report.deinit();
     const x = out.xml;
     try testing.expectEqual(@as(usize, 1), out.report.counts.frozen_tracks);
+    try testing.expectEqual(@as(usize, 1), out.report.counts.audio_clips); // the take, not the freeze
     const tracks = try elementsOf(a, x, "AudioTrack");
     try testing.expectEqual(@as(usize, 2), tracks.len);
     const fz = tracks[0];
-    try testing.expect(std.mem.indexOf(u8, fz, "<Freeze Value=\"true\"") != null);
-    try testing.expect(std.mem.indexOf(u8, fz, "<NeedArrangerRefreeze Value=\"false\"") != null);
-    // the main sequencer keeps the clip, the freeze sequencer plays the frozen file from 0 for 8 s
+    // never Live's frozen layout (a guessed one crashed Live): unfrozen, freeze sequencer empty
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, x, "<Freeze Value=\"true\""));
     const seq = fz[std.mem.indexOf(u8, fz, "<FreezeSequencer>").?..std.mem.indexOf(u8, fz, "</FreezeSequencer>").?];
-    const clip = (try elementsOf(a, seq, "AudioClip"))[0];
-    try testing.expect(std.mem.indexOf(u8, clip, "0002-Synth freeze.wav") != null);
-    try testing.expectEqualStrings("0", attrAfter(clip, "<AudioClip Id=\"0\" Time=\"").?);
-    try testing.expectEqualStrings("16", attrAfter(clip, "<CurrentEnd Value=\"").?); // 8 s at 120 BPM
-    try testing.expect(std.mem.indexOf(u8, fz[0..std.mem.indexOf(u8, fz, "<FreezeSequencer>").?], "0001-take.wav") != null);
+    try testing.expect(std.mem.indexOf(u8, seq, "<AudioClip ") == null);
+    // the devices and the main clip play; the frozen file sits on the take lane "3DAW freeze"
     try testing.expect(std.mem.indexOf(u8, fz, "<AuPluginDevice") != null);
-    // the other track is not frozen and its freeze sequencer is empty
-    try testing.expect(std.mem.indexOf(u8, tracks[1], "<Freeze Value=\"false\"") != null);
-    try testing.expect(std.mem.indexOf(u8, tracks[1], "freeze.wav") == null);
-    // the set still imports (frozen audio is not imported as a clip)
+    const lanes = fz[std.mem.indexOf(u8, fz, "<TakeLanes>").?..std.mem.lastIndexOf(u8, fz, "</TakeLanes>").?];
+    try testing.expect(std.mem.indexOf(u8, lanes, "<Name Value=\"3DAW freeze\"") != null);
+    const clip = (try elementsOf(a, lanes, "AudioClip"))[0];
+    try testing.expect(std.mem.indexOf(u8, clip, "0002-Synth freeze.wav") != null);
+    try testing.expectEqualStrings("4", attrAfter(clip, "<CurrentStart Value=\"").?);
+    try testing.expectEqualStrings("20", attrAfter(clip, "<CurrentEnd Value=\"").?); // 8 s at 120 BPM
+    // Live 12.2 refuses a sample's SourceContext with a <Value /> wrapper (the set is "corrupt")
+    try testing.expect(std.mem.indexOf(u8, clip, "<SourceContext />") != null);
+    var found = false;
+    for (out.report.lines) |l| found = found or std.mem.indexOf(u8, l, "written unfrozen") != null;
+    try testing.expect(found);
+    // the set imports again: the take plays, the frozen audio comes back as a playlist
     var back = try als.importAlsBytes(gpa, testing.io, x, "/nope/b.als", "/nope/b.3daw", .{ .media = .locate_only });
     defer back.deinit(gpa);
-    try testing.expectEqual(@as(usize, 1), back.project.tracks.items[0].clips.items.len);
+    const bt = &back.project.tracks.items[0];
+    try testing.expectEqual(@as(usize, 1), bt.playlists.items.len);
+    var main_clips: usize = 0;
+    for (bt.clips.items) |c| main_clips += @intFromBool(c.lane == P.none);
+    try testing.expectEqual(@as(usize, 1), main_clips);
 }
 
 test "D100: a Live device 3DAW lacks survives als → 3daw → als as Live's own XML, ids renumbered" {

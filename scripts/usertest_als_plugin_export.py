@@ -11,8 +11,9 @@ plug-in catalog; no window, nothing comes to the front; Ableton Live is not touc
      and the envelopes that automate them. Ids Live regenerates are not compared: pointee ids
      are matched by where they are used, event/list ids are ignored, values compare as f32.
      State chunks are compared as bytes after decoding (Live may store them zipped).
-  3. Freeze the plug-in track with the most automation and export again: the track is frozen in
-     the set (Freeze on, the frozen file in its freeze sequencer), its devices still there.
+  3. Freeze the plug-in track with the most automation and export again: the track goes to Live
+     unfrozen (its devices and automation play), its frozen file on a take lane "3DAW freeze"
+     (Live's own frozen layout is not written: a guessed one crashed Live).
 
 Part 2 is done in Live by hand through LiveBridge (background only, scratch copies only) and
 recorded as JSON; `--live live.json` merges it into the report:
@@ -144,12 +145,14 @@ def diff_sets(a_path, b_path):
 
 
 def frozen_track(path, n):
-    """The n-th track of a set: Freeze flag, freeze sequencer clips (their files), devices."""
+    """The n-th track of a set: Freeze flag, freeze-sequencer clips, the "3DAW freeze" take
+    lane's clips (their files), devices."""
     tr = list(load(path).find("LiveSet/Tracks"))[n]
     fs = tr.find("DeviceChain/FreezeSequencer/Sample/ArrangerAutomation/Events")
-    clips = [(c.get("Time"), c.find("SampleRef/FileRef/Path").get("Value")) for c in (fs if fs is not None else [])]
+    lane = [ln for ln in tr.findall("TakeLanes/TakeLanes/TakeLane") if ln.find("Name").get("Value") == "3DAW freeze"]
+    clips = [(c.get("Time"), c.find("SampleRef/FileRef/Path").get("Value")) for ln in lane for c in ln.findall("ClipAutomation/Events/AudioClip")]
     devs = tr.find("DeviceChain/DeviceChain/Devices")
-    return {"freeze": tr.find("Freeze").get("Value"), "clips": clips, "devices": [d.tag for d in devs]}
+    return {"freeze": tr.find("Freeze").get("Value"), "freeze_clips": len(fs) if fs is not None else 0, "clips": clips, "devices": [d.tag for d in devs]}
 
 
 # ---------------------------------------------------------------- part 1
@@ -215,8 +218,8 @@ def part1(a):
         media = S.call("project_get")
         S.data["frozen"] = {"track": T["id"], "freeze": fz["freeze"], "clips": len(fz["clips"]), "devices": fz["devices"]}
         S.data["frozen_track_index"] = n
-        ok = fz["freeze"] == "true" and len(fz["clips"]) == 1 and os.path.isfile(fz["clips"][0][1]) and any(x in PLUGIN_TAGS for x in fz["devices"])
-        S.check("freeze", "frozen_in_set", ok, f"track {T['id']}: Freeze={fz['freeze']}, {len(fz['clips'])} freeze clip(s) at {[x[0] for x in fz['clips']]} (file {'on disk' if fz['clips'] and os.path.isfile(fz['clips'][0][1]) else 'MISSING'}), devices {fz['devices']}")
+        ok = fz["freeze"] == "false" and fz["freeze_clips"] == 0 and len(fz["clips"]) == 1 and os.path.isfile(fz["clips"][0][1]) and any(x in PLUGIN_TAGS for x in fz["devices"])
+        S.check("freeze", "frozen_audio_in_set", ok, f"track {T['id']}: written unfrozen (Freeze={fz['freeze']}, {fz['freeze_clips']} freeze-sequencer clips), devices {fz['devices']}, take lane '3DAW freeze' with {len(fz['clips'])} clip at beat {[x[0] for x in fz['clips']]} (file {'on disk' if fz['clips'] and os.path.isfile(fz['clips'][0][1]) else 'MISSING'})")
         S.call("track_unfreeze", track=T["id"])
         crashes = sorted(usertest_lib.crash_reports() - S.crashes0)
         S.check("harness", "no_new_crash_reports", not [x for x in crashes if "3daw-" in os.path.basename(x) and "plughost" not in x], f"{len(crashes)} new crash reports")

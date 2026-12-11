@@ -80,8 +80,12 @@ def neutral(el):
             clear(e)
             ET.SubElement(e, "Value")
         elif e.tag == "SourceContext":
+            # a device's holds a <Value> wrapper; a sample's (SampleRef) is a bare list, and
+            # Live 12.2 refuses a set with a <Value> there ("Unknown class 'Value'")
+            had = e.find("Value") is not None
             clear(e)
-            ET.SubElement(e, "Value")
+            if had:
+                ET.SubElement(e, "Value")
         elif e.tag == "PresetRef":
             clear(e)
         elif e.tag in ("UserName", "Annotation") and e.get("Value") is not None:
