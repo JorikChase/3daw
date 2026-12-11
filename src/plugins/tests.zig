@@ -122,7 +122,9 @@ test "clap: test plugin in process — latency, params, state" {
     try testing.expectEqual(@as(?usize, 64), a.firstAbove(0.001)); // latency == measured delay
     try testing.expectEqual(@as(f32, 0.5), a.l[64]);
 
+    try testing.expect(!inst.edited); // D130: as loaded
     try testing.expect(inst.setParam(1, 0.25)); // normalised: gain 0.5
+    try testing.expect(inst.edited); // a host edit: its state must be read again on save
     const b = try render(gpa, inst, 1024);
     defer b.deinit(gpa);
     // the 64-sample ring still holds the previous render's tail (silence), then gain 0.5
@@ -140,6 +142,7 @@ test "clap: test plugin in process — latency, params, state" {
     var inst2 = try host_m.loadInfo(gpa, testplugInfo(), SR, BLOCK, .{ .offline = true });
     defer inst2.deinit();
     try inst2.setState(st);
+    try testing.expect(inst2.edited); // a new state (the app clears it after the initial restore)
     const st2 = try inst2.getState(gpa);
     defer gpa.free(st2);
     try testing.expectEqualSlices(u8, st, st2);
