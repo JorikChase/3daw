@@ -116,6 +116,8 @@ pub const Counts = struct {
     live_sampler_zones: usize = 0,
     /// D100 live-devices: Live Operators imported as the 3DAW FM synth.
     live_fm: usize = 0,
+    /// D100 live-devices: Live Cabinets imported as a fitted 3DAW EQ.
+    live_cabinets: usize = 0,
     /// D100: Live Compressor / Glue / Delay / Reverb / Limiter / Saturator imported as 3DAW devices.
     builtins_mapped: usize = 0,
     /// VST3/AU plug-ins imported onto group or return tracks.
@@ -1684,6 +1686,26 @@ const Builder = struct {
                 if (pan != t.pan) _ = try b.cmd(.{ .set_track_pan = .{ .track = tid, .pan = pan } });
                 if (bi.mute) _ = try b.cmd(.{ .set_track_mute = .{ .track = tid, .on = true } });
                 if (plug.builtin.utilityLoss(bi)) |what| try b.line("Utility on \"{s}\": {s} not imported", .{ track_name, what });
+            },
+            .cabinet => {
+                // D100 live-devices: Cabinet → a 3DAW EQ with the bands fitted to Live's response
+                const bi = &d.bi;
+                const cab: i64 = @intFromFloat(bi.get("CabinetType") orelse 0);
+                const pos: i64 = @intFromFloat(bi.get("MicrophonePosition") orelse 0);
+                const dyn = (bi.get("MicrophoneTypeSwitch") orelse 0) >= 0.5;
+                const wet = bi.get("DryWet") orelse 1;
+                const pick = plug.builtin.cabinetFit(cab, pos, dyn, wet);
+                const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .eq } });
+                for (pick.fit.bands, 0..) |cb, i| {
+                    _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = .{ .on = true, .kind = cb.kind, .freq_hz = cb.freq, .gain_db = cb.gain, .q = cb.q, .slope_db = cb.slope } } });
+                }
+                // Cabinet outside Dual mode plays mono (measured: no side signal at all): a 96 dB/oct
+                // high cut at 10 Hz on the side channel
+                if ((bi.get("DualMono") orelse 0) < 0.5)
+                    _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(pick.fit.bands.len), .value = .{ .on = true, .kind = .high_cut, .freq_hz = 10, .slope_db = 96, .place = .side } } });
+                if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+                if (!pick.exact) try b.line("Cabinet on \"{s}\": this setting was not measured; imported with the nearest measured one", .{track_name});
+                counts.live_cabinets += 1;
             },
             .compressor, .glue, .delay, .reverb, .limiter, .saturator => {
                 const bi = &d.bi;
