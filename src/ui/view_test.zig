@@ -222,6 +222,62 @@ test "view modes: V global, Shift+V clip override, Alt+V track override (D49)" {
     try testing.expectEqual(@as(?core.ViewMode, null), view.cycleOverride(.spectrogram));
 }
 
+/// D123: one gain gesture sequence (drag, ⇧ fine drag, double-click reset) in a look; the gains
+/// after each step and the gain node's box.
+const Gest = struct { g: [3]f32, box: draw.Rect, glass: usize };
+fn gainGestures(skin: @TypeOf(@as(tk.Tokens, .{}).look.skin), aero: bool) !Gest {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.tok.look.skin = skin;
+    if (aero) f.v.tok.look.aero.backdrop = .daylight;
+    gpa.free(try f.frame(.{}));
+    const clip = f.p.tracks.items[0].clips.items[1].id;
+    try f.click(.{ .clip = clip }, .{});
+    gpa.free(try f.frame(.{}));
+    const tgt: view.Target = .{ .clip_gain_bar = clip };
+    const box = f.v.findNode(tgt).?.rect;
+    const g = f.centre(tgt);
+    var out: [3]f32 = undefined;
+    try drag(&f, g, .{ g[0] - 30, g[1] }, .{});
+    gpa.free(try f.frame(.{}));
+    out[0] = f.p.tracks.items[0].clips.items[1].gain_db;
+    try drag(&f, g, .{ g[0] + 30, g[1] }, .{ .shift = true });
+    gpa.free(try f.frame(.{}));
+    out[1] = f.p.tracks.items[0].clips.items[1].gain_db;
+    // held mid-drag: in the glass looks the bubble is drawn there (one more glass instance)
+    var rest_n: usize = 0;
+    for (f.v.drawList()) |in| rest_n += @intFromBool(draw.kindOf(in.kind) == .glass);
+    try f.ev(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.ev(.{ .pointer_move = .{ .x = g[0] + 10, .y = g[1] } });
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    var glass_n: usize = 0;
+    for (f.v.drawList()) |in| glass_n += @intFromBool(draw.kindOf(in.kind) == .glass);
+    try f.ev(.{ .pointer_up = .{ .x = g[0] + 10, .y = g[1] } });
+    try f.ev(.{ .pointer_down = .{ .x = g[0], .y = g[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
+    gpa.free(try f.frame(.{}));
+    out[2] = f.p.tracks.items[0].clips.items[1].gain_db;
+    return .{ .g = out, .box = box, .glass = glass_n - rest_n };
+}
+
+test "D123: the bubble slider changes only the drawing: clip gain drag, fine drag and reset match Classic in 3die and Aero" {
+    // the clip bar's gain slider (the track headers here are Live-style number fields)
+    const classic = try gainGestures(.studio, false);
+    const die = try gainGestures(.die, false);
+    const aero = try gainGestures(.studio, true);
+    try testing.expectEqual(classic.g, die.g);
+    try testing.expectEqual(classic.g, aero.g);
+    try testing.expectEqual(classic.box, die.box);
+    try testing.expectEqual(classic.box, aero.box);
+    // Classic draws no glass; the glass looks exactly one: the held knob
+    try testing.expectEqual(@as(usize, 0), classic.glass);
+    try testing.expectEqual(@as(usize, 1), die.glass);
+    try testing.expectEqual(@as(usize, 1), aero.glass);
+    try testing.expect(classic.g[0] != 0 and classic.g[1] != classic.g[0] and classic.g[2] == 0);
+}
+
 test "gain/pan drags coalesce and stay in range; double-click resets; delete removes the clip" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 2);

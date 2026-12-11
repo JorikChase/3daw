@@ -115,6 +115,9 @@ pub const PlotData = struct {
     }
 };
 
+/// D123: which slider knob is glass this frame, and how far (0…1 each).
+pub const GlassKnob = struct { rect: Rect = .{}, grow: f32 = 0, glass: f32 = 0 };
+
 pub const Emitter = struct {
     out: []Instance,
     n: usize = 0,
@@ -126,6 +129,9 @@ pub const Emitter = struct {
     /// An outer clip (px) every primitive is also cut to: for a custom painter that clips to its
     /// own rect and would otherwise ignore the area's (the EQ display; polish-3). null = none.
     bound: ?[4]f32 = null,
+    /// D123: the slider knob being dragged (or still turning back to white), so a slider drawn
+    /// in exactly this rect draws its knob as the glass bubble (glass_slider.zig).
+    glass_knob: GlassKnob = .{},
 
     pub fn px(e: *const Emitter, r: Rect) [4]f32 {
         return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };

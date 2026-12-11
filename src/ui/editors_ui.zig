@@ -582,7 +582,7 @@ fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usiz
     _ = skin.readout(e, t, col.x + 6, col.y + 60, 8, std.fmt.bufPrint(&gb, "{d:.1}", .{tr.gain_db}) catch "", t.text_primary, col);
     const gr = Rect{ .x = col.x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
     const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
-    skin.bar(e, t, gr, u, c, col);
+    if (@import("glass_slider.zig").enabled(t)) @import("glass_slider.zig").slider(e, t, gr, u, .{}, col) else skin.bar(e, t, gr, u, c, col); // D123
     v.node(.{ .gain = tr.id }, gr, col);
     const meter_r = mixLower(v, e, tr, col, true).meter;
     const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
@@ -615,6 +615,12 @@ fn crossfaderRow(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const 
     e.text(.micro, "A", col.x + 6, y + 8, t.accent, col);
     e.text(.micro, "B", col.x + col.w - 12, y + 8, t.modulation, col);
     const r = Rect{ .x = col.x + 16, .y = y + 2, .w = col.w - 32, .h = 8 };
+    const hit = Rect{ .x = r.x - 3, .y = r.y - 3, .w = r.w + 6, .h = r.h + 6 };
+    if (@import("glass_slider.zig").enabled(t)) { // D123: the bubble, from the middle
+        @import("glass_slider.zig").slider(e, t, hit, (p.crossfader + 1) / 2, .{ .bipolar = true }, col);
+        v.node(.{ .mix_crossfader = tr.id }, hit, col);
+        return y + 16;
+    }
     e.rect(r, t.surface_inset, 2, col);
     const cx = r.x + r.w / 2;
     e.rect(.{ .x = cx - 0.5, .y = r.y - 1, .w = 1, .h = r.h + 2 }, t.text_dim, 0, col);
@@ -658,6 +664,12 @@ fn mixLower(v: *View, e: *draw.Emitter, tr: *const core.Track, col: Rect, skinne
     const fh = @max(16, col.y + col.h - 6 - y);
     const fr = Rect{ .x = col.x + col.w / 2 - 16, .y = y, .w = 10, .h = fh };
     const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
+    const hit = Rect{ .x = fr.x - 4, .y = fr.y, .w = fr.w + 8, .h = fr.h };
+    if (@import("glass_slider.zig").enabled(t)) { // D123: the bubble, vertical, in the fader's hit box
+        @import("glass_slider.zig").slider(e, t, hit, u, .{ .vertical = true }, col);
+        v.node(.{ .mix_fader = tr.id }, hit, col);
+        return .{ .meter = .{ .x = col.x + col.w / 2 + 2, .y = y, .w = 10, .h = fh } };
+    }
     e.rect(fr, if (skinned) t.look.display_well else t.surface_inset, if (skinned) 0 else 2, col);
     e.rect(.{ .x = fr.x + 1, .y = fr.y + fr.h - (fr.h - 2) * u - 1, .w = fr.w - 2, .h = (fr.h - 2) * u }, tk.withAlpha(t.text_secondary, 160), 0, col);
     const zy = fr.y + fr.h - (fr.h - 2) * ((0 - vw.gain_min) / (vw.gain_max - vw.gain_min)) - 1;

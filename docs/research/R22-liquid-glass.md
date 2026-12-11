@@ -342,8 +342,9 @@ Done on 2026-12-10 (`docs/tests/liquid-glass/report.md` has the screenshots and 
   the generic press overlay no longer covers it. Verified live over MCP (report §1b).
 
 Still open:
-- **Sliders and the rest of the glass UX** (D109): three slider proposals are in the report,
-  rendered per look; none is wired in until Jorik picks one.
+- ~~Sliders~~ **done (D123, 2026-12-11):** proposal A (macOS bubble) in Aero and 3die, every
+  slider widget there; resting knobs plain, the dragged knob glass (report §1c). The rest of the
+  glass UX (panels, buttons) is still not decided.
 - The **held knob** could not be re-measured: the harness's synthetic press did not reach SwiftUI
   in today's runs (measurement and drag sequences), so the knob/bubble profiles stay provisional
   (§4), measured from the one good run of 2026-12-09.

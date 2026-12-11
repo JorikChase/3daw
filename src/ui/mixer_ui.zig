@@ -131,13 +131,19 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
         const r = sendRect(p, row, k, L.headers.w);
         if (r.w < 8) break;
         const sd = sendOf(tr, rt.id);
-        e.rect(r, t.surface_inset, t.radius_sm, clip);
-        if (sd) |s| {
-            const u = std.math.clamp((s.gain_db - send_min) / (send_max - send_min), 0, 1);
-            e.rect(.{ .x = r.x, .y = r.y, .w = r.w * u, .h = r.h }, tk.withAlpha(if (s.pre) t.modulation else t.accent, 160), t.radius_sm, clip);
-        }
         const label = std.fmt.bufPrint(&buf, "{c}", .{'A' + @as(u8, @intCast(@min(k, 25)))}) catch "";
-        e.text(.micro, label, r.x + 2, r.y + 8.5, if (sd != null) t.text_primary else t.text_dim, r.intersect(clip));
+        const gsl = @import("glass_slider.zig");
+        if (gsl.enabled(t)) { // D123: a pre-fader send keeps its modulation colour
+            const u = if (sd) |s| std.math.clamp((s.gain_db - send_min) / (send_max - send_min), 0, 1) else 0;
+            gsl.slider(e, t, r, u, .{ .label = label, .label_color = if (sd != null) t.text_primary else t.text_dim, .color = if (sd != null and sd.?.pre) t.modulation else null, .disabled = sd == null }, clip);
+        } else {
+            e.rect(r, t.surface_inset, t.radius_sm, clip);
+            if (sd) |s| {
+                const u = std.math.clamp((s.gain_db - send_min) / (send_max - send_min), 0, 1);
+                e.rect(.{ .x = r.x, .y = r.y, .w = r.w * u, .h = r.h }, tk.withAlpha(if (s.pre) t.modulation else t.accent, 160), t.radius_sm, clip);
+            }
+            e.text(.micro, label, r.x + 2, r.y + 8.5, if (sd != null) t.text_primary else t.text_dim, r.intersect(clip));
+        }
         v.node(.{ .send = .{ .track = tr.id, .ret = rt.id } }, r, clip);
     }
 }

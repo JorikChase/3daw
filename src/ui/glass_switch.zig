@@ -99,7 +99,8 @@ pub fn drawSwitch(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect)
     const y = r.y + (r.h - sh) / 2;
     var st = style(c.t, z);
     st.clip = e.px(clip);
-    for (c.tg.instances(x, y, st, e.s)) |in| e.push(in);
+    const parts = c.tg.instances(x, y, st, e.s);
+    for (parts.slice()) |in| e.push(in);
     if (c.label.len == 0) return;
     const free = sw - (glass.Toggle.knob_w + 4) * z;
     const lw = e.measure(.micro, c.label);
@@ -219,9 +220,15 @@ test "D109: a held knob grows past the track and carries the rim" {
     var tg: glass.Toggle = .{};
     tg.hold(0.5, 0, false);
     const st = glass.ToggleStyle{ .accent = 0xff3aeef2, .size = 16.0 / 28.0, .grow = 0.6, .rim = 230, .fringe = 150 };
-    const two = tg.instances(0, 0, st, 2);
+    const parts = tg.instances(0, 0, st, 2);
+    const two = parts.slice();
     const knob_h = two[1].uv[1] * 2 / 2; // half height × 2, in pt (scale 2)
     try std.testing.expect(knob_h > 16); // taller than the 16-pt track
     try std.testing.expectEqual(@as(u32, 230), (two[1].kind >> 8) & 255);
     try std.testing.expectEqual(draw.Kind.glass, draw.kindOf(two[1].kind));
+    // at rest the knob is plain instances: no glass pass for a resting switch
+    var rest: glass.Toggle = .{};
+    rest.follow(true, false, 0, false);
+    const rp = rest.instances(0, 0, st, 2);
+    for (rp.slice()) |in| try std.testing.expect(draw.kindOf(in.kind) != .glass);
 }

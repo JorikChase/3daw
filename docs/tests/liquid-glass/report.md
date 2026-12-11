@@ -1,8 +1,8 @@
 # Liquid Glass switch (D109) and slider proposals — test report
 
-2026-12-10 · suite: 99/99 steps, 850/865 tests passed (15 skipped; after §1b) · branches `claude/liquid-glass-2-e342a3` (merged), `claude/glass-drag` (§1b) · research: `docs/research/R22-liquid-glass.md` §9
+2026-12-11 · suite: 101/101 steps, 889/904 tests passed (15 skipped; after §1c) · branches `claude/liquid-glass-2-e342a3`, `claude/glass-drag` (§1b, merged), `claude/glass-slider` (§1c) · research: `docs/research/R22-liquid-glass.md` §9
 
-**For Jorik:** the switch is wired. **Pick a slider** (§4): A, B, C, or none.
+**For Jorik:** the switch is wired (D109) and the slider is wired (D123: proposal A, §1c).
 
 ## 1. What is wired (D109)
 
@@ -93,6 +93,65 @@ Columns in the image: at rest, held, dragged halfway and held. Rows: 3die, 3die 
 visible even at rest, the knob could keep part of its glass (say 40 %): one constant in
 `glass_switch.style`.
 
+## 1c. D123: the bubble slider (proposal A), wired (2026-12-11, `claude/glass-slider`)
+
+Jorik picked **A · macOS bubble** for both the Aero and 3die looks, with 3die's yellow tint. It is
+`src/ui/glass_slider.zig`:
+- a 4-pt track, the fill in the switch's colour (3die yellow in every 3die variant; Aero accent);
+- a white knob (24 × 20 pt; scaled down in smaller boxes) that grows ×1.25 and turns into a glass
+  bubble while dragged, with the R22 measured springs, then turns back;
+- in dark looks the knob is the switch's light grey;
+- a readout that sat inside the old bar sits on the side away from the knob.
+
+**Where.** In the Aero and 3die looks, every slider widget:
+
+| | widget | drawn by |
+|---|---|---|
+| device parameters | FX, shaper, analysis and plugin parameter bars; shaper depth/phase | `wg.drawBar`, `wg.drawSlider` |
+| Clip View / clip bar | clip gain and the Clip View value bars | `wg.sliderLeaf`, `wg.drawBar` |
+| mixer | the strip's gain bar, the vertical fader, Main's crossfader (from the middle) | `editors_ui` |
+| track volume and sends | the header gain bar and send bars of the non-Live track headers | `view.zig`, `mixer_ui` |
+
+Knobs (dials) are not sliders and keep their look. The Live-style track headers that these looks
+use show volume and sends as **number fields**, not sliders, so those keep their look too.
+
+**Only the drawing changes.** Boxes, ids, hit rects and drag code are untouched:
+- **View test:** the same drag, ⇧ fine drag and double-click reset on the clip gain give identical
+  values and the identical box in Classic, 3die and Aero, with exactly one glass instance while held.
+- **Live, over MCP:** the same gestures give identical values in Classic and all four glass looks:
+  clip gain 0 → +10.5 dB, compressor Threshold −18 → 0 dB, crossfader 0 → −0.68, Kick fader → −20.2 dB.
+
+**Live screenshots** (windowed ReleaseFast, own instance, `--no-plugin-scan`; held mid-drag with
+`ui_drag hold: true`).
+
+Each image has two rows:
+1. Clip bar and compressor at rest (left), then held: clip gain, then Threshold.
+2. Mixer at rest, the Kick fader held, then the crossfader held.
+
+| | |
+|---|---|
+| ![3die](slider-live-3die.png) | ![3die Paper](slider-live-3die-paper.png) |
+| ![Alien Studio](slider-live-alien-studio.png) | ![Alien Studio Daylight](slider-live-alien-studio-daylight.png) |
+
+**GPU cost.** The test frame is 2880 × 1800 px with 48 sliders over 2000 other rects, 400 offscreen
+frames, ReleaseFast. Run with `zig build r22-glass -- --slider-bench <look>`.
+
+| | 3die | Alien Studio |
+|---|---|---|
+| the look's old flat bars | 0.498 ms | 0.508 ms |
+| bubbles at rest | 0.447 | 0.447 |
+| one bubble held | 0.514 | 0.517 |
+| held + 2 D109 switches at rest (before) | 0.633 | 0.633 |
+| held + 2 switches at rest (now: resting switch knobs are plain) | 0.522 | — |
+
+The numbers vary by about ±0.03 ms between runs.
+- **Resting knobs are plain instances** (a shadow and a pill), so a screen full of sliders costs
+  less than the old bars. Only the knob being dragged, or still turning back, is glass, which adds
+  about 0.07 ms.
+- **The D109 switches got the same treatment.** Their resting knobs were glass instances, about
+  +0.06 ms each. They are now plain until pressed. They also match macOS a little better at rest:
+  ΔE mean 0.24–1.75, down from 0.24–2.13 (table in §2).
+
 ## 2. Against macOS 26's own switch
 
 The SwiftUI `Toggle` (`.switch`, `.large`) was captured fresh with the R22 harness in light and
@@ -109,14 +168,17 @@ Measured on the captures and now built in (shader `extra` bits 8–15 and 16–2
 
 | appearance | backdrop | state | ΔE mean | ΔE p95 | ΔE max | SSIM |
 |---|---|---|---|---|---|---|
-| light | white | off | 0.81 | 4.25 | 7.1 | 0.969 |
-| light | white | on | 1.88 | 5.87 | 21.0 | 0.987 |
+| light | white | off | 0.49 | 2.01 | 4.4 | 0.976 |
+| light | white | on | 1.53 | 3.36 | 21.2 | 0.987 |
 | light | black | off | 0.24 | 0.00 | 35.0 | 0.991 |
-| light | black | on | 1.72 | 5.87 | 21.0 | 0.985 |
-| dark | white | off | 0.76 | 3.95 | 6.3 | 0.946 |
-| dark | white | on | 2.13 | 5.99 | 15.9 | 0.991 |
-| dark | black | off | 0.51 | 0.67 | 26.2 | 0.993 |
-| dark | black | on | 1.99 | 6.20 | 18.1 | 0.989 |
+| light | black | on | 1.36 | 3.23 | 21.2 | 0.985 |
+| dark | white | off | 0.75 | 2.01 | 3.5 | 0.953 |
+| dark | white | on | 1.75 | 3.25 | 16.5 | 0.991 |
+| dark | black | off | 0.55 | 0.67 | 26.2 | 0.993 |
+| dark | black | on | 1.61 | 3.24 | 18.1 | 0.989 |
+
+(Since D123 the resting knob is plain instances rather than glass at morph 0. The first numbers
+were ΔE mean 0.24–2.13 and SSIM 0.946–0.993.)
 
 Before the dark colours were measured, the dark rows scored ΔE 3.6–4.4 and SSIM 0.93.
 
