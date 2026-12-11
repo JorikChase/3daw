@@ -2,9 +2,11 @@
 //!  - Settings ▸ Audio / Record / MIDI (the top bar's gear, D106), modelled on Live's Audio,
 //!    Record/Warp/Launch and Link/Tempo/MIDI preferences. Changes go to the app as
 //!    `Request.settings`; the app saves them in settings.zon and reports them in `Status`.
-//!  - Layouts (the grid button right of the gear): every workspace tab, every workspace preset,
-//!    every look and the window/area layout actions in one place, so nothing is reachable only
-//!    from a right-click or a key.
+//!  - Workspaces (the grid button right of the gear, D122): every workspace (built-in and the
+//!    user's, the current one checked) at the top level, then the look (every look, the current
+//!    one checked), workspace save / rename / delete / reset, and the window/area layout
+//!    actions, so nothing is reachable only from a right-click or a key. It replaced the
+//!    workspace tab strip and the Console toggle of the top bar.
 //! The Audio panel (meters, latencies, microphone access) is audio_prefs_ui.zig.
 const std = @import("std");
 const core = @import("core");
@@ -41,9 +43,15 @@ pub const Setting = union(enum) {
     midi_port: u8,
     /// Settings ▸ Updates: one of `UpdateAct`
     update: UpdateAct,
-    // Layouts
+    // Workspaces (D122)
+    /// Index into `areas_view.entries`.
     ws_tab: u8,
-    ws_preset: u8,
+    ws_save,
+    /// Opens ⇧Space on "rename workspace " (the new name is typed there).
+    ws_rename,
+    ws_delete,
+    ws_reset,
+    ws_reset_all,
     look: u8,
     /// Layouts › Tools: show a developer panel (0 Inspector, 1 Command line, 2 System log)
     tool: u8,
@@ -205,7 +213,7 @@ pub fn run(v: *View, x: Setting) void {
             v.dialog = .audio;
             return;
         },
-        .none, .ws_tab, .ws_preset, .look, .tool => return runLayout(v, x),
+        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool => return runLayout(v, x),
         .in_dev => |k| .{ .in_device = dev(a, k) },
         .no_input => .input_off,
         .out_dev => |k| .{ .out_device = dev(a, k) },
@@ -245,19 +253,29 @@ pub fn layoutArea(v: *const View) u16 {
     return 0;
 }
 
+/// The look the view shows, as an index into `themes` (null: a look not in the list).
+pub fn currentLook(v: *const View) ?usize {
+    for (themes, 0..) |t, k| if (std.mem.eql(u8, t.id, v.tok.look.id.slice())) return k;
+    return null;
+}
+
 pub fn buildLayouts(v: *View, s: *cm.State) void {
-    const ws = cm.add(s, nil, "Workspaces", .sub, null);
-    for (v.ws.list.items, 0..) |w, k| if (k < 0xfe) {
-        _ = item(s, ws, w.label.slice(), .{ .ws_tab = @intCast(k) }, k == v.ws.active);
+    var b: [64]u8 = undefined;
+    // D122: every workspace at the top level, one click away; the current one checked
+    var eb: [64]av.Entry = undefined;
+    for (av.entries(v, &eb), 0..) |e, k| if (k < 0xfe) {
+        _ = item(s, nil, if (e.user) fmt(&b, "{s} (yours)", .{e.label}) else e.label, .{ .ws_tab = @intCast(k) }, e.active);
     };
-    const pr = cm.add(s, nil, "Presets", .sub, null);
-    if (v.ws.library.items.len == 0) _ = item(s, pr, "No presets found", .none, null);
-    for (v.ws.library.items, 0..) |r, k| if (k < 0xfe) {
-        var b: [64]u8 = undefined;
-        _ = item(s, pr, if (r.user) fmt(&b, "{s} (yours)", .{r.label}) else r.label, .{ .ws_preset = @intCast(k) }, av.findWs(v, r.id) == v.ws.active);
-    };
-    const lk = cm.add(s, nil, "Looks", .sub, null);
-    for (themes, 0..) |t, k| _ = item(s, lk, t.label, .{ .look = @intCast(k) }, null);
+    const cl = currentLook(v);
+    const lk = cm.add(s, nil, fmt(&b, "Look: {s}", .{if (cl) |k| themes[k].label else v.tok.look.name.slice()}), .sub, null);
+    for (themes, 0..) |t, k| _ = item(s, lk, t.label, .{ .look = @intCast(k) }, cl != null and cl.? == k);
+    const w = av.cur(v);
+    const wm = cm.add(s, nil, "Workspace", .sub, null);
+    _ = item(s, wm, "Save as a new workspace", .ws_save, null);
+    _ = item(s, wm, fmt(&b, "Rename \u{201c}{s}\u{201d}…", .{w.label.slice()}), .ws_rename, null);
+    if (w.user) _ = item(s, wm, fmt(&b, "Delete \u{201c}{s}\u{201d}", .{w.label.slice()}), .ws_delete, null);
+    _ = item(s, wm, "Reset to its preset", .ws_reset, null);
+    _ = item(s, wm, "Reset all to the default setup", .ws_reset_all, null);
     const win = cm.add(s, nil, "Window", .sub, null);
     _ = cm.add(s, win, "Split right", .{ .split = .vertical }, null);
     _ = cm.add(s, win, "Split below", .{ .split = .horizontal }, null);
@@ -266,7 +284,6 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     _ = cm.add(s, win, "Open in its own window", .detach, null);
     const dn = cm.add(s, win, "Density", .sub, null);
     for (cm.densities, 0..) |d, k| _ = cm.add(s, dn, d.label, .{ .density = @intCast(k) }, null);
-    _ = cm.add(s, win, "Save workspace as user preset", .save_ws, null);
     const tools = cm.add(s, nil, "Tools", .sub, null);
     for (tool_editors, 0..) |e, k| _ = item(s, tools, e.label(), .{ .tool = @intCast(k) }, toolShown(v, e));
     const menus = cm.add(s, nil, "Right-click menus", .sub, null);
@@ -276,10 +293,16 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
 
 fn runLayout(v: *View, x: Setting) void {
     switch (x) {
-        .ws_tab => |k| av.switchTo(v, k),
-        .ws_preset => |k| if (k < v.ws.library.items.len) {
-            _ = av.openPreset(v, v.ws.library.items[k].id) catch |e| av.say(v, "Preset: {s}", .{@errorName(e)});
+        .ws_tab => |k| {
+            var eb: [64]av.Entry = undefined;
+            const es = av.entries(v, &eb);
+            if (k < es.len) av.activate(v, es[k]);
         },
+        .ws_save => _ = av.saveUser(v, "") catch |e| av.say(v, "Workspace: {s}", .{@errorName(e)}),
+        .ws_rename => @import("palette.zig").openWith(v, av.rename_prefix),
+        .ws_delete => av.deleteActive(v) catch |e| av.say(v, "Workspace: {s}", .{@errorName(e)}),
+        .ws_reset => av.resetActive(v) catch |e| av.say(v, "Workspace: {s}", .{@errorName(e)}),
+        .ws_reset_all => av.resetAll(v),
         .look => |k| v.req(.{ .set_look = .{ .id = themes[@min(k, themes.len - 1)].id } }),
         .tool => |k| showTool(v, tool_editors[@min(k, tool_editors.len - 1)]),
         else => {},

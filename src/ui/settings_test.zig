@@ -142,29 +142,34 @@ test "exclusive arm follows Settings ▸ Record (Live layout): off = arming keep
     try testing.expectEqual(@as(usize, 1), f.v.requests.items.len); // B on only
 }
 
-test "Layouts menu: every workspace tab, every preset, every look and the window actions" {
+test "Workspace menu (R25, D122): every workspace, every look, the window actions" {
     var f = try F.init(testing.allocator);
     defer f.deinit();
     av.startup(&f.v, "design/presets", null);
     _ = f.frame();
     presence.pointerDown(&f.v, .layouts_button);
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .layouts and f.v.ctx.style == .list);
-    const ws = f.find(cm.nil, "Workspaces").?;
-    for (f.v.ws.list.items) |w| try testing.expect(f.find(ws, w.label.slice()) != null);
-    const pr = f.find(cm.nil, "Presets").?;
+    for (f.v.ws.list.items) |w| try testing.expect(f.find(cm.nil, w.label.slice()) != null);
     try testing.expect(f.v.ws.library.items.len >= 5);
-    for (f.v.ws.library.items) |l| try testing.expect(f.find(pr, l.label) != null);
-    const lk = f.find(cm.nil, "Looks").?;
+    for (f.v.ws.library.items) |l| try testing.expect(f.find(cm.nil, l.label) != null);
+    var lk: u8 = cm.nil;
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (it.parent == cm.nil and std.mem.startsWith(u8, it.text(), "Look: ")) {
+        lk = @intCast(k);
+    };
     for (sm.themes) |t| try testing.expect(f.find(lk, t.label) != null);
     const win = f.find(cm.nil, "Window").?;
-    for ([_][]const u8{ "Split right", "Split below", "Maximize / restore", "Float", "Open in its own window", "Density", "Save workspace as user preset" }) |l|
+    for ([_][]const u8{ "Split right", "Split below", "Maximize / restore", "Float", "Open in its own window", "Density" }) |l|
         try testing.expect(f.find(win, l) != null);
-    // choosing a look asks the shell; choosing a tab switches
-    const r = try f.choose(&.{ "Looks", "Console" });
-    try testing.expectEqualStrings("console", r[0].set_look.id);
+    try testing.expect(f.find(f.find(cm.nil, "Workspace").?, "Save as a new workspace") != null);
+    // choosing a look asks the shell; choosing a workspace switches
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (it.parent == lk and std.mem.eql(u8, it.text(), "Console")) {
+        const before = f.v.requests.items.len;
+        cm.choose(&f.v, @intCast(k));
+        try testing.expectEqualStrings("console", f.v.requests.items[before..][0].set_look.id);
+    };
     presence.pointerDown(&f.v, .layouts_button);
     const last = f.v.ws.list.items[f.v.ws.list.items.len - 1].label.slice();
-    _ = try f.choose(&.{ "Workspaces", last });
+    _ = try f.choose(&.{last});
     try testing.expectEqual(f.v.ws.list.items.len - 1, f.v.ws.active);
 }
 

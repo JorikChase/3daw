@@ -7,11 +7,9 @@ transport.punch_out 2470 31 18 20
 transport.tap 44 31 30 20
 transport.capture_midi 1384 31 22 20
 transport.loop 2446 31 22 20
-transport.theme 1511 1 62 24
 transport.position 1154 31 70 20
 transport.tempo 76 31 50 20
 transport.meter 2364 6 180 14
-workspace.add 2106 3 18 20
 area.browser 0 56 260 1243
 area.info 0 1300 260 120
 area.main 261 72 2299 1117

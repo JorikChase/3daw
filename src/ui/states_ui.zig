@@ -29,13 +29,13 @@ pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
 /// What a target does under the pointer.
 pub fn kind(t: Target) Kind {
     return switch (t) {
-        .rv_set, .play, .stop, .record, .loop_toggle, .punch_in_toggle, .punch_out_toggle, .tap_tempo, .capture_midi, .theme_toggle, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step, .fx_key, .palette_item, .palette_orb, .palette_chip, .collab_button, .settings_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
+        .rv_set, .play, .stop, .record, .loop_toggle, .punch_in_toggle, .punch_out_toggle, .tap_tempo, .capture_midi, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_gain_step, .clip_loop, .clip_loop_step, .fx_key, .palette_item, .palette_orb, .palette_chip, .collab_button, .settings_button, .layouts_button, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
         .gain, .pan, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param, .eq_ctl => .value,
         .clip, .midi_clip, .piano_note, .loop_body, .eq_band, .shape_point, .auto_point, .mod_handle, .rv_handle => .grab,
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
         .divider => |d| if (d == .headers) .resize_ew else .resize_ns,
-        .area_chip, .area_here, .area_menu_item, .float_button, .ws_tab, .ws_add, .ws_more, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add, .ae_pick, .ae_button, .ae_shape, .takes_toggle, .take_btn, .link_badge, .sess_launch, .sess_stop, .sess_scene, .sess_ctl, .dt_field, .dt_btn, .dt_token, .dt_hit => .button,
+        .area_chip, .area_here, .area_menu_item, .float_button, .browser_folder, .browser_row, .tool_pick, .ctx_item, .step_cell, .pattern_row, .edit_mode_chip, .gain_line_toggle, .win_config, .clip_list_row, .mix_insert, .mix_insert_add, .ae_pick, .ae_button, .ae_shape, .takes_toggle, .take_btn, .link_badge, .sess_launch, .sess_stop, .sess_scene, .sess_ctl, .dt_field, .dt_btn, .dt_token, .dt_hit => .button,
         .sess_slot => .grab,
         .ae_stretch => .resize_ew,
         .mix_fader, .mix_crossfader => .value,
@@ -201,7 +201,6 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .punch_out_toggle => "transport.punch_out",
         .tap_tempo => "transport.tap",
         .capture_midi => "transport.capture_midi",
-        .theme_toggle => "transport.theme",
         .auto_record => "transport.auto_record",
         .tempo => "transport.tempo",
         .position => "transport.position",

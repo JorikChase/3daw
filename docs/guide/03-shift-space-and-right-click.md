@@ -20,6 +20,8 @@ devices, plugins, tracks, clips and your own samples. Type a few letters and pre
 - Some commands take what you type after them: a path (`save as ~/Music/Song.3daw`,
   `als ~/Music/Set.als`), a tempo (`128 bpm`), a scale (`scale d minor`). See
   [Opening and exporting](08-als-and-aaf.md).
+- `Workspace:` or `Look:` and part of a name switch the layout or the look (letters in order are
+  enough: `edmx`, `clsc`); see [Looks and layouts](02-looks-and-layouts.md).
 - Inside the palette, Shift+Space types a space.
 
 Plain **Space** stays play / stop. (In Live, Shift+Space continues playback; in the Arrange +

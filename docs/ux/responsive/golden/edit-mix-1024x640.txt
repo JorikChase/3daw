@@ -6,7 +6,6 @@ transport.loop 192 8 44 24
 transport.position 248 8 104 24
 transport.tempo 360 8 96 24
 transport.meter 828 13 180 14
-workspace.more 558 10 30 20
 area.main 0 86 803 531
 area.detail 0 618 803 22
 area.clip_list 804 68 220 572

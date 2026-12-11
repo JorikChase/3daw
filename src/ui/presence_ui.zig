@@ -154,7 +154,7 @@ pub fn dropX(v: *const View, r: Rect) f32 {
     return @max(4, @min(r.x, v.w - 3 * (lw - 2) - 8));
 }
 
-/// R25: the Layouts menu button, right of Settings.
+/// R25 / D122: the workspace menu button (every workspace and look), right of Settings.
 pub fn layoutsRect(L: Layout) Rect {
     const s = settingsRect(L);
     return .{ .x = s.x + s.w + 4, .y = s.y, .w = 30, .h = 24 };
@@ -191,7 +191,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     // D112: a quiet dot while an update waits (Settings ▸ Updates); no popup
     if (@import("settings_menu.zig").updateBadge(v)) e.rect(.{ .x = sr.x + sr.w - 8, .y = sr.y + 2, .w = 6, .h = 6 }, t.accent, 3, full);
     v.node(.settings_button, sr, full);
-    // R25: Layouts (a 2×2 grid): workspaces, presets, looks, window
+    // R25 / D122: the workspace menu (a 2×2 grid): every workspace and look, window, tools
     const lr = layoutsRect(L);
     const lopen = v.ctx.open and v.ctx.panel == .layouts;
     v.button(e, lr, "", lopen, t.accent, full);
@@ -304,7 +304,7 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
     return switch (tgt) {
         .collab_button => if (v.presence.sharing) "Collaborating: code, chat, leave" else "Collaborate: share this project or join one",
         .settings_button => "Settings: audio, record, MIDI",
-        .layouts_button => "Layouts: workspaces, presets, looks, window",
+        .layouts_button => "Workspaces and looks (⌘⌥W): switch, save, rename, reset · window, tools",
         // area editor chips: the hints that used to sit in the header (D96)
         .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
             .browser => "Browser: ⌘K searches the same sources. Click to change this area",
@@ -475,8 +475,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
         },
         .layouts_button => {
             if (v.ctx.open and v.ctx.panel == .layouts) return @import("ctx_menu.zig").close(v);
-            const r = layoutsRect(v.layout());
-            @import("ctx_menu.zig").open(v, .layouts, @import("settings_menu.zig").layoutArea(v), dropX(v, r), r.y + r.h + 2);
+            @import("areas_view.zig").openWorkspaceMenu(v);
         },
         .dialog_close => v.dialog = .none,
         .dialog_start => v.req(.share),
@@ -537,7 +536,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const put = View.put;
     try put(w, first, filter, .{ .id = "transport.collab", .parent = "transport", .role = "button", .name = dwellText(v, .collab_button).?, .rect = collabRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{},\"sharing\":{},\"peers\":{d},\"open\":{}", .{ v.dialog == .collab, v.presence.sharing, v.presence.peers.len, v.dialog == .collab }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
-    try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Layouts", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{}", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Workspaces and looks", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {

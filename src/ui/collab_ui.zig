@@ -210,13 +210,6 @@ pub fn emitPiano(v: *View, e: *draw.Emitter, P: piano.Parts, cl: piano.ClipLoc, 
 
 // ------------------------------------------------------------------ top bar
 
-/// Room the workspace tabs leave for the Chat button and avatars beyond the first (shared only).
-pub fn topReserve(v: *const View) f32 {
-    if (!v.presence.sharing) return 0;
-    const n: f32 = @floatFromInt(@min(v.presence.peers.len, 8));
-    return @max(0, n - 1) * 20 + 52;
-}
-
 pub fn chatRect(v: *const View, L: Layout) Rect {
     const n: f32 = @floatFromInt(@min(v.presence.peers.len, 8));
     const a0 = presence.avatarRect(L, 0);

@@ -38,13 +38,14 @@ without `skin` whose devices have `rim` frames is treated as `console`.
 
 ## Using themes
 
-- **Top-bar toggle (D77):** the `Console` key left of Share switches Classic ⇄ Console in one
-  click (lit while Console is on; from any other theme, Terminal, Field and Minimal included, it
-  goes to Console). The other looks are a ⌘K `Theme: …` row or `ui_theme_set` away. MCP id
-  `transport.theme` (`checked` = Console, `theme` = current id); `ui_click` it to toggle.
+- **Workspace menu (D122, replaces the D77 top-bar toggle):** the grid button right of the
+  Settings gear ▸ **Look: <current>** lists every look, the current one checked. MCP:
+  `ui_click transport.layouts`, then the `Look: …` item. Classic stays the default (D77): the look
+  closest to Live's default dark grey (measured in `docs/tests/live-default/report.md`).
 - **Start-up:** `3daw --theme <id>` (default `classic`). Bench: `zig build bench-ui -- --theme <id>`.
-- **⌘K:** `Toggle look: Classic / Console`; or type `theme` (or a theme's name): rows
-  `Theme: Classic`, `Theme: Console`, `Theme: Studio Dark`, … switch the whole UI instantly (D36).
+- **⇧Space:** `Toggle look: Classic / Console`; or type `look`, `theme` or a look's name (fuzzy:
+  `clsc`, `soft cons`): rows `Look: Classic`, `Look: Console`, `Look: Studio Dark`, … switch the
+  whole UI instantly (D36).
 - **MCP:** `ui_theme_list`, `ui_theme_get` (id, chain, warnings, resolved look, tool neons),
   `ui_theme_set {id}`, `ui_theme_patch {json}` (a live layer of theme keys over the current
   theme, D29; `"{}"` clears it; not saved).

@@ -108,8 +108,6 @@ pub const Target = union(enum) {
     punch_out_toggle,
     tap_tempo,
     capture_midi,
-    /// D77: Classic ⇄ Console look toggle in the top bar.
-    theme_toggle,
     position,
     tempo,
     master_meter,
@@ -311,9 +309,6 @@ pub const Target = union(enum) {
     area_menu_item: u16, // 0xffff = backdrop
     float_header: u16,
     float_button: u32, // node << 4 | 0 dock, 1 window/float, 2 close
-    ws_tab: u16,
-    ws_add,
-    ws_more,
     browser_row: u32,
     browser_folder: u8,
     overview,
@@ -395,12 +390,6 @@ pub const Layout = struct {
     lanes: Rect,
     panel: Rect, // device panel
     track_h: f32,
-    /// Width the workspace tabs take in the control bar (the status message gives way).
-    tabs_w: f32 = 0,
-    /// D77: left edge of the workspace tabs (the look toggle sits just left of them); 0 = unknown.
-    tabs_x: f32 = 0,
-    /// D77 look toggle shown in the control bar (a very narrow window drops it; ⌘K/MCP keep it).
-    theme_toggle: bool = true,
     /// macOS: how far the window buttons (close / minimise / zoom, over the transparent title
     /// bar) reach into the control bar from its left edge; 0 in fullscreen and elsewhere. Nothing
     /// is drawn there: the transport starts right of them, and the framed looks' ident gives way.
@@ -501,11 +490,11 @@ pub const Layout = struct {
     }
 };
 
-pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, capture: Rect, punch_in: Rect, loop: Rect, punch_out: Rect, position: Rect, tap: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect, theme: Rect };
+pub const TransportRects = struct { play: Rect, stop: Rect, record: Rect, capture: Rect, punch_in: Rect, loop: Rect, punch_out: Rect, position: Rect, tap: Rect, tempo: Rect, auto: Rect, meter: Rect, cpu: Rect };
 
 /// Right edge of the transport cluster (AUTO), from the control bar's left edge: 562 with the
 /// Live-gap keys (Capture, Punch-In/Out, Tap), 510 on a bar narrower than `transport_full_w`,
-/// where they give way so the workspace tabs keep their room (they stay on keys, ⌘K and MCP).
+/// where they give way (they stay on keys, ⌘K and MCP).
 pub fn transportEnd(top_w: f32) f32 {
     return if (top_w >= transport_full_w) 562 else 510;
 }
@@ -515,15 +504,12 @@ pub const transport_full_w: f32 = 1180;
 pub fn statusRect(L: Layout) Rect {
     if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
         const x0 = L.top.x + L.lead + 8;
-        const right = if (L.tabs_x > 0) L.tabs_x - theme_toggle_w - 12 else L.top.x + L.top.w;
+        const right = L.top.x + L.top.w;
         return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
     }
     const x0 = L.top.x + transportEnd(L.top.w) + 140;
-    return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - L.tabs_w - x0 - 70 - theme_toggle_w - 6), .h = 22 };
+    return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
-
-/// D77 look toggle width (the status line gives up the same width).
-pub const theme_toggle_w: f32 = 62;
 
 /// D96: the top bar's right-hand cluster is compact below this width.
 pub fn compactTop(L: Layout) bool {
@@ -590,8 +576,6 @@ fn transportRectsFull(L: Layout) TransportRects {
         // and Settings stop running into Auto / tempo (they overlapped at 800 pt)
         .meter = if (compactTop(L)) .{ .x = r - 96, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 80, .h = 14 } else .{ .x = r - 196, .y = L.top.y + @round((L.top.h - 14) / 2), .w = 180, .h = 14 },
         .cpu = if (compactTop(L)) .{ .x = r - 96, .y = y, .w = 0, .h = 0 } else .{ .x = r - 260, .y = y, .w = 56, .h = 24 },
-        // D77: Classic ⇄ Console look toggle (top bar)
-        .theme = .{ .x = (if (L.tabs_x > 0) L.tabs_x else r - 434) - theme_toggle_w - 6, .y = y, .w = theme_toggle_w, .h = 24 },
     };
 }
 
@@ -1105,7 +1089,7 @@ pub const View = struct {
     aero_morph_rect: Rect = .{},
     /// D76 Console FX displays: per-device gain-reduction history (UI state).
     console_hist: @import("console_fx.zig").History = .{},
-    /// D27/D68: workspace tabs, the area tree, floating/detached areas (areas_view.zig).
+    /// D27/D68: workspaces (D122 menu), the area tree, floating/detached areas (areas_view.zig).
     ws: av.State,
     /// D81: the open context menu (style = the list/radial setting).
     ctx: ctx_menu.State = .{},
@@ -1918,7 +1902,6 @@ pub const View = struct {
             .punch_out_toggle => v.req(.{ .transport = .{ .punch_out = null } }),
             .tap_tempo => v.req(.{ .transport = .tap_tempo }),
             .capture_midi => v.req(.{ .transport = .{ .capture_midi = v.captureTarget(p) } }),
-            .theme_toggle => v.req(.toggle_theme),
             .tempo => v.drag = .{ .tempo = .{ .x0 = x, .y0 = y, .bpm0 = p.tempo_bpm, .last = p.tempo_bpm } },
             .ruler => zoom.rulerDown(v, L, p, x, y, clicks), // click locates on release, drag zooms
             .pr_ruler => zoom.prRulerDown(v, L, p, x, y, clicks),
@@ -2459,10 +2442,7 @@ pub const View = struct {
             arrsel.emitMarkers(v, &e, L, p); // start / end markers (⌘F9, ⌘F12)
             collab_ui.emitArrangement(v, &e, L, p); // peers' playheads, view bands, media waits
         }
-        if (L.top.h > 0) {
-            v.emitTransport(&e, L, p);
-            av.emitTabs(v, &e, L);
-        }
+        if (L.top.h > 0) v.emitTransport(&e, L, p);
         if (L.panel.h > 0 and L.panel.w > 0) {
             clip_view.sync(v, p); // the Clip slot follows the selected clip (audio here, MIDI in the piano roll)
             if (clip_view.shown(v)) clip_view.emit(v, &e, L, p) else if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
@@ -2598,10 +2578,6 @@ pub const View = struct {
         }
         v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
         v.node(.auto_record, R.auto, full);
-        if (L.theme_toggle) {
-            v.button(e, R.theme, "Console", false, t.accent, full); // D77: switch to the Console look
-            v.node(.theme_toggle, R.theme, full);
-        }
         // position + tempo
         var buf: [48]u8 = undefined;
         const b = core.time.toBbs(s.playhead, p.beats_per_bar);
@@ -2619,7 +2595,7 @@ pub const View = struct {
             // UX audit F10: on a narrow window the label ran under Share/Join; it now stops
             // before them (and before the status message when one shows)
             const vx = R.auto.x + R.auto.w + 12;
-            var end = @min(presence.shareRect(L).x, R.theme.x) - 8; // and before the look toggle (polish)
+            var end = presence.shareRect(L).x - 8;
             if (s.message.len > 0 and statusRect(L).w > 40) end = @min(end, statusRect(L).x - 8);
             if (end - vx >= 24) textFit(e, .xs_medium, vm, vx, 25, t.text_secondary, end - vx, full);
         }
@@ -2644,17 +2620,13 @@ pub const View = struct {
         presence.emitTransport(v, e, L);
     }
 
-    /// D117: the title row (status, CPU, main meter, look toggle, collaboration) and Live's
+    /// D117: the title row (status, CPU, main meter, collaboration, workspace menu) and Live's
     /// control row under it.
     fn emitTitleRow(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
         const s = v.status;
         const R = transportRects(L);
         const full = Rect{ .w = L.w, .h = L.h };
-        if (L.theme_toggle) {
-            v.button(e, R.theme, "Console", false, t.accent, full);
-            v.node(.theme_toggle, R.theme, full);
-        }
         if (s.message.len > 0 and !v.statusInBar()) {
             const mr = statusRect(L);
             const col = switch (s.severity) {
@@ -3234,7 +3206,6 @@ pub const View = struct {
         try put(w, &first, filter, .{ .id = "transport.tap", .parent = "transport", .role = "button", .name = "Tap Tempo (T)", .rect = R.tap, .visible = R.tap.w > 0, .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.capture_midi", .parent = "transport", .role = "button", .name = "Capture MIDI", .rect = R.capture, .visible = R.capture.w > 0, .actions = "[\"click\"]" });
         try put(w, &first, filter, .{ .id = "transport.loop", .parent = "transport", .role = "toggle", .name = "Loop", .rect = R.loop, .visible = true, .extra = try F(&b1, ",\"checked\":{}", .{s.loop_on}), .actions = "[\"click\"]" });
-        try put(w, &first, filter, .{ .id = "transport.theme", .parent = "transport", .role = "toggle", .name = "Console look", .rect = R.theme, .visible = L.theme_toggle, .extra = try F(&b1, ",\"checked\":{},\"theme\":\"{s}\"", .{ v.tok.look.isConsole(), v.tok.look.id.slice() }), .actions = "[\"click\"]" });
         const bbs = core.time.toBbs(s.playhead, p.beats_per_bar);
         try put(w, &first, filter, .{ .id = "transport.position", .parent = "transport", .role = "textfield", .name = "Position", .rect = R.position, .visible = true, .value = try F(&b2, "{{\"current\":{d},\"unit\":\"tick\",\"display\":\"{d}.{d}.{d}\"}}", .{ s.playhead, bbs.bar, bbs.beat, bbs.six }) });
         try put(w, &first, filter, .{ .id = "transport.tempo", .parent = "transport", .role = "slider", .name = "Tempo", .rect = R.tempo, .visible = true, .value = try F(&b2, "{{\"current\":{d:.2},\"min\":20,\"max\":999,\"unit\":\"bpm\"}}", .{p.tempo_bpm}), .actions = "[\"drag\"]" });

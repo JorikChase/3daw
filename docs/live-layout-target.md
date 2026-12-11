@@ -15,7 +15,7 @@ Status key: **todo**, **partial**, **done**. Update a row when a thread changes 
 | Play · Stop · Record | done |
 | MIDI Arrangement Overdub (+) · Automation Arm · Back to Arrangement (←) · Capture MIDI · Session Record (○) | **partial**: all present and wired (Session Record records into the armed track's first empty slot); Overdub is a switch the recorder does not read yet |
 | Loop start position · Punch-In · Loop switch · Punch-Out · loop length | **done** (start / length fields drag by bars, ⇧ by beats; double-click the length = 4 bars) |
-| Project name centred above the bar | **done** (a title row over the control row; it moves left of the workspace tabs when they reach the centre) |
+| Project name centred above the bar | **done** (a title row over the control row; D122: no workspace tabs share it, they are in the workspace menu by the gear) |
 
 ## 2. Arrangement, top to bottom
 

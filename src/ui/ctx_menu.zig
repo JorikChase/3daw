@@ -56,7 +56,7 @@ pub const Panel = enum {
     clip,
     /// Live workflow: right-click on a track lane or a time selection (edit and time actions).
     selection,
-    /// R25: the top bar's Layouts menu (workspaces, presets, looks, window; always a list).
+    /// R25 / D122: the top bar's workspace menu (every workspace and look, window; always a list).
     layouts,
     /// Sampler Rack: right-click on a pad (State.pad).
     pad,
@@ -85,7 +85,7 @@ pub const Panel = enum {
             .settings => "Settings",
             .clip => "Clip",
             .selection => "Selection",
-            .layouts => "Layouts",
+            .layouts => "Workspaces",
             .pad => "Pad",
             .sample => "Sample editor",
             .choice => "Choose",

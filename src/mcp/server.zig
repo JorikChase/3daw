@@ -400,12 +400,12 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "area_close", .area = a.area } };
         }
     }.f),
-    hand("workspace_list", "List workspaces", "Open workspace tabs (the active one first in `active`) and the presets on disk (design/presets, the user's workspaces folder).", NoArgs, .{ .ro = true }, struct {
+    hand("workspace_list", "List workspaces", "Open workspaces (the shown one in `active`; D122: the top bar's workspace menu, ui_click transport.layouts, lists them all) and the presets on disk (design/presets, the user's workspaces folder). A fresh start shows arrange_session (D122).", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .{ .area = .{ .op = "workspace_list" } };
         }
     }.f),
-    hand("workspace_switch", "Switch workspace", "Show a workspace tab, opening the preset if needed: id or label, e.g. arrange_session / \"Arrange + Session\", 3daw_default.", struct {
+    hand("workspace_switch", "Switch workspace", "Show a workspace, opening the preset if needed: id or label, e.g. arrange_session / \"Arrange + Session\", 3daw_default.", struct {
         name: []const u8,
         pub const docs = .{ .name = "Preset id or label." };
     }, .{}, struct {
@@ -908,7 +908,7 @@ const hand_tools = [_]Hand{
             return .{ .type_text = a.text };
         }
     }.f),
-    hand("ui_theme_list", "List themes", "D59 themes in design/themes (plus the built-in Studio Dark/Light): [{id, name, current}]. Classic (Live-style) is the default look (D77); Console is one click away (ui_theme_set id console, or ui_click transport.theme).", NoArgs, .{ .ro = true }, struct {
+    hand("ui_theme_list", "List themes", "D59 themes in design/themes (plus the built-in Studio Dark/Light): [{id, name, current}]. Classic (Live-style) is the default look (D77, D122); every look is in the top bar's workspace menu (ui_click transport.layouts, then Look: …) and in ⇧Space (Look: <name>), or ui_theme_set.", NoArgs, .{ .ro = true }, struct {
         fn f(_: NoArgs) Request {
             return .{ .theme = .list };
         }

@@ -317,34 +317,25 @@ test "Edit + Mix: mixer fader and inserts, clip list selects and duplicates" {
     try testing.expectEqual(n0 + 1, f.p.tracks.items[1].clips.items.len);
 }
 
-test "workspace tabs that do not fit sit behind a +N chip; its menu switches tabs" {
+test "D122: every workspace is one click away in the workspace menu at any window width" {
     var f = try F.init(testing.allocator);
     defer f.deinit();
     av.setDirs(&f.v, presetsDir(), null);
     av.openShipped(&f.v);
     try f.frame();
     try testing.expect(f.v.ws.list.items.len >= 4);
-    // 1440 pt fits every shipped preset with shrunk labels (polish pass: shrink first);
-    // at 1024 pt the rest go behind the chip
+    // 1024 pt (where tabs used to hide behind a "+N" chip): the menu lists them all
     f.v.resize(1024, 640, 2);
     try f.frame();
-    var shown: [32]bool = undefined;
-    const hidden = av.shownTabs(&f.v, &shown);
-    try testing.expect(hidden > 0);
-    try testing.expect(shown[f.v.ws.active]);
-    try f.click(.ws_more, .{});
-    try testing.expect(f.v.ws.menu.open);
-    // the last tab is hidden: pick it from the menu, it becomes active and shown
-    const last = f.v.ws.list.items.len - 1;
-    try testing.expect(!shown[last]);
-    try f.click(.{ .area_menu_item = @intCast(last) }, .{});
-    try testing.expectEqual(last, f.v.ws.active);
-    _ = av.shownTabs(&f.v, &shown);
-    try testing.expect(shown[last]);
-    // a wide window shows them all
-    f.v.resize(2400, 1000, 2);
-    try f.frame();
-    try testing.expectEqual(@as(usize, 0), av.shownTabs(&f.v, &shown));
+    try f.click(.layouts_button, .{});
+    try testing.expect(f.v.ctx.open);
+    const last = f.v.ws.list.items[f.v.ws.list.items.len - 1];
+    var hit: ?u8 = null;
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (it.parent == @import("ctx_menu.zig").nil and std.mem.eql(u8, it.text(), last.label.slice())) {
+        hit = @intCast(k);
+    };
+    try f.click(.{ .ctx_item = hit orelse return error.NotListed }, .{});
+    try testing.expectEqual(f.v.ws.list.items.len - 1, f.v.ws.active);
 }
 
 test "polish-2: the device panel stays inside its area on a narrow window" {

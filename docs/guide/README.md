@@ -9,7 +9,7 @@ current build (taken over its built-in MCP server).
 | Page | What you learn |
 |---|---|
 | [1. Getting started](01-getting-started.md) | Run it in the browser or install it on your Mac; your first minute |
-| [2. Looks and layouts](02-looks-and-layouts.md) | Classic vs Console, the workspaces, splitting and floating areas |
+| [2. Looks and layouts](02-looks-and-layouts.md) | The Live-like default, the workspace menu (every workspace and look), splitting and floating areas |
 | [3. Shift+Space, right-click and ⌘?](03-shift-space-and-right-click.md) | Find any command, the panel menus, the shortcuts for where you are |
 | [4. Arrangement, takes and automation](04-arrangement-takes-automation.md) | Tracks and clips, recording, comping takes, drawing automation |
 | [5. The Session view](05-session-view.md) | Launching clips and scenes, recording into slots, capturing |

@@ -140,10 +140,10 @@ fn panelRows(p: Panel) []const Row {
         },
         .control_bar => &.{
             .{ .keys = "AUTO", .what = "Record automation while playing" },
-            .{ .keys = "Console", .what = "Switch look: Classic / Console" },
             .{ .keys = "Collab button", .what = "Share this project or join one" },
-            .{ .keys = "Gear button", .what = "Settings: right-click menu style …" },
-            .{ .keys = "Workspace tabs", .what = "Switch layout; + saves yours" },
+            .{ .keys = "Gear button", .what = "Settings: audio, record, MIDI …" },
+            .{ .keys = "Grid button", .what = "Workspaces and looks (D122)" },
+            .{ .keys = "Shift+Space", .what = "Type Workspace: or Look: + a name" },
         },
         else => &.{
             .{ .keys = "Editor chip", .what = "Pick what this area shows" },

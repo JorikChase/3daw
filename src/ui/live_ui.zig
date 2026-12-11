@@ -205,12 +205,11 @@ pub fn barRects(L: Layout) BarRects {
 }
 
 /// The project name, centred in the title row (Live shows the Set's name there).
-/// Centred on the window like Live's; when the workspace tabs reach the centre it moves into
-/// the free space left of them.
+/// Centred on the window like Live's (D122: no workspace tabs share the row any more).
 pub fn titleRect(e: *const draw.Emitter, L: Layout, name: []const u8) Rect {
     const w = @min(e.measure(.xs_medium, name) + 8, @max(0, L.top.w * 0.3));
     var x = L.top.x + (L.top.w - w) / 2;
-    const right = if (L.tabs_x > 0) L.tabs_x - (if (L.theme_toggle) vw.theme_toggle_w + 12 else 6) else L.top.x + L.top.w;
+    const right = L.top.x + L.top.w;
     if (x + w > right) x = @max(L.top.x + L.lead + 8, (L.top.x + L.lead + right - w) / 2);
     return .{ .x = x, .y = L.top.y, .w = w, .h = L.top.h };
 }
