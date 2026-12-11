@@ -47,6 +47,7 @@ pub const PanelRequest = host.PanelRequest;
 pub const InstRequest = host.InstRequest;
 pub const ThemeRequest = host.ThemeRequest;
 pub const LiveRequest = host.LiveRequest;
+pub const HistoryRequest = host.HistoryRequest;
 pub const MidiEvent = host.MidiEvent;
 pub const AreaRequest = host.AreaRequest;
 pub const RecordMode = host.RecordMode;

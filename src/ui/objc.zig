@@ -542,6 +542,10 @@ pub const Window = struct {
     layer: id,
     delegate: id,
 
+    /// `--offscreen`: the next window is created but never ordered in or activated, and the app
+    /// stays an accessory (no Dock icon, never frontmost).
+    pub var hidden: bool = false;
+
     pub fn create(gpa: std.mem.Allocator, width: f64, height: f64, title: [*:0]const u8, transparent: bool, float_panel: bool) Window {
         shutdown(); // a previous window's queue (repeated open/close)
         queue_gpa = gpa;
@@ -553,7 +557,7 @@ pub const Window = struct {
         const pool = objc_autoreleasePoolPush();
         defer objc_autoreleasePoolPop(pool);
         const app = msg(id, cls("NSApplication"), "sharedApplication", .{});
-        _ = msg(bool, app, "setActivationPolicy:", .{@as(i64, 0)});
+        _ = msg(bool, app, "setActivationPolicy:", .{@as(i64, if (hidden) 1 else 0)});
         // titled|closable|miniaturizable|resizable|fullSizeContentView (+ nonactivatingPanel)
         const style: u64 = 1 | 2 | 4 | 8 | (1 << 15) | (if (float_panel) @as(u64, 1 << 7) else 0);
         const rect = CGRect{ .origin = .{ .x = 120, .y = 120 }, .size = .{ .width = width, .height = height } };
@@ -591,6 +595,10 @@ pub const Window = struct {
         const delegate = msg(id, msg(id, cls("TDAWDelegate"), "alloc", .{}), "init", .{});
         msg(void, win, "setDelegate:", .{delegate});
         msg(void, win, "center", .{});
+        if (hidden) {
+            msg(void, app, "finishLaunching", .{});
+            return .{ .app = app, .window = win, .view = view, .layer = layer, .delegate = delegate };
+        }
         msg(void, win, "makeKeyAndOrderFront:", .{@as(id, null)});
         if (float_panel) {
             // benchmarks/CI must be composited even when a full-screen app owns the Space (R4 §2)

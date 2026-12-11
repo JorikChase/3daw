@@ -32,7 +32,7 @@ const Project = core.Project;
 pub const interval_ns: i96 = 2 * std.time.ns_per_s;
 pub const debounce_ns: i96 = 300 * std.time.ns_per_ms;
 
-const Sig = struct { gen: u32, rev: u64, undo: usize, redo: usize, media: usize, nodes: usize, head: u32, saved: u32, dirty: bool };
+const Sig = struct { gen: u32, rev: u64, undo: usize, redo: usize, media: usize, nodes: usize, head: u32, saved: u32, dirty: bool, hgen: u64 = 0 };
 
 const Worker = struct {
     batch: ?*persist.Batch,
@@ -190,6 +190,16 @@ fn joinWorker(app: *App) void {
     }
 }
 
+/// R27 H3: Save As is about to move the project to another folder: the folder it leaves gets
+/// its history as it is now (so that file reopens with every step up to the Save As, even when
+/// the backup writer had not got to it yet).
+pub fn beforeSaveAs(app: *App) void {
+    if (app.history.tree == null) return;
+    joinWorker(app);
+    retarget(app);
+    flushHistory(app, true);
+}
+
 /// Write the history's pending records now, on this thread, if it lives in a project folder
 /// (a session folder's history is not kept past a clean quit).
 /// (Never retargets: when the project is being replaced, `app.folder` is the new one already.)
@@ -222,8 +232,9 @@ pub fn resetHistory(app: *App) void {
     flushHistory(app, false);
     if (s.hist) |*h| h.deinit();
     s.hist = null;
+    const name = app.history.project_name;
     app.history.deinit(app.gpa);
-    app.history = .{ .clock = clockMs };
+    app.history = .{ .clock = clockMs, .project_name = name, .gen = app.history.gen +% 1 };
     s.gen +%= 1;
 }
 
@@ -252,6 +263,8 @@ pub fn openHistory(app: *App) void {
     };
     std.log.info("history: continued {s} at step {d} of {d} ({d} undo steps{s}; {d} µs)", .{ dir, app.history.headNode(), app.history.nodeCount(), app.history.undo_stack.items.len, if (same) "" else "; the project file differs, folded in", l.load_ns / 1000 });
     if (app.rec.hist == null) attachSync(app, dir, &l);
+    // H3: this app session is a milestone on the graph
+    app.history.addMark(gpa, &app.project, .session, "") catch {};
 }
 
 fn moveAside(app: *App, dir: []const u8, e: anyerror) void {
@@ -326,7 +339,7 @@ pub fn upToDate(app: *const App) bool {
 
 fn signature(app: *const App) Sig {
     const h = &app.history;
-    return .{ .gen = app.rec.gen, .rev = app.project.revision, .undo = h.undo_stack.items.len, .redo = h.redo_stack.items.len, .media = app.project.media.items.len, .nodes = h.nodeCount(), .head = h.headNode(), .saved = h.saved, .dirty = dirty(app) };
+    return .{ .gen = app.rec.gen, .rev = app.project.revision, .undo = h.undo_stack.items.len, .redo = h.redo_stack.items.len, .media = app.project.media.items.len, .nodes = h.nodeCount(), .head = h.headNode(), .saved = h.saved, .dirty = dirty(app), .hgen = h.gen };
 }
 
 /// Every UI frame (App.frame): finish a written batch, start the next one when due, drop the
@@ -638,6 +651,8 @@ fn restore(app: *App, f: *rec.Found) !void {
     cur_owned = false;
     store_owned = false;
     // the history as it was (install started an empty one)
+    hist.project_name = app.history.project_name;
+    hist.gen = app.history.gen +% 1;
     app.history.deinit(gpa);
     app.history = hist;
     hist_owned = false;
@@ -654,6 +669,7 @@ fn restore(app: *App, f: *rec.Found) !void {
     }
     app.rec.saved_rev = null; // unsaved until saved
     app.rec.recovered = true;
+    app.history.addMark(gpa, &app.project, .recovered, "") catch {}; // H3: a milestone
     var tb: [32]u8 = undefined;
     std.log.info("recovery: recovered \"{s}\" from {s} into {s}: {d} undo step(s), {d} media missing", .{ m.name, rec.fmtTime(m.saved_ms, &tb), target, app.history.undo_stack.items.len, missing });
     if (missing > 0)

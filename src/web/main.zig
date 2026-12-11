@@ -353,6 +353,7 @@ fn frame() !void {
     if (app.themes.poll(false)) |t| app.view.setTokens(t);
     if (app.view.theme_gen != app.theme_gen) setClear();
     const status = app.core.status(app.msg[0..app.msg_len], app.msg_sev);
+    app.view.hist.graph = app.core.historyGraph(); // R27 H3
     const reqs = app.view.update(&app.project, status, .{});
     // copy: handling may re-enter the view (theme switch, open)
     app.reqs_buf.clearRetainingCapacity();
@@ -443,6 +444,11 @@ fn hostPreview(_: *anyopaque, _: ?u64) anyerror!void {
     app.say(.info, "Sound previews and online sounds are desktop-only for now", .{});
 }
 fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
+    // R27 H3: the History panel works on the local history here too
+    if (r == .history) {
+        app.core.historyNav(r.history) catch |e| app.say(.warn, "History: {t}", .{e});
+        return;
+    }
     // D130: the track menu's Freeze Track / Unfreeze Track / Flatten (same as the palette's)
     if (r == .track_render) {
         const x = r.track_render;

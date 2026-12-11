@@ -1,6 +1,6 @@
 //! 3DAW entry point (docs/M1_PLAN.md step 3; notes in docs/m1/APP.md).
 //!
-//!   3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID] [--size WxH] [--prefs DIR] [--no-plugin-scan | --plugin-scan]
+//!   3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless | --offscreen] [--root DIR] [--stats] [--theme ID] [--size WxH] [--prefs DIR] [--no-plugin-scan | --plugin-scan]
 //!   3daw mcp [--url URL]                                stdio bridge to a running instance
 //!
 //! Threads: this (main) thread is the UI thread (Cocoa needs it). It owns the App and runs one
@@ -28,7 +28,7 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 }
 
 const usage =
-    \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless] [--root DIR] [--stats] [--theme ID] [--size WxH] [--prefs DIR] [--no-plugin-scan | --plugin-scan]
+    \\usage: 3daw [--project PATH.3daw] [--port N] [--no-audio] [--headless | --offscreen] [--root DIR] [--stats] [--theme ID] [--size WxH] [--prefs DIR] [--no-plugin-scan | --plugin-scan]
     \\       --root DIR: where design/tokens.json and fonts live (default: the .app's Resources, else cwd)
     \\       --theme ID: design/themes/<ID>.json (default classic, D77; console, studio-dark, studio-light, …)
     \\       --size WxH: window size in points (default 1440x900)
@@ -69,6 +69,10 @@ pub fn main(init: std.process.Init) !void {
             audio = false;
         } else if (std.mem.eql(u8, a, "--headless")) {
             opt.headless = true;
+        } else if (std.mem.eql(u8, a, "--offscreen")) {
+            // a window that is never shown or activated: the UI runs and MCP screenshots work
+            // (offscreen renders), but nothing comes to the front (test runs)
+            opt.offscreen = true;
         } else if (std.mem.eql(u8, a, "--stats")) {
             opt.stats = true;
         } else if (std.mem.eql(u8, a, "--prefs") and i + 1 < args.len) {
@@ -118,7 +122,7 @@ fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Ma
 
 const session_max_age_s: i64 = 7 * 24 * 3600;
 
-const RunOptions = struct { headless: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null, plugin_scan: ?bool = null, args: []const []const u8 = &.{} };
+const RunOptions = struct { headless: bool = false, offscreen: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null, plugin_scan: ?bool = null, args: []const []const u8 = &.{} };
 
 /// Startup plugin scan: on for a normal launch; off by default in test / e2e / screenshot runs,
 /// recognised by `--prefs DIR`, TDAW_NO_PLUGIN_SCAN=1, or HOME pointing somewhere other than the
@@ -190,7 +194,7 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
         const title = try std.fmt.allocPrintSentinel(arena, "3DAW ({s})", .{app_mod.build_id}, 0);
         // D27 workspaces: shipped presets next to tokens.json; tabs/areas saved per user
         const presets = try std.fmt.allocPrint(arena, "{s}/design/presets", .{root});
-        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme, .width = opt.width, .height = opt.height })) {
+        if (app.openWindow(.{ .tokens_path = tokens, .assets_dir = assets, .title = title, .presets_dir = presets, .prefs_dir = prefs, .look = opt.theme, .width = opt.width, .height = opt.height, .hidden = opt.offscreen })) {
             std.debug.print("3DAW: window open\n", .{});
         } else |e| {
             std.debug.print("3DAW: no window ({t}; run src/ui/fetch-deps.sh?); continuing headless\n", .{e});

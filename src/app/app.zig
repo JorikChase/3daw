@@ -56,6 +56,7 @@ pub const update = @import("update");
 /// D119 crash recovery: backup snapshots of unsaved work, the offer after a crash.
 pub const recovery = @import("recovery.zig");
 pub const recovery_ctl = @import("recovery_ctl.zig");
+pub const history_ctl = @import("history_ctl.zig");
 /// D120 missing media: find files again, relink, replace (io/media_search.zig does the matching).
 pub const missing_ctl = @import("missing_ctl.zig");
 pub const test_hooks = @import("test_hooks.zig");
@@ -691,7 +692,10 @@ pub const App = struct {
         };
         io_mod.media_search.fingerprintAll(path, &app.project); // D120: to find them again
         try io_mod.project_file.save(gpa, app.io, cwd, path, &app.project);
+        const was_untitled = app.isUntitled();
+        if (!same and !was_untitled) recovery_ctl.beforeSaveAs(app); // R27 H3: the old file keeps its history
         if (!same) try app.setFolder(path);
+        history_ctl.afterSave(app, path, same, was_untitled); // R27 H3: Save As is a branch
         recovery_ctl.markSaved(app, app.project.revision);
     }
 
@@ -901,9 +905,12 @@ pub const App = struct {
                 err = e;
             },
             .save => {
+                const was_untitled = app.isUntitled();
+                if (!l.same_folder and !was_untitled) recovery_ctl.beforeSaveAs(app); // R27 H3: the old file keeps its history
                 if (!l.same_folder) app.setFolder(l.path) catch |e| {
                     err = e;
                 };
+                if (err == null) history_ctl.afterSave(app, l.path, l.same_folder, was_untitled); // R27 H3: Save As is a branch
                 if (err == null) recovery_ctl.markSaved(app, l.project.revision);
                 // D120: the fingerprints the save computed (not a change of the project)
                 if (err == null) for (l.project.media.items) |sm| for (app.project.media.items) |*am| {
@@ -1967,6 +1974,8 @@ pub const App = struct {
         app.gpa.free(app.folder);
         app.folder = f;
         app.plugs.folder = f;
+        // R27 H3: the main branch of a new history is named after the project file
+        app.history.setProjectName(if (app.isUntitled()) "Untitled" else history_ctl.stem(f));
     }
 
     // ------------------------------------------------------------ window (src/ui, WS-D)
@@ -1976,6 +1985,8 @@ pub const App = struct {
         assets_dir: [:0]const u8 = "src/ui/deps",
         /// Non-activating floating panel (tests/bench: composited, never steals focus).
         float_panel: bool = false,
+        /// `--offscreen`: never shown (MCP screenshots still work).
+        hidden: bool = false,
         width: f32 = 1440,
         height: f32 = 900,
         title: [:0]const u8 = "3DAW",
@@ -1994,6 +2005,7 @@ pub const App = struct {
             .width = wo.width,
             .height = wo.height,
             .float_panel = wo.float_panel,
+            .hidden = wo.hidden,
             .title = wo.title,
             .look = wo.look,
             .assets_dir = wo.assets_dir,
@@ -2212,6 +2224,7 @@ pub const App = struct {
             .track_render => |x| app.trackRender(x.track, x.op) catch |e| app.sayErr("{s}: {t}", .{ @tagName(x.op), e }),
             .recovery => |x| recovery_ctl.answer(app, x) catch |e| app.sayErr("Recovery failed: {t}", .{e}),
             .missing_media => |x| missing_ctl.uiRequest(app, x) catch |e| app.sayErr("Missing files: {t}", .{e}),
+            .history => |x| history_ctl.uiRequest(app, x) catch {}, // R27 H3 (said in the status line)
             .file_action => |fa| {
                 app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
                 const act: palette.Action = switch (fa) {
@@ -2502,6 +2515,7 @@ pub const App = struct {
         const w = app.win orelse return;
         app.summaries.sync(&app.project, app.media);
         app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
+        history_ctl.syncView(app, &w.view); // R27 H3: the History panel's graph
         const reqs = w.frameWith(&app.project, app.uiStatus(), app.uiPresence(w));
         for (reqs) |r| app.handleRequest(r) catch |e| {
             // e.g. a drag clamped past a core limit: the model keeps its last valid value
@@ -2817,6 +2831,11 @@ pub const App = struct {
     /// Live workflow gaps (punch, tap tempo, Capture MIDI, live MIDI input) over MCP.
     pub fn liveTools(app: *App, r: mcp.LiveRequest, _: std.mem.Allocator, s: *Stringify) !void {
         return live_ctl.handle(app, r, s);
+    }
+
+    /// MCP history_* / project_save_copy (R27 H3).
+    pub fn historyTools(app: *App, r: mcp.HistoryRequest, _: std.mem.Allocator, s: *Stringify) !void {
+        return history_ctl.mcpRequest(app, r, s);
     }
 
     /// D59 themes over MCP (ui_theme_list / get / set / patch).
