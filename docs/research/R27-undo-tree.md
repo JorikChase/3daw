@@ -6,8 +6,8 @@ Prototype: [`experiments/R27-undo-tree/`](../../experiments/R27-undo-tree/) (Zig
 
 ## 1. Answer in 8 lines
 
-1. **Store changes, not projects.** Today every undo step is a whole `Project` clone in RAM (52.8 MiB for 200 steps of the D119 "large" project), and the crash backup writes each one as a full project.json: **222 MiB**. D124's 30-step cap still writes **36.5 MiB** and throws 170 steps away.
-2. **The prototype keeps all 1128 steps of the same project in 857 KiB on disk** (op log + checkpoints, deflated). That is about 260× smaller than today's 200-step backup, with 5.6× more steps. A 60-step fork costs +30 KiB.
+1. **Store changes, not projects.** Today every undo step is a whole `Project` clone in RAM (52.8 MiB for 200 steps of the D119 "large" project), and the crash backup writes each one as a full project.json: **222 MiB**. D124's 30-step cap, now on main (`32db81d`, merged in `f9718c8`), still writes **36.5 MiB** (measured: 37 358 KiB in the crash matrix) and throws 170 steps away; RAM is unchanged, because `History` still keeps 200 clones.
+2. **The prototype keeps all 1128 steps of the same project in 857 KiB on disk** (op log + checkpoints, deflated). That is about 260× smaller than the pre-D124 200-step backup and **about 44× smaller than D124's 30-step backup, with 38× more steps**. A 60-step fork costs +30 KiB.
 3. **One model for everything:** a DAG of steps. Each node holds a parent, a forward op batch and its exact inverse, a label, a time and an author. Some nodes also hold a checkpoint. Undo and redo move along an edge. A fork is a node with two children. A merge is a node with two parents. The crash backup is the DAG's append-only file.
 4. **The ops are the collab schema's ops** (`src/collab/schema.zig`: flat `<kind>:<id>` entity maps of LWW fields, plus order lists). A solo step, a collab commit and a merged fork use the same vocabulary. The prototype rebuilds projects with the collab peer's own `schema.materialize`. Every jump in the benchmark matched the recorded project bit for bit (canonical BLAKE3).
 5. **Sparse means content-addressed.** Ops, checkpoint buckets (one per track and entity kind), media and plugin state are stored under their hash. Forks share everything they have not changed. Procedural data (freezes, waveforms, stretched audio, analyses) is a cache keyed by the hash of its inputs. It is never history and never backed up.
@@ -19,16 +19,16 @@ Prototype: [`experiments/R27-undo-tree/`](../../experiments/R27-undo-tree/) (Zig
 
 Benchmark W1 replays the D119 crash-matrix "large" case through the real `Project.apply`: 1 track + 64 tracks, one media file, 1024 clips (16 per new track), then 40 track-gain edits. That makes 1128 undoable steps. ReleaseFast, Apple Silicon, one run each; see `results/bench-ckpt64.txt`.
 
-| | today (`core.History`, limit 200) | D124 (30 steps in backups) | R27 prototype |
+| | before D124 (`core.History`, limit 200) | **main today: D124 shipped** (30 steps in backups) | R27 prototype |
 |---|---|---|---|
-| steps kept | last 200, one line | last 30 in the backup | **all 1128**, every branch |
+| steps kept | last 200, one line | 200 in RAM; the backup keeps the last 30 undo (+ up to 30 redo); the recovery dialog says 170 were dropped | **all 1128**, every branch |
 | RAM | 52.8 MiB (200 clones) | same | 6.9 MiB document + pack |
-| crash backup on disk | **222.4 MiB** (D119 report: 227 731 KiB) | 36.5 MiB | **857 KiB** (pack 736 + nodes 121) |
-| worker time to write backup | 219 ms toJson of 200 steps (+ fsync) | ~35 ms | append the new step only (~1 KiB) |
-| record one step | 16 µs p50 / 23 µs p95 (clone) | — | 61 µs p50 / 78 µs p95 (scoped diff + inverse + hash + deflate) |
-| undo / redo | ~0 µs (pointer swap) | — | 15 µs p50, 1.6 ms p95, 2.0 ms max |
-| jump N steps | N undos; only within the last 200 | — | any node: 1.7 ms p50, 4.1 ms p95 (mean distance 479) |
-| fork | impossible: the next edit clears redo | — | free: a 60-step fork adds 30 KiB; switching costs 2.0 ms |
+| crash backup on disk | **222.4 MiB** (D119 report: 227 731 KiB) | **36.5 MiB** (crash matrix on main: 37 358 KiB; the prototype's estimate from 30 step JSONs + current: 36.5 MiB) | **857 KiB** (pack 736 + nodes 121) |
+| worker time to write backup | 219 ms toJson of 200 steps (+ fsync); D119 report: 66 ms incremental | crash matrix on main: 64–85 ms per backup, UI 879–898 µs | append the new step only (~1 KiB) |
+| record one step | 16 µs p50 / 23 µs p95 (clone) | same (D124 changes only the backup) | 61 µs p50 / 78 µs p95 (scoped diff + inverse + hash + deflate) |
+| undo / redo | ~0 µs (pointer swap) | same; after a crash only 30 steps come back | 15 µs p50, 1.6 ms p95, 2.0 ms max |
+| jump N steps | N undos; only within the last 200 | same | any node: 1.7 ms p50, 4.1 ms p95 (mean distance 479) |
+| fork | impossible: the next edit clears redo | same | free: a 60-step fork adds 30 KiB; switching costs 2.0 ms |
 
 Other numbers:
 - **Today's save:** project.json is 1205 KiB. The same state as one R27 checkpoint is 79 KiB deflated (969 KiB raw). Writing it takes 8.4 ms, or 2.2 ms when nothing changed (all buckets deduplicated). Loading takes 1.8 ms and materializing 1.6 ms.
@@ -190,7 +190,7 @@ Not done in the prototype: writing on a worker thread with fsync batching, crash
 
 ## 7. D124, revised (proposal for Jorik; DECISIONS.md not edited)
 
-D124 was a good stop-gap for a 222 MiB problem. With the op DAG the backup holds **every** step for less than 1 % of the cost of 30 snapshots, so the cap only throws work away. Proposed replacement text:
+D124 (shipped on main) was a good stop-gap: it took the big backup from 222 to 36.5 MiB. With the op DAG the backup holds **every** step (1128 here) in 857 KiB, about 2 % of D124's 30 snapshots, so the cap would only throw work away. D124's `undo_dropped` count and the dialog line that says how many steps were lost can go too. Proposed replacement text:
 
 > **D124 (revised by R27):** the crash backup is the project's history itself: every undo step, every fork, appended as it happens (`name.3daw/history/`), so a crash loses at most the last debounce interval and never undo history. No step cap. Old unnamed steps are thinned by the retention policy (R27 §5.5), never by the backup.
 
@@ -206,7 +206,7 @@ D124 was a good stop-gap for a 222 MiB problem. With the op DAG the backup holds
 | **H6** collab bridge | session commits as DAG nodes (Loro frontiers); fork a session; merge a fork into a session | two-process test (`test-collab-procs`) plus fork/merge |
 | **H7** retention + GC | thinning policy, media GC to trash, "Save clean copy", export fork as project / as `.als` | settings and usertest |
 
-H1–H2 alone replace D124 and fix the 222 MiB backup. H3–H4 deliver what D127 asks for.
+H1–H2 alone replace D124 (36.5 MiB, 30 steps) with a sub-MiB backup that keeps every step. H3–H4 deliver what D127 asks for.
 
 ## 9. Risks
 - **Field renames break old history** (keys are reflected field names). Mitigation: one key-migration table shared with collab, plus a schema version in each pack.
