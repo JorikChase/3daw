@@ -56,7 +56,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .tag = .dialog,
             .role = "dialog",
             .name = "Recover unsaved work",
-            .states = k.fmt(",\"project\":\"{s}\",\"saved\":\"{s}\",\"undo_steps\":{d},\"untitled\":{}", .{ o.name(), o.when(), o.steps, o.untitled }),
+            .states = k.fmt(",\"project\":{f},\"saved\":{f},\"undo_steps\":{d},\"untitled\":{}", .{ std.json.fmt(o.name(), .{}), std.json.fmt(o.when(), .{}), o.steps, o.untitled }),
             .dir = .column,
             .pad = .{ .l = 20, .r = 20, .t = 16, .b = 14 },
             .gap = 6,

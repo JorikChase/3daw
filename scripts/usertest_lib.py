@@ -243,3 +243,33 @@ def column_ink(png, rect, scale, bg=None, thr=40, bright=False):
                 n += 1
         out.append(n)
     return out
+
+
+def launch_args(binary, home, args=(), env_extra=None):
+    """Start 3DAW with extra arguments (--project, --prefs); returns (proc, Mcp, project folder).
+    The log is appended to <home>/app.log; the MCP port comes from this launch's log lines."""
+    os.makedirs(home, exist_ok=True)
+    logp = os.path.join(home, "app.log")
+    with open(logp, "a") as f:
+        f.write("\n----- launch " + " ".join(args) + "\n")
+    start = os.path.getsize(logp)
+    log = open(logp, "a")
+    env = dict(os.environ, HOME=home, TDAW_DIALOGS="stub")
+    env.update(env_extra or {})
+    p = subprocess.Popen([os.path.abspath(binary), "--no-audio", "--no-plugin-scan"] + list(args), stdout=log, stderr=subprocess.STDOUT, env=env, cwd=REPO)
+    folder = None
+    for _ in range(240):
+        time.sleep(0.25)
+        text = open(logp, errors="replace").read()[start:]
+        for line in text.splitlines():
+            if line.startswith("3DAW: project "):
+                folder = line[len("3DAW: project "):].strip()
+        if "MCP server at" in text:
+            url = text.split("MCP server at ", 1)[1].split()[0]
+            m = Mcp(int(url.rsplit(":", 1)[1].split("/")[0]))
+            m.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "usertest", "version": "0"}})
+            return p, m, folder
+        if p.poll() is not None:
+            raise RuntimeError("3DAW exited:\n" + text[-4000:])
+    p.kill()
+    raise RuntimeError("no MCP server line in the log")

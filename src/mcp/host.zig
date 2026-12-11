@@ -168,6 +168,11 @@ pub const ProjectStatus = struct {
     /// When the last backup was written (ms since the epoch; 0 = none yet) and how many so far.
     backup_ms: i64 = 0,
     backups: u64 = 0,
+    /// The last backup could not be written (read-only or full disk); it is retried.
+    backup_failing: bool = false,
+    /// Cost of the last backup: UI-thread time (cloning) and worker time (JSON, fsync, rename).
+    backup_build_us: u64 = 0,
+    backup_write_ms: f64 = 0,
     /// D120: media whose file was not found (their clips are offline) and plug-ins not installed.
     missing_media: u32 = 0,
     missing_plugins: u32 = 0,

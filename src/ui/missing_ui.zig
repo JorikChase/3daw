@@ -121,7 +121,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         }
         for (mv.rows[0..mv.n]) |*r| {
             const id = k.fmt("dialog.missing.media.{d}", .{r.media});
-            k.box(.{ .id = id, .role = "row", .name = r.name(), .states = k.fmt(",\"media\":{d},\"state\":\"{t}\",\"candidates\":{d},\"selected\":{d}", .{ r.media, r.state, r.n, r.sel }), .value = r.detail(), .w = .grow, .h = .fixed, .hv = row_h, .dir = .column, .pad = .{ .l = 8, .r = 6, .t = 3, .b = 3 }, .bg = t.surface_inset, .radius = t.radius_sm });
+            k.box(.{ .id = id, .role = "row", .name = r.name(), .states = k.fmt(",\"media\":{d},\"state\":\"{t}\",\"candidates\":{d},\"selected\":{d}", .{ r.media, r.state, r.n, r.sel }), .value = k.fmt("{f}", .{std.json.fmt(r.detail(), .{})}), .w = .grow, .h = .fixed, .hv = row_h, .dir = .column, .pad = .{ .l = 8, .r = 6, .t = 3, .b = 3 }, .bg = t.surface_inset, .radius = t.radius_sm });
             defer k.end();
             {
                 k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .cross = .center, .gap = 5 });

@@ -3333,7 +3333,7 @@ pub const View = struct {
                     .name = c.name.slice(),
                     .rect = if (L.hdr_right) hclip(r, L.lanes) else r, // D117: never over the right-hand headers
                     .visible = vis(r, L.lanes),
-                    .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(p.effectiveViewMode(tr, c)), cov }),
+                    .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s},\"offline\":{}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(p.effectiveViewMode(tr, c)), cov, std.mem.indexOfScalar(core.MediaId, v.offline, c.media) != null }),
                     .value = try F(&b2, "{{\"start\":{d},\"length\":{d},\"offset\":{d},\"media\":{d},\"gain_db\":{d:.2},\"unit\":\"tick\"}}", .{ c.start, c.length, c.offset, c.media, c.gain_db }),
                     .actions = "[\"click\",\"drag\",\"trim_start\",\"trim_end\"]",
                 });

@@ -5,6 +5,7 @@
 //!                                   default action: like a real crash)
 //!   TDAW_TEST_CRASH=<point>:pause   log "test hook: paused at <point>" and sleep (the script
 //!                                   SIGKILLs the app while it is stopped there)
+//!   TDAW_TEST_CRASH=<point>:<mode>:N  only the N-th time the point is reached (1 = first)
 //!
 //! Points: save (worker, after the media copies, before project.json), snapshot (worker,
 //! undo steps written, manifest not yet), render (worker, after rendering, before the file is
@@ -13,6 +14,7 @@
 const std = @import("std");
 
 pub var enabled: bool = false;
+var hits: std.atomic.Value(u32) = .init(0);
 
 pub fn hit(point: []const u8) void {
     if (!enabled) return;
@@ -21,6 +23,8 @@ pub fn hit(point: []const u8) void {
     const name = it.next() orelse return;
     if (!std.mem.eql(u8, name, point)) return;
     const pause = if (it.next()) |m| std.mem.eql(u8, m, "pause") else false;
+    const nth = if (it.next()) |n| std.fmt.parseInt(u32, n, 10) catch 1 else 1;
+    if (hits.fetchAdd(1, .acq_rel) + 1 != nth) return;
     var b: [128]u8 = undefined;
     const line = std.fmt.bufPrint(&b, "3DAW test hook: {s} at {s}\n", .{ if (pause) "paused" else "crashing", point }) catch return;
     _ = std.c.write(2, line.ptr, line.len);
