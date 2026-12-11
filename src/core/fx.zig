@@ -5,7 +5,9 @@
 //! `toNorm` / `fromNorm`, shared by the engine (automation, modulation), the UI knobs and MCP.
 const std = @import("std");
 
-pub const max_params = 32;
+/// D100 live-devices: 64 (was 32) for the FM synth (Live Operator imports); the project file
+/// stores each kind's own count, so older files load unchanged.
+pub const max_params = 64;
 
 pub const Scale = enum { lin, log, choice, toggle };
 
@@ -44,12 +46,14 @@ pub const Kind = enum {
     sampler,
     drums,
     specimen,
+    // ---- D100 live-devices: four-operator FM synth (Live Operator imports), dsp/fm.zig
+    fm,
 };
 
 /// Native instruments: receive the track's notes (chain index 0, `Device.instrument`).
 pub fn isInstrument(k: Kind) bool {
     return switch (k) {
-        .sampler, .drums, .specimen => true,
+        .sampler, .drums, .specimen, .fm => true,
         else => false,
     };
 }
@@ -423,6 +427,14 @@ pub const sampler = struct {
     pub const rr = 24;
     pub const slide_flt = 25;
     pub const press_amp = 26;
+    // ---- D100 live-devices: Live Simpler laws for imported Simplers (hidden state)
+    /// 1 = the envelope, velocity and filter-modulation laws of Live's Simpler (set by `.als`
+    /// import); 0 = 3DAW's own.
+    pub const live = 27;
+    /// Live envelope slopes (−1 … 1) for attack, decay and release.
+    pub const a_slope = 28;
+    pub const d_slope = 29;
+    pub const r_slope = 30;
 };
 pub const voice_modes = [_][]const u8{ "Poly", "Mono", "Legato" };
 const sampler_specs = [_]Spec{
@@ -453,6 +465,10 @@ const sampler_specs = [_]Spec{
     .{ .name = "Round Robin", .min = 0, .max = 2, .def = 1, .scale = .choice, .choices = &.{ "Off", "Cycle", "Random" } },
     .{ .name = "Slide > Filter", .unit = "oct", .min = 0, .max = 4, .def = 1 },
     .{ .name = "Press > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Live laws", .min = 0, .max = 1, .def = 0, .scale = .toggle, .automatable = false, .hidden = true },
+    .{ .name = "Attack slope", .min = -1, .max = 1, .def = 0, .automatable = false, .hidden = true },
+    .{ .name = "Decay slope", .min = -1, .max = 1, .def = 1, .automatable = false, .hidden = true },
+    .{ .name = "Release slope", .min = -1, .max = 1, .def = 1, .automatable = false, .hidden = true },
 };
 
 pub const drums = struct {
@@ -576,6 +592,67 @@ const specimen_specs = [_]Spec{
     .{ .name = "Transpose", .unit = "st", .min = -48, .max = 48, .def = 0 },
 };
 
+// ---- D100 live-devices: FM synth (dsp/fm.zig). Per operator (A–D) 12 params from `fm.op(i, …)`,
+// then the globals. Ratios are frequency multiples, levels linear, times in ms.
+pub const fm = struct {
+    pub const per_op = 12;
+    pub const on = 0;
+    pub const ratio = 1;
+    pub const fixed = 2;
+    pub const fixed_hz = 3;
+    pub const level = 4;
+    pub const initial = 5;
+    pub const peak = 6;
+    pub const sustain = 7;
+    pub const attack = 8;
+    pub const decay = 9;
+    pub const release = 10;
+    pub const vel = 11;
+    pub fn op(i: usize, f: usize) u32 {
+        return @intCast(i * per_op + f);
+    }
+    pub const algorithm = 48;
+    pub const volume = 49;
+    pub const pan = 50;
+    pub const tone = 51;
+    pub const spread = 52;
+    pub const transpose = 53;
+    pub const time = 54;
+    /// feedback of operators A–D (55 … 58)
+    pub const feedback = 55;
+    pub const voices = 59;
+};
+const fm_specs = blk: {
+    var o: [60]Spec = undefined;
+    const names = [_][]const u8{ "A", "B", "C", "D" };
+    for (0..4) |i| {
+        const n = names[i];
+        const b = i * fm.per_op;
+        o[b + fm.on] = .{ .name = n ++ " On", .min = 0, .max = 1, .def = 1, .scale = .toggle };
+        o[b + fm.ratio] = .{ .name = n ++ " Ratio", .min = 0.0625, .max = 64, .def = 1, .scale = .log };
+        o[b + fm.fixed] = .{ .name = n ++ " Fixed", .min = 0, .max = 1, .def = 0, .scale = .toggle };
+        o[b + fm.fixed_hz] = .{ .name = n ++ " Fixed Hz", .unit = "Hz", .min = 0.1, .max = 20000, .def = 100, .scale = .log };
+        o[b + fm.level] = .{ .name = n ++ " Level", .min = 0, .max = 1, .def = if (i == 0) 1 else 0 };
+        o[b + fm.initial] = .{ .name = n ++ " Initial", .min = 0, .max = 1, .def = 0 };
+        o[b + fm.peak] = .{ .name = n ++ " Peak", .min = 0, .max = 1, .def = 1 };
+        o[b + fm.sustain] = .{ .name = n ++ " Sustain", .min = 0, .max = 1, .def = 1 };
+        o[b + fm.attack] = .{ .name = n ++ " Attack", .unit = "ms", .min = 0.1, .max = 20000, .def = 0.1, .scale = .log };
+        o[b + fm.decay] = .{ .name = n ++ " Decay", .unit = "ms", .min = 1, .max = 60000, .def = 600, .scale = .log };
+        o[b + fm.release] = .{ .name = n ++ " Release", .unit = "ms", .min = 1, .max = 60000, .def = 50, .scale = .log };
+        o[b + fm.vel] = .{ .name = n ++ " Vel", .unit = "%", .min = 0, .max = 1, .def = 0 };
+    }
+    o[fm.algorithm] = .{ .name = "Algorithm", .min = 0, .max = 10, .def = 0, .scale = .choice, .choices = &.{ "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11" } };
+    o[fm.volume] = .{ .name = "Volume", .unit = "dB", .min = -70, .max = 6, .def = -12 };
+    o[fm.pan] = .{ .name = "Pan", .min = -1, .max = 1, .def = 0 };
+    o[fm.tone] = .{ .name = "Tone", .unit = "%", .min = 0, .max = 1, .def = 0.7 };
+    o[fm.spread] = .{ .name = "Spread", .unit = "%", .min = 0, .max = 1, .def = 0 };
+    o[fm.transpose] = .{ .name = "Transpose", .unit = "st", .min = -48, .max = 48, .def = 0 };
+    o[fm.time] = .{ .name = "Time", .min = 0.01, .max = 100, .def = 1, .scale = .log };
+    for (0..4) |i| o[fm.feedback + i] = .{ .name = names[i] ++ " Feedback", .unit = "%", .min = 0, .max = 1, .def = 0 };
+    o[fm.voices] = .{ .name = "Voices", .min = 1, .max = 16, .def = 16 };
+    break :blk o;
+};
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,
@@ -593,6 +670,7 @@ pub fn specs(k: Kind) []const Spec {
         .sampler => &sampler_specs,
         .drums => &drums_specs,
         .specimen => &specimen_specs,
+        .fm => &fm_specs,
     };
 }
 
@@ -663,7 +741,7 @@ pub fn formatSpec(s: Spec, x: f32, buf: []u8) []const u8 {
 
 /// Every kind's param list for MCP (`set_fx_param.param` docs).
 pub const mcp_doc: []const u8 = blk: {
-    @setEvalBranchQuota(200_000);
+    @setEvalBranchQuota(400_000);
     var s: []const u8 = "Param index (ParamAddr.param; automation/modulation address the same index). ";
     for (std.meta.fields(Kind)) |f| {
         s = s ++ f.name ++ ": ";
