@@ -30,7 +30,24 @@ pub const State = struct {
     capture: bool = false,
     open: std.ArrayList(Open) = .empty,
     spans: std.ArrayList(S.cmd.Span) = .empty,
-    rec: ?SlotRec = null,
+    /// Slots being recorded into (Live's Session Record records every armed track at once).
+    recs: [16]SlotRec = undefined,
+    n_rec: u8 = 0,
+
+    pub fn first(s: *const State) ?SlotRec {
+        return if (s.n_rec > 0) s.recs[0] else null;
+    }
+    pub fn recFor(s: *State, track: Id) ?*SlotRec {
+        for (s.recs[0..s.n_rec]) |*r| if (r.track == track) return r;
+        return null;
+    }
+    pub fn dropRec(s: *State, track: Id) void {
+        for (s.recs[0..s.n_rec], 0..) |r, i| if (r.track == track) {
+            s.recs[i] = s.recs[s.n_rec - 1];
+            s.n_rec -= 1;
+            return;
+        };
+    }
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.open.deinit(gpa);
@@ -57,7 +74,7 @@ pub fn launch(c: *Core, clip: Id, release: bool) !void {
     const p = c.project;
     const slot = S.slotOf(p, clip) orelse return error.NotFound;
     const track = p.tracks.items[slot.track].id;
-    if (c.sess.rec) |r| if (r.track == track and !release) try finishRecording(c);
+    if (c.sess.recFor(track) != null and !release) try finishRecording(c);
     try cmd(c, .{ .launch = .{ .track = track, .clip = clip, .release = release } });
 }
 
@@ -84,9 +101,9 @@ pub fn setCapture(c: *Core, on: bool) !void {
 /// Start recording into (track, scene), or finish the recording running there.
 pub fn slotRecord(c: *Core, track: Id, scene: Id) !void {
     const p = c.project;
-    if (c.sess.rec) |r| {
-        if (r.track == track and r.scene == scene) return finishRecording(c);
-        return error.BadValue; // one slot at a time
+    if (c.sess.n_rec > 0) {
+        if (c.sess.recFor(track)) |r| if (r.scene == scene) return finishRecording(c);
+        return error.BadValue; // one recording at a time (Session Record starts several together)
     }
     const ti = p.trackIndex(track) orelse return error.NotFound;
     _ = S.sceneIndex(p, scene) orelse return error.NotFound;
@@ -96,15 +113,57 @@ pub fn slotRecord(c: *Core, track: Id, scene: Id) !void {
     const st = c.eng.snapshot();
     const start = if (st.playing) nextLine(c, st.playhead) else st.playhead;
     if (!st.recording) try c.host.vt.record(c.host.ctx);
-    c.sess.rec = .{ .track = track, .scene = scene, .start = start };
+    c.sess.recs[0] = .{ .track = track, .scene = scene, .start = start };
+    c.sess.n_rec = 1;
     c.say(.info, "Recording into the slot", .{});
 }
 
-fn finishRecording(c: *Core) !void {
-    const r = &(c.sess.rec orelse return);
-    if (r.stop != null) return;
+/// Live's Session Record button: every armed track records a new clip into `scene` (null = the
+/// first scene); when a slot there is taken the next scene down with all of them free is used,
+/// and with none free a new scene is added at the end. Pressed while recording: the clips end on
+/// the next quantisation line and play on (Live: "the new clips continue playing").
+pub fn sessionRecord(c: *Core, scene: ?Id) !void {
+    if (c.sess.n_rec > 0) return finishRecording(c);
+    const p = c.project;
+    var armed: [16]usize = undefined;
+    var na: usize = 0;
+    for (p.tracks.items, 0..) |*t, i| if (t.arm and t.role == .normal and na < armed.len) {
+        armed[na] = i;
+        na += 1;
+    };
+    if (na == 0) return c.say(.warn, "Session Record: arm a track first", .{});
+    const from: usize = if (scene) |sid| S.sceneIndex(p, sid) orelse 0 else 0;
+    var target: ?Id = null;
+    var si = from;
+    while (si < p.scenes.items.len) : (si += 1) {
+        const sid = p.scenes.items[si].id;
+        const free = for (armed[0..na]) |ti| {
+            if (S.slotClip(p, ti, sid) != null) break false;
+        } else true;
+        if (free) {
+            target = sid;
+            break;
+        }
+    }
+    if (target == null) { // Live adds a scene when the slots are taken
+        const r = try c.apply(.{ .add_scene = .{} }, 0);
+        target = r.created;
+    }
     const st = c.eng.snapshot();
-    r.stop = @max(nextLine(c, st.playhead + 1), r.start + 1);
+    const start = if (st.playing) nextLine(c, st.playhead) else st.playhead;
+    for (armed[0..na]) |ti| {
+        c.sess.recs[c.sess.n_rec] = .{ .track = c.project.tracks.items[ti].id, .scene = target.?, .start = start };
+        c.sess.n_rec += 1;
+    }
+    if (!st.recording) try c.host.vt.record(c.host.ctx);
+    c.say(.info, "Session Record: {d} track(s) into scene {d}", .{ na, (S.sceneIndex(c.project, target.?) orelse 0) + 1 });
+}
+
+fn finishRecording(c: *Core) !void {
+    if (c.sess.n_rec == 0 or c.sess.recs[0].stop != null) return;
+    const st = c.eng.snapshot();
+    const stop = @max(nextLine(c, st.playhead + 1), c.sess.recs[0].start + 1);
+    for (c.sess.recs[0..c.sess.n_rec]) |*r| r.stop = stop;
 }
 
 /// Every frame: capture spans, end a slot recording on its line.
@@ -116,14 +175,11 @@ pub fn poll(c: *Core) void {
         if (n < evs.len) break;
     }
     flush(c) catch |e| std.log.err("session capture not written: {t}", .{e});
-    if (c.sess.rec) |*r| if (r.stop) |stop| if (!r.ended) {
+    if (c.sess.n_rec > 0) if (c.sess.recs[0].stop) |stop| if (!c.sess.recs[0].ended) {
         const st = c.eng.snapshot();
-        if (!st.recording) {
-            r.ended = true;
-        } else if (st.playhead >= stop) {
-            c.eng.transport(.rec_off) catch return;
-            r.ended = true;
-        }
+        if (st.recording and st.playhead < stop) return;
+        if (st.recording) c.eng.transport(.rec_off) catch return;
+        for (c.sess.recs[0..c.sess.n_rec]) |*r| r.ended = true;
     };
 }
 
@@ -165,15 +221,15 @@ fn flush(c: *Core) !void {
 /// A finished audio take on the recording slot's track → that slot's clip (the `add_clip` the
 /// take made becomes `add_session_clip`, trimmed to the grid lines). False: not ours.
 pub fn slotTake(c: *Core, x: *P.Command) bool {
-    const r = c.sess.rec orelse return false;
-    if (x.* != .add_clip or x.add_clip.track != r.track) return false;
+    if (x.* != .add_clip) return false;
+    const r = (c.sess.recFor(x.add_clip.track) orelse return false).*;
     const ac = x.add_clip;
     const p = c.project;
     const m = p.findMedia(ac.media) orelse return false;
     const stop = r.stop orelse ac.start + ac.length;
     const len = @min(stop, ac.start + ac.length) - r.start;
     if (len <= 0 or r.start < ac.start) {
-        c.sess.rec = null;
+        c.sess.dropRec(r.track);
         return false; // too short: keep it as an arrangement clip
     }
     const frames: u64 = @intFromFloat(@round(core.time.tickToSample(r.start - ac.start, p.tempo_bpm, m.sample_rate)));
@@ -184,9 +240,8 @@ pub fn slotTake(c: *Core, x: *P.Command) bool {
 /// A finished MIDI take on the recording slot's track → that slot's clip with the notes that
 /// fall inside it. True when handled.
 pub fn slotMidiTake(c: *Core, t: anytype) bool {
-    const r = c.sess.rec orelse return false;
-    if (t.track != r.track) return false;
-    c.sess.rec = null;
+    const r = (c.sess.recFor(t.track) orelse return false).*;
+    c.sess.dropRec(r.track);
     const stop = r.stop orelse t.end;
     const len = @min(stop, t.end) - r.start;
     if (len <= 0) return false;
@@ -210,7 +265,7 @@ pub fn slotMidiTake(c: *Core, t: anytype) bool {
 
 /// The slot clip just recorded plays on (at its quantisation).
 pub fn launchRecorded(c: *Core, track: Id, clip: Id) void {
-    c.sess.rec = null;
+    c.sess.dropRec(track);
     c.host.vt.publish(c.host.ctx, false);
     cmd(c, .{ .launch = .{ .track = track, .clip = clip } }) catch {};
 }

@@ -44,6 +44,7 @@ test {
     _ = @import("clip_view_midi_test.zig"); // MIDI Clip View: boxes + the embedded piano roll
     _ = @import("live_layout_test.zig");
     _ = @import("live_layout2_test.zig");
+    _ = @import("live_layout_leftovers_test.zig");
     _ = @import("tracks_groups_test.zig"); // D121 reorder + group tracks
     _ = @import("settings_test.zig"); // R25 settings menus + Audio panel
     _ = @import("devtools/panels.zig"); // Inspector, Command line, System log

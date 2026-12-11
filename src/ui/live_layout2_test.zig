@@ -256,8 +256,11 @@ test "D117 control row: Live's order, and the new controls act" {
     const fol = f.v.arr.follow;
     try f.click(F.live(.follow, 0, 0));
     try testing.expect(f.v.arr.follow != fol);
-    try f.click(F.live(.overdub, 0, 0));
-    try testing.expect(f.v.lv.overdub);
+    f.other.clearRetainingCapacity();
+    try f.click(F.live(.overdub, 0, 0)); // the recorder's switch (appcore), toggled
+    try testing.expect(for (f.other.items) |r| {
+        if (r == .transport and r.transport == .overdub and r.transport.overdub == null) break true;
+    } else false);
     f.other.clearRetainingCapacity();
     try f.click(.{ .live = .{ .kind = .metronome } });
     try f.click(F.live(.back_to_arr, 0, 0));
@@ -273,10 +276,19 @@ test "D117 control row: Live's order, and the new controls act" {
         else => {},
     };
     try testing.expect(met and back);
-    // nudge moves the song position a 32nd note
-    f.st.playhead = 4 * tpq;
-    try f.click(F.live(.nudge_up, 0, 0));
-    try testing.expectEqual(4 * tpq + @divTrunc(tpq, 32), f.st.playhead);
+    // Nudge bends the tempo while held: +1 on press, 0 on release (Live's manual)
+    f.other.clearRetainingCapacity();
+    const nu = f.centre(F.live(.nudge_up, 0, 0)).?;
+    try f.v.inject(.{ .pointer_down = .{ .x = nu[0], .y = nu[1] } });
+    try f.frame();
+    try testing.expect(f.other.items.len > 0 and f.other.items[f.other.items.len - 1].transport.nudge == 1);
+    try f.v.inject(.{ .pointer_up = .{ .x = nu[0], .y = nu[1] } });
+    try f.frame();
+    try testing.expectEqual(@as(i8, 0), f.other.items[f.other.items.len - 1].transport.nudge);
+    f.st.nudge = 1; // lit while the app reports it held
+    try f.frame();
+    try testing.expect(f.v.findNode(F.live(.nudge_up, 0, 0)) != null);
+    f.st.nudge = 0;
     // loop length: drag up a bar
     const ll = try f.rect(F.live(.loop_len, 0, 0));
     try f.v.inject(.{ .pointer_down = .{ .x = ll.x + 10, .y = ll.y + 10 } });

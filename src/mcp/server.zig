@@ -619,6 +619,28 @@ const hand_tools = [_]Hand{
             return .{ .live = .{ .punch = .{ .in = a.in, .out = a.out } } };
         }
     }.f),
+    hand("transport_nudge", "Tempo Nudge", "Live's Nudge buttons: dir -1 / +1 bends the tempo 5 % slower / faster while held (the project tempo and the tempo field stay), 0 releases. Returns {nudge, tempo}.", struct {
+        dir: i8,
+        pub const docs = .{ .dir = "-1 = Nudge Down held, +1 = Nudge Up held, 0 = released." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .nudge = a.dir } };
+        }
+    }.f),
+    hand("transport_overdub", "MIDI Arrangement Overdub", "Live's Overdub switch (+): on, recorded MIDI merges into the arrangement clip already under it instead of laying a new clip over it. Omitted = toggle. Returns {overdub}.", struct {
+        on: ?bool = null,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .overdub = a.on } };
+        }
+    }.f),
+    hand("session_record", "Session Record", "Live's Session Record button: every armed track records a new clip into `scene` (omitted: the first scene), or the next scene down whose slots are all free, or a new scene; called while recording it ends the recording on the next quantisation line and the clips play on. Returns {recording: [{track, scene}]}.", struct {
+        scene: ?core.Id = null,
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .session_record = a.scene } };
+        }
+    }.f),
     hand("transport_tap_tempo", "Tap Tempo", "One Tap Tempo tap (the T key / TAP button). From the second tap in a row the song tempo is 60 s over the average of the last (up to four) intervals; a pause over 2 s starts over. Taps in a row are one undo step. Returns {bpm} (null until the second tap).", struct {
         at_ms: ?f64 = null,
         pub const docs = .{ .at_ms = "The tap's time in ms on any monotonic clock (scripted taps); omitted = now." };

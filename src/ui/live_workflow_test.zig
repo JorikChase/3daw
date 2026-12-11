@@ -784,6 +784,7 @@ test "panel focus: a click focuses its area, keys go there; the browser's arrows
     try testing.expect(f.v.arr.on);
     if (f.v.ws.browser.items.items.len > 0) {
         f.v.ws.browser.open[f.v.ws.browser.items.items[0].folder] = true;
+        f.v.lv_br.cat = .current_project; // D117: the Live browser walks its own rows (tracks are here)
         f.v.ws.browser.sel = null;
         try f.key(.down, .{});
         try testing.expect(f.v.ws.browser.sel != null);

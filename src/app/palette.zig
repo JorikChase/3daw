@@ -259,6 +259,16 @@ pub const shaper_module_key: u64 = 100;
 /// D63: "Curve: <preset>" keys (`curve_preset_key + preset index`); applied to the selected shape
 /// (module / lane), else the first module of the track's shaper device.
 pub const curve_preset_key: u64 = 200;
+/// D117 browser: the native instruments (`instrument_key + 0..2`: Sampler, Sampler Rack kit,
+/// Specimen) and Live's "Sounds", the instrument presets (`inst_preset_key + index` into
+/// `inst_ctl.allPresets`).
+pub const instrument_key: u64 = 9_000;
+pub const inst_preset_key: u64 = 9_100;
+const instruments = [_]struct { core.project.DeviceKind, []const u8, []const u8 }{
+    .{ .sampler, "Sampler", "instrument: multisample zones" },
+    .{ .drums, "Drum Sampler", "instrument: a kit of pads (Sampler Rack)" },
+    .{ .specimen, "Specimen", "instrument: synth" },
+};
 const shaper_module_detail = [_][]const u8{
     "shaper module: volume (gate, tremolo, sidechain-style pumping)",
     "shaper module: pan (auto-pan)",
@@ -334,7 +344,7 @@ pub const Palette = struct {
 
     fn revisionFn(ctx: ?*anyopaque) u64 {
         const p: *Palette = @ptrCast(@alignCast(ctx.?));
-        return (p.app.sounds.rev.load(.acquire) << 40) ^ (p.app.samples.rev.load(.acquire) << 20) ^ p.app.project.revision;
+        return (p.app.sounds.rev.load(.acquire) << 40) ^ (p.app.samples.rev.load(.acquire) << 20) ^ p.app.project.revision ^ (p.app.places.rev << 52);
     }
 
     fn queryScopedFn(ctx: ?*anyopaque, text: []const u8, scope: ui.types.PaletteScope, sink: *const ui.types.PaletteSink) void {
@@ -397,6 +407,17 @@ pub const Palette = struct {
                 const hay = std.fmt.allocPrint(a, "{s} {s} shaper module {s}", .{ title, shaper_module_detail[fd.value], fd.name }) catch title;
                 if (matches(text, hay)) sink.add(.{ .section = .device, .key = shaper_module_key + fd.value, .title = title, .detail = shaper_module_detail[fd.value], .score = @max(score(text, title), 0.25) });
             }
+            for (instruments, 0..) |ins, i| if (matches(text, ins[1])) {
+                sink.add(.{ .section = .device, .key = instrument_key + i, .title = ins[1], .detail = ins[2], .score = @max(score(text, ins[1]), 0.3) });
+            };
+            // the browser (scope devices) lists every preset; ⌘K only the ones typed for
+            const presets: []const @import("inst_ctl.zig").Preset = if (text.len > 0 or scope == .devices) @import("inst_ctl.zig").allPresets(app, a) catch &.{} else &.{};
+            for (presets, 0..) |pr, i| {
+                const hay = std.fmt.allocPrint(a, "{s} {s} {s} preset sound", .{ pr.name, pr.kind, pr.category }) catch continue;
+                if (text.len > 0 and !matches(text, hay)) continue;
+                const detail = std.fmt.allocPrint(a, "Preset \u{00b7} {s} \u{00b7} {s}", .{ pr.kind, pr.category }) catch continue;
+                sink.add(.{ .section = .device, .key = inst_preset_key + i, .title = pr.name, .detail = detail, .score = @max(score(text, pr.name), 0.2) });
+            }
             if (text.len > 0) for (core.project.curve_presets, 0..) |cp, i| {
                 const title = std.fmt.allocPrint(a, "Curve: {s}", .{cp.name}) catch continue;
                 const cat = core.project.curveCategoryName(cp.category);
@@ -436,6 +457,7 @@ pub const Palette = struct {
             var rows: std.ArrayList(SoundCtl.Row) = .empty;
             app.samples.rows(&rows, a) catch {};
             for (rows.items) |r| sink.add(.{ .section = .sample, .key = r.key, .title = r.title, .detail = r.author, .licence = r.licence, .duration_s = r.duration_s, .score = score(text, r.title) * 0.9 });
+            if (text.len > 0 or scope == .samples) @import("places_ctl.zig").rows(app, text, sink, &score); // D117 browser Places
         }
         if (want(scope, .sound)) {
             app.sounds.request(text);
@@ -691,6 +713,12 @@ pub const Palette = struct {
             };
         } else if (is(tag, "device")) {
             const t = track orelse return app.say("Select a track first", .{});
+            if (key >= inst_preset_key) return p.loadPresetOn(t, @intCast(key - inst_preset_key));
+            if (key >= instrument_key) {
+                const ins = instruments[@min(key - instrument_key, instruments.len - 1)];
+                _ = try app.applyCommand(.{ .set_instrument = .{ .track = t, .kind = ins[0] } });
+                return app.say("{s} is now the instrument", .{ins[1]});
+            }
             if (key >= curve_preset_key) return p.applyCurvePreset(t, @intCast(key - curve_preset_key));
             if (key >= shaper_module_key) return p.addShaperModule(t, @enumFromInt(@as(u8, @intCast(key - shaper_module_key))));
             const kind: core.project.DeviceKind = switch (@as(Device, @enumFromInt(@as(u32, @intCast(key))))) {
@@ -743,6 +771,7 @@ pub const Palette = struct {
                 app.say("{s} is now the instrument", .{info.name});
             } else _ = try app.applyCommand(.{ .add_plugin = .{ .track = t, .format = info.format, .uid = core.Name.from(info.uid), .name = core.Name.from(info.name) } });
         } else if (is(tag, "sample")) {
+            if (key >= ui.types.place_key) return @import("places_ctl.zig").run(app, key, track, at orelse app.engine.snapshot().playhead);
             try app.dropSample(key, track, at orelse app.engine.snapshot().playhead);
         } else if (is(tag, "sound")) {
             const where = at orelse app.engine.snapshot().playhead;
@@ -750,6 +779,25 @@ pub const Palette = struct {
         } else {
             app.say("{s}: not yet", .{tag});
         }
+    }
+
+    /// D117 browser Sounds: a preset onto `track`: its instrument first when the track has
+    /// none of that kind (Live: a preset brings its device).
+    fn loadPresetOn(p: *Palette, track: core.Id, i: usize) !void {
+        const app = p.app;
+        const ic = @import("inst_ctl.zig");
+        const a = p.scratch.allocator();
+        const presets = try ic.allPresets(app, a);
+        if (i >= presets.len) return error.NotFound;
+        const pr = presets[i];
+        const kind: core.project.DeviceKind = if (std.mem.eql(u8, pr.kind, "drums")) .drums else if (std.mem.eql(u8, pr.kind, "specimen")) .specimen else .sampler;
+        const t0 = app.project.findTrack(track) orelse return error.NotFound;
+        const has = if (core.project.instrumentIndex(t0)) |k| t0.devices.items[k].kind == kind else false;
+        if (!has) _ = try app.applyCommand(.{ .set_instrument = .{ .track = track, .kind = kind } });
+        const t = app.project.findTrack(track) orelse return error.NotFound;
+        const k = core.project.instrumentIndex(t) orelse return app.say("{s}: this track cannot hold an instrument", .{pr.name});
+        const r = try ic.presetLoad(app, a, t.devices.items[k].id, pr.name);
+        app.say("Preset {s}: {d} zones, {d} pads", .{ pr.name, r.zones, r.pads });
     }
 
     fn themeRows(p: *Palette, text: []const u8, sink: *const ui.types.PaletteSink) void {

@@ -134,6 +134,14 @@ pub fn sampleAdd(app: *App, r: mcp.InstRequest) !Added {
     return .{ .zone = res.created, .media = media, .pad = pad };
 }
 
+/// D117 browser Sounds: the factory presets, then the user's (index = the browser key's offset).
+pub fn allPresets(app: *const App, a: std.mem.Allocator) ![]const Preset {
+    var out: std.ArrayList(Preset) = .empty;
+    try out.appendSlice(a, &factory);
+    try out.appendSlice(a, try userPresets(app, a, ""));
+    return out.items;
+}
+
 fn userPresets(app: *const App, a: std.mem.Allocator, kind: []const u8) ![]Preset {
     var out: std.ArrayList(Preset) = .empty;
     var db: [std.fs.max_path_bytes]u8 = undefined;

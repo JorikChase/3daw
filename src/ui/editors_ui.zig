@@ -37,7 +37,7 @@ pub const Browser = struct {
     scroll: f32 = 0,
     sel: ?u32 = null,
 
-    pub const Item = struct { folder: u8, section: T.PaletteSection, key: u64, title: []const u8, detail: []const u8, track: Id = 0 };
+    pub const Item = struct { folder: u8, section: T.PaletteSection, key: u64, title: []const u8, detail: []const u8, track: Id = 0, size: u64 = 0, mtime_s: i64 = 0, is_dir: bool = false };
     pub fn init(b: *Browser, gpa: std.mem.Allocator) void {
         b.arena = std.heap.ArenaAllocator.init(gpa);
     }
@@ -192,8 +192,8 @@ fn sinkAdd(ctx: *anyopaque, item: T.PaletteItem) void {
     const c: *C = @ptrCast(@alignCast(ctx));
     const b = &c.v.ws.browser;
     const a = b.arena.allocator();
-    if (item.key >= av.pal_base) return; // our own area actions are not browser items
-    b.items.append(c.v.gpa, .{ .folder = c.folder, .section = item.section, .key = item.key, .title = a.dupe(u8, item.title) catch return, .detail = a.dupe(u8, item.detail) catch "" }) catch {};
+    if (item.key >= av.pal_base and item.key < T.place_key) return; // our own area actions are not browser items (D117 Places files are)
+    b.items.append(c.v.gpa, .{ .folder = c.folder, .section = item.section, .key = item.key, .title = a.dupe(u8, item.title) catch return, .detail = a.dupe(u8, item.detail) catch "", .size = item.size, .mtime_s = item.mtime_s, .is_dir = item.is_dir }) catch {};
 }
 
 fn refreshBrowser(v: *View, p: *const core.Project) void {
@@ -232,7 +232,7 @@ fn browserRows(v: *const View, i: u16, body: Rect, out: []Row) []Row {
         y += rh;
         if (!b.open[f]) continue;
         for (b.items.items, 0..) |it, k| {
-            if (it.folder != f) continue;
+            if (it.folder != f or it.key >= T.place_key) continue; // Places files: the Live browser's
             if (n == out.len) break;
             out[n] = .{ .folder = @intCast(f), .item = @intCast(k), .y = y };
             n += 1;
@@ -791,6 +791,10 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8) void
             b.sel = k;
             @import("live_browser_ui.zig").selected(v, k); // D117 preview
             const it = b.items.items[k];
+            if (it.is_dir) { // D117 Places tree: a click opens / closes the folder
+                if (clicks < 2) @import("live_browser_ui.zig").toggleDir(v, it.detail);
+                return;
+            }
             if (it.section == .track) {
                 if (v.project) |p| _ = v.revealTrack(p, it.track);
                 return;

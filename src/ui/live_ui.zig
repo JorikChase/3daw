@@ -75,15 +75,23 @@ pub const Kind = enum(u8) {
     out,
     cue_out,
     ret_prepost,
+    // browser menus (live_browser_ui): the "…" column menu, collections (Add…), a Place's menu
+    br_cols,
+    br_tags,
+    br_place,
 };
 
 pub const Hit = struct { kind: Kind, id: Id = 0, k: u16 = 0 };
 
 pub const State = struct {
-    /// Live's Link switch (no Link session in 3DAW yet: the switch says so).
+    /// Live's Link switch. 3DAW has no Ableton Link session (Link is Ableton's own network
+    /// protocol and SDK; nothing in the manual specifies it, so a clean-room peer is not
+    /// possible): the switch says so and the tempo stays local.
     link: bool = false,
-    /// MIDI Arrangement Overdub.
-    overdub: bool = false,
+    /// Arrange + Session view mode for clips without their own (track / clip) override:
+    /// Live draws waveforms in the clip colour, so this workspace starts there (V cycles it,
+    /// the project-wide mode of the other workspaces is left alone).
+    view_mode: core.ViewMode = .clip_colour,
     /// The locator selected by a click (Delete removes it).
     loc_sel: Id = 0,
     /// Typed locator name (double-click).
@@ -338,11 +346,11 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     nodeIf(v, .tap_tempo, R.tap, R.tap);
     field(v, e, R.tempo, std.fmt.bufPrint(&buf, "{d:.2}", .{p.tempo_bpm}) catch "", false, R.tempo);
     nodeIf(v, .tempo, R.tempo, R.tempo);
-    v.button(e, R.nudge_down, "", false, t.accent, R.nudge_down);
-    nudgeGlyph(e, R.nudge_down, false, t.text_secondary, R.nudge_down);
+    v.button(e, R.nudge_down, "", s.nudge < 0, t.accent, R.nudge_down);
+    nudgeGlyph(e, R.nudge_down, false, if (s.nudge < 0) vw.inkOn(t, t.accent) else t.text_secondary, R.nudge_down);
     hit(v, .nudge_down, 0, 0, R.nudge_down, R.nudge_down);
-    v.button(e, R.nudge_up, "", false, t.accent, R.nudge_up);
-    nudgeGlyph(e, R.nudge_up, true, t.text_secondary, R.nudge_up);
+    v.button(e, R.nudge_up, "", s.nudge > 0, t.accent, R.nudge_up);
+    nudgeGlyph(e, R.nudge_up, true, if (s.nudge > 0) vw.inkOn(t, t.accent) else t.text_secondary, R.nudge_up);
     hit(v, .nudge_up, 0, 0, R.nudge_up, R.nudge_up);
     field(v, e, R.signature, std.fmt.bufPrint(&buf, "{d} / 4", .{p.beats_per_bar}) catch "", false, R.signature);
     hit(v, .signature, 0, 0, R.signature, R.signature);
@@ -384,13 +392,17 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     e.rect(R.record, if (s.recording) t.state_record else t.surface_hover, t.radius_sm, R.record);
     e.rect(.{ .x = R.record.x + 6, .y = R.record.y + 4, .w = 12, .h = 12 }, if (s.recording) tk.rgba(0, 0, 0, 255) else t.text_secondary, 6, R.record);
     nodeIf(v, .record, R.record, R.record);
-    v.button(e, R.overdub, "+", v.lv.overdub, t.accent, R.overdub);
+    v.button(e, R.overdub, "+", s.overdub, t.accent, R.overdub);
     hit(v, .overdub, 0, 0, R.overdub, R.overdub);
     v.button(e, R.auto, "", s.auto_record, t.accent, R.auto);
     autoGlyph(e, R.auto, if (s.auto_record) vw.inkOn(t, t.accent) else t.text_secondary, R.auto);
     nodeIf(v, .auto_record, R.auto, R.auto);
-    v.button(e, R.back, "", false, t.accent, R.back);
-    backGlyph(e, R.back, t.text_secondary, R.back);
+    // Live lights Back to Arrangement while a track plays the session instead of its arrangement
+    const overridden = for (s.meters) |m| {
+        if (m.sess.on) break true;
+    } else false;
+    v.button(e, R.back, "", overridden, t.state_play, R.back);
+    backGlyph(e, R.back, if (overridden) tk.rgba(0, 0, 0, 255) else t.text_secondary, R.back);
     hit(v, .back_to_arr, 0, 0, R.back, R.back);
     v.button(e, R.capture, "", false, t.accent, R.capture);
     vw.captureIcon(e, R.capture, t.text_secondary, R.capture);
@@ -718,6 +730,10 @@ pub fn retPre(p: *const core.Project, ret: Id) bool {
 
 /// The items of the choice menu for `kind` (ctx_menu Panel.choice, always a list).
 pub fn buildChoice(v: *View, s: *ctx.State) void {
+    switch (v.lv.menu_kind) {
+        .br_cols, .br_tags, .br_place => return @import("live_browser_ui.zig").buildChoice(v, s, v.lv.menu_kind),
+        else => {},
+    }
     const p = v.project orelse return;
     const id = v.lv.menu_id;
     const top = ctx.nil;
@@ -784,6 +800,10 @@ pub fn buildChoice(v: *View, s: *ctx.State) void {
 
 /// A choice menu's item was picked (`k` as built above).
 pub fn choose(v: *View, k: u16) void {
+    switch (v.lv.menu_kind) {
+        .br_cols, .br_tags, .br_place => return @import("live_browser_ui.zig").choose(v, v.lv.menu_kind, k),
+        else => {},
+    }
     const p = v.project orelse return;
     const id = v.lv.menu_id;
     switch (v.lv.menu_kind) {
@@ -822,7 +842,7 @@ pub fn choose(v: *View, k: u16) void {
     }
 }
 
-fn openMenu(v: *View, kind: Kind, id: Id, r: Rect) void {
+pub fn openMenu(v: *View, kind: Kind, id: Id, r: Rect) void {
     v.lv.menu_kind = kind;
     v.lv.menu_id = id;
     ctx.open(v, .choice, @import("area_tree.zig").nil, r.x, r.y + r.h);
@@ -836,11 +856,11 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, 
     switch (h.kind) {
         .link => {
             v.lv.link = !v.lv.link;
-            av.say(v, "Link {s}: no Link session in 3DAW yet, tempo stays local", .{if (v.lv.link) "on" else "off"});
+            av.say(v, "Link {s}: Ableton Link is not in 3DAW (no Link SDK; its protocol is not in Live's manual), tempo stays local", .{if (v.lv.link) "on" else "off"});
         },
-        .nudge_down, .nudge_up => { // the playhead moves a sixteenth's eighth back / ahead (phase nudge)
-            const d: Tick = @divTrunc(tpq, 32);
-            v.req(.{ .transport = .{ .locate = @max(0, v.status.playhead + (if (h.kind == .nudge_up) d else -d)) } });
+        .nudge_down, .nudge_up => { // Live: the tempo bends while the button is held
+            v.req(.{ .transport = .{ .nudge = if (h.kind == .nudge_up) 1 else -1 } });
+            v.drag = .{ .live = .{ .kind = h.kind, .x0 = x, .y0 = y } };
         },
         .metronome => v.req(.{ .transport = .{ .metronome = null } }),
         .signature, .metro_menu, .quant, .key, .scale, .in_type, .in_ch, .out => openMenu(v, h.kind, h.id, r),
@@ -852,10 +872,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, 
             v.arr.follow = !v.arr.follow;
             v.arr.follow_hold = false;
         },
-        .overdub => {
-            v.lv.overdub = !v.lv.overdub;
-            av.say(v, "MIDI Arrangement Overdub {s}", .{if (v.lv.overdub) "on" else "off"});
-        },
+        .overdub => v.req(.{ .transport = .{ .overdub = null } }),
         .back_to_arr => v.req(.{ .session = .back_to_arrangement }),
         .session_rec => sessionRecord(v, p),
         .loop_start, .loop_len => {
@@ -890,6 +907,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, 
         .grid => _ = vw.arrsel.run(v, if (mods.shift) "grid.narrow" else "grid.widen"),
         .monitor => v.edit(.{ .set_track_monitor = .{ .track = h.id, .monitor = @enumFromInt(@min(h.k, 2)) } }, 0),
         .cue_out => av.say(v, "Cue output: the cue (pre-listen) bus is not in 3DAW yet; it follows Main", .{}),
+        .br_cols, .br_tags, .br_place => {},
         .ret_prepost => {
             const to = !retPre(p, h.id);
             var any = false;
@@ -915,22 +933,22 @@ fn nodeRect(v: *const View, h: Hit) ?Rect {
 }
 
 /// Live: Session Record records into the first empty slot of the armed track's column.
+/// Live's Session Record: every armed track records into the selected scene (the scene of the
+/// selected slot, else the first), or the next scene down with free slots, or a new scene; a
+/// second press ends the recording and the new clips play on (appcore session.sessionRecord).
 fn sessionRecord(v: *View, p: *const core.Project) void {
-    if (v.status.slot_rec_track != 0) return v.req(.{ .transport = .stop });
-    for (p.tracks.items) |*tr| if (tr.arm and tr.role == .normal) {
-        for (p.scenes.items) |sc| {
-            var used = false;
-            for (tr.clips.items) |c| if (c.lane == sc.id) {
-                used = true;
-            };
-            for (tr.midi_clips.items) |c| if (c.lane == sc.id) {
-                used = true;
-            };
-            if (!used) return v.req(.{ .session = .{ .slot_record = .{ .track = tr.id, .scene = sc.id } } });
-        }
-        return av.say(v, "Session Record: no empty slot on {s} (add a scene)", .{tr.name.slice()});
-    };
-    av.say(v, "Session Record: arm a track first", .{});
+    const sel = v.sess.sel_slot;
+    const si: usize = if (sel != std.math.maxInt(u32)) sel & 0xffff else 0;
+    const scene: Id = if (si < p.scenes.items.len) p.scenes.items[si].id else 0;
+    v.req(.{ .session = .{ .session_record = .{ .scene = scene } } });
+}
+
+/// Pointer released on a held control (the tempo Nudge buttons).
+pub fn pointerUp(v: *View) void {
+    switch (v.drag.live.kind) {
+        .nudge_down, .nudge_up => v.req(.{ .transport = .{ .nudge = 0 } }),
+        else => {},
+    }
 }
 
 pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
@@ -1061,6 +1079,9 @@ const names = std.EnumArray(Kind, []const u8).init(.{
     .out = "Output",
     .cue_out = "Cue output",
     .ret_prepost = "Post / Pre",
+    .br_cols = "Columns",
+    .br_tags = "Collections",
+    .br_place = "Place",
 });
 
 /// Every `live` node drawn this frame, as MCP nodes.
@@ -1088,14 +1109,19 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             else => "transport",
         };
         const toggle = switch (h.kind) {
-            .link, .metronome, .follow, .overdub, .key_badge, .monitor, .ret_prepost => true,
+            .link, .metronome, .follow, .overdub, .key_badge, .monitor, .ret_prepost, .nudge_down, .nudge_up, .back_to_arr => true,
             else => false,
         };
         const checked: bool = switch (h.kind) {
             .link => v.lv.link,
             .metronome => v.status.metronome,
             .follow => v.arr.follow,
-            .overdub => v.lv.overdub,
+            .overdub => v.status.overdub,
+            .nudge_down => v.status.nudge < 0,
+            .nudge_up => v.status.nudge > 0,
+            .back_to_arr => for (v.status.meters) |m| {
+                if (m.sess.on) break true;
+            } else false,
             .key_badge => v.pr.mode != .off,
             .monitor => if (p.trackIndex(h.id)) |i| @intFromEnum(p.tracks.items[i].monitor) == h.k else false,
             .ret_prepost => retPre(p, h.id),
