@@ -451,6 +451,7 @@ pub fn loadInfo(gpa: std.mem.Allocator, info: T.Info, sample_rate: f64, max_bloc
             self.n_in = c.n_in;
             self.n_out = c.n_out;
         },
+        .live => return error.NotLoadable, // D100: a Live device placeholder, never loaded
         .vst3, .au => {
             const j = try juce.Inst.create(gpa, info, sample_rate, max_block, o.offline, &self.touches);
             self.backend = .{ .juce = j };

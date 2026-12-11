@@ -249,7 +249,11 @@ pub const Lane = struct {
 
 // ---- Plugins (D11, D41, D46)
 
-pub const PluginFormat = enum { vst3, au, clap };
+/// `live` (D100): one of Ableton Live's built-in devices with no 3DAW counterpart, kept from an
+/// imported set as a placeholder: `uid` = Live's device tag (e.g. "Corpus"), the state file =
+/// the device's own `.als` XML. Never loaded: it passes audio through like a plug-in that is
+/// not installed, and `.als` export writes the XML back so Live gets the device as it was.
+pub const PluginFormat = enum { vst3, au, clap, live };
 
 pub const PluginRef = struct {
     format: PluginFormat = .clap,

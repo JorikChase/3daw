@@ -107,6 +107,7 @@ fn missingPlugins(app: *App) usize {
     var n: usize = 0;
     for (app.project.tracks.items) |t| for (t.devices.items) |d| {
         if (d.kind != .plugin or d.plugin.uid.len == 0) continue;
+        if (d.plugin.format == .live) continue; // D100: a Live device placeholder, not a plug-in to install
         if (app.plugs.find(d.plugin.format, d.plugin.uid.slice()) == null) n += 1;
     };
     return n;
@@ -507,6 +508,7 @@ pub fn writeState(app: *App, s: *Stringify) !void {
     try s.beginArray();
     for (app.project.tracks.items) |t| for (t.devices.items) |d| {
         if (d.kind != .plugin or d.plugin.uid.len == 0) continue;
+        if (d.plugin.format == .live) continue; // D100: a Live device placeholder, not a plug-in to install
         if (app.plugs.find(d.plugin.format, d.plugin.uid.slice()) != null) continue;
         try s.write(.{ .device = d.id, .track = t.id, .name = d.plugin.name.slice(), .format = @tagName(d.plugin.format), .uid = d.plugin.uid.slice(), .state = d.plugin.state_path.slice() });
     };

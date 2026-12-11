@@ -23,6 +23,9 @@ pub const Format = enum { none, vst3, au, vst2 };
 pub const DevX = struct {
     /// The device element's tag (`PluginDevice`, `AuPluginDevice`, `Eq8`, ...).
     tag: []const u8,
+    /// D100: the device element's own XML (from its opening `<` to its end), for keeping a Live
+    /// device 3DAW has no counterpart for as a placeholder that export can write back.
+    raw: []const u8 = "",
     format: Format = .none,
     on: bool = true,
     name: []const u8 = "",
