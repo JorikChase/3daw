@@ -254,3 +254,50 @@ test "D142 Lab: MCP tree names every control; without a Specimen it offers to ad
     try g.click(add[0], add[1], .{});
     try testing.expect(g.p.tracks.items[0].devices.items.len == 1 and g.p.tracks.items[0].devices.items[0].kind == .specimen);
 }
+
+test "D149 Lab from 3MAGIC: the Lab chip opens the same Lab for the selected Specimen; undo spans both; non-Specimen gives a hint" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const magic = @import("magic_ui.zig");
+    // an edit in the Alien Studio's Lab
+    try f.clickOn(.mode, 2, .{}); // Velocity
+    const label_alien = try testing.allocator.dupe(u8, f.head());
+    defer testing.allocator.free(label_alien);
+    const n0 = f.steps();
+    // the 3MAGIC workspace; an EQ on the same track selected: the chip only hints
+    _ = try av.openPreset(&f.v, "3magic");
+    const eq = (try f.h.do(f.gpa, &f.p, .{ .add_device = .{ .track = f.track, .kind = .eq } }, 0)).created;
+    f.v.sel_device = eq;
+    try f.frame();
+    const grid = av.tree(&f.v).find("grid").?;
+    try testing.expectEqual(@import("area_tree.zig").Editor.magic, av.tree(&f.v).nodes[grid].editor);
+    const chip = F.mid((f.v.findNode(.{ .magic_tool = 102 }) orelse return error.NoChip).rect);
+    try f.click(chip[0], chip[1], .{});
+    try testing.expectEqual(@import("area_tree.zig").Editor.magic, av.tree(&f.v).nodes[grid].editor);
+    try testing.expect(magic.labHint(&f.v) != null);
+    try testing.expect(std.mem.indexOf(u8, magic.labHint(&f.v).?, "Not a Specimen") != null);
+    // the hint goes with the selection
+    f.v.sel_device = null;
+    try f.frame();
+    try testing.expect(magic.labHint(&f.v) == null);
+    // the Specimen selected: the chip opens the Lab in the grid area, on that device
+    f.v.sel_device = f.dev_id;
+    try f.frame();
+    try f.click(chip[0], chip[1], .{});
+    try testing.expectEqual(@import("area_tree.zig").Editor.specimen_lab, av.tree(&f.v).nodes[grid].editor);
+    try testing.expectEqual(f.dev_id, f.v.lab.dev);
+    try testing.expectEqual(@as(f32, 2), f.dev().fx[S.branch_mode]); // the Alien Studio's edit is here
+    try f.clickOn(.mode, 3, .{});
+    try testing.expectEqual(@as(f32, 3), f.dev().fx[S.branch_mode]);
+    // the same History name as from the Alien Studio, and one undo stack across both
+    try testing.expectEqualStrings(label_alien, f.head());
+    try testing.expectEqual(n0 + 2, f.steps()); // EQ added + the mode click
+    try testing.expect(try f.h.undo(f.gpa, &f.p)); // mode (3MAGIC Lab)
+    try testing.expectEqual(@as(f32, 2), f.dev().fx[S.branch_mode]);
+    try testing.expect(try f.h.undo(f.gpa, &f.p)); // the EQ
+    try testing.expect(try f.h.undo(f.gpa, &f.p)); // mode (Alien Studio Lab)
+    try testing.expectEqual(@as(f32, 0), f.dev().fx[S.branch_mode]);
+    // ⌘⌥Y's view switch takes the grid back to 3MAGIC
+    _ = try av.apply(&f.v, grid, .swap);
+    try testing.expectEqual(@import("area_tree.zig").Editor.magic, av.tree(&f.v).nodes[grid].editor);
+}

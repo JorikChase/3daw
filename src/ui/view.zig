@@ -398,7 +398,7 @@ pub const Target = union(enum) {
     orb_pond: u8,
     sample_orb: u32, // sample orbs: media index
     // D107/D108 3MAGIC (magic_ui.zig)
-    magic_tool: u8, // toolbar: tools index, 100 = module type, 101 = flip
+    magic_tool: u8, // toolbar: tools index, 100 = module type, 101 = flip, 102 = Specimen Lab (D149)
     magic_map: u8,
     // D142 Specimen Lab (lab_ui.zig): `lab.code(hit, index)`
     lab: u16,

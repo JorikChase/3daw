@@ -200,6 +200,9 @@ pub const Pipe = struct {
     }
 };
 
+/// D149: why the Lab chip did not open the Lab (kept while the selection stays `sel`).
+pub const LabHint = struct { sel: ?core.Id, none: bool };
+
 /// Highest height offset the route end can be raised by (units).
 pub const max_zoff: u8 = 40;
 
@@ -240,6 +243,12 @@ pub const State = struct {
     /// The step editor's pads (for the velocity lane drag).
     steps_rect: Rect = .{},
     panel_rect: Rect = .{},
+    /// D149: the Lab chip on the toolbar (opens the Specimen Lab in this area), the area it was
+    /// last drawn in, and its hint: shown while the selection is still the one it was given for.
+    lab_rect: Rect = .{},
+    hint_rect: Rect = .{},
+    area: u16 = 0,
+    lab_hint: ?LabHint = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.pipe.deinit(gpa);
@@ -346,8 +355,8 @@ fn iso(e: *draw.Emitter, g: Geo, top: [2]f32, hw: f32, side: f32, shape: u32, ma
 // ------------------------------------------------------------------ drawing
 
 pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
-    _ = i;
     const s = &v.magic;
+    s.area = i;
     const m = ensureMap(v);
     // toolbar
     const bar = Rect{ .x = r.x + 8, .y = r.y + 6, .w = r.w - 16, .h = 24 };
@@ -370,9 +379,23 @@ pub fn draw_(v: *View, e: *draw.Emitter, i: u16, r: Rect) void {
     const fr = Rect{ .x = bx, .y = bar.y, .w = 70, .h = 22 };
     v.button(e, fr, if (s.rot == 0) "Flip [ ]" else "Flipped", s.rot != 0, hex("#3fb6e8"), r);
     v.node(.{ .magic_tool = 101 }, fr, r);
+    // D149: the Specimen Lab, same editor as the Alien Studio's (⌘⌥Y swaps back)
+    s.lab_rect = .{ .x = fr.x + fr.w + 4, .y = bar.y, .w = 44, .h = 22 };
+    v.button(e, s.lab_rect, "Lab", false, hex(lab_hue), r);
+    v.node(.{ .magic_tool = 102 }, s.lab_rect, r);
+    var tx = s.lab_rect.x + s.lab_rect.w + 12;
+    s.hint_rect = .{};
+    if (labHint(v)) |txt| {
+        const hw = @round(e.measure(.micro, txt)) + 14;
+        s.hint_rect = .{ .x = tx, .y = bar.y + 2, .w = hw, .h = 18 };
+        prim.shape(e, s.hint_rect, tk.withAlpha(hex("#101018"), 220), .{ .corner = @splat(.round), .size = @splat(5) }, r);
+        prim.shape(e, .{ .x = s.hint_rect.x, .y = s.hint_rect.y + 4, .w = 2, .h = 10 }, hex(lab_hue), .{}, r);
+        e.text(.micro, txt, s.hint_rect.x + 8, s.hint_rect.y + 12.5, hex("#9ff0e8"), r);
+        tx += hw + 10;
+    }
     var sb2: [200]u8 = undefined;
     const st = std.fmt.bufPrint(&sb2, "{s}  ·  height +{d} · Shift drag/wheel or PgUp/PgDn height · R rotate · [ ] flip · Ctrl height-lock · Lift = pump on a climb", .{ if (s.last_status == .ok) "" else @tagName(s.last_status), s.zoff }) catch "";
-    e.text(.micro, st, fr.x + fr.w + 12, bar.y + 15, if (s.last_status == .ok) v.tok.text_dim else hex("#e8463c"), r);
+    e.text(.micro, st, tx, bar.y + 15, if (s.last_status == .ok) v.tok.text_dim else hex("#e8463c"), r);
 
     const ph = panelH(s);
     const area = Rect{ .x = r.x, .y = r.y + 34, .w = r.w, .h = @max(0, r.h - 34 - ph) };
@@ -646,9 +669,10 @@ fn bumpHeight(s: *State, up: bool) void {
 
 pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods) void {
     const s = &v.magic;
+    s.lab_hint = null;
     switch (target) {
         .magic_tool => |k| {
-            if (k < tools.len) s.tool = tools[k] else if (k == 100) s.module = @intCast((s.module + 1) % module_types.len) else if (k == 101) flip(v) else if (k >= 110) panelDown(v, k, x, y, mods);
+            if (k < tools.len) s.tool = tools[k] else if (k == 100) s.module = @intCast((s.module + 1) % module_types.len) else if (k == 101) flip(v) else if (k == 102) openLab(v, s.area) else if (k >= 110) panelDown(v, k, x, y, mods);
         },
         .magic_map => {
             const m = ensureMap(v);
@@ -767,6 +791,50 @@ pub fn toggleDam(v: *View, x: i32, y: i32, d: u2) void {
         return;
     }
     s.last_status = m.placeDam(x, y, ch.base, d, .execute).status;
+}
+
+const lab_hue = "#2fe6d6";
+
+/// D149: open the Specimen Lab for the selected Specimen in area `i` (the 3MAGIC area): the
+/// Lab is the same editor as in the Alien Studio (one `View.lab`, edits through the same
+/// commands), so its state, undo steps and History names are shared. The selected device wins;
+/// with none selected, the Specimen on the selected track (else the project's first). A
+/// selected device that is not a Specimen, or no Specimen at all, gives a hint instead.
+pub fn openLab(v: *View, i: u16) void {
+    const s = &v.magic;
+    const p = v.project orelse return;
+    const lab = @import("lab_ui.zig");
+    if (v.sel_device) |d| if (p.findDevice(d)) |loc| {
+        if (p.tracks.items[loc.track].devices.items[loc.device].kind != .specimen) {
+            s.lab_hint = .{ .sel = d, .none = false };
+            return;
+        }
+    };
+    const sp = lab.specimenOf(v, p) orelse {
+        s.lab_hint = .{ .sel = v.sel_device, .none = true };
+        return;
+    };
+    v.sel_device = sp.dev.id;
+    s.lab_hint = null;
+    const av = @import("areas_view.zig");
+    const t = av.tree(v);
+    if (i >= t.n_nodes or !t.nodes[i].live or !t.isArea(i)) return;
+    // the area's view switch (⌘⌥Y in the 3MAGIC preset) goes there and back; elsewhere the
+    // area simply shows the Lab (its chip picks another editor)
+    const has_alt = for (t.nodes[i].alts()) |a| {
+        if (a == .specimen_lab) break true;
+    } else false;
+    if (has_alt) {
+        var n: usize = 0;
+        while (t.nodes[i].editor != .specimen_lab and n < 4) : (n += 1) _ = av.apply(v, i, .swap) catch return;
+    } else _ = av.apply(v, i, .{ .set_editor = .specimen_lab }) catch {};
+}
+
+/// The Lab chip's hint while its selection stands (null: none).
+pub fn labHint(v: *const View) ?[]const u8 {
+    const h = v.magic.lab_hint orelse return null;
+    if (h.sel != v.sel_device) return null;
+    return if (h.none) "No Specimen yet: add one to a MIDI track to open the Lab" else "Not a Specimen: select a Specimen device to open the Lab";
 }
 
 pub fn flip(v: *View) void {
@@ -2198,6 +2266,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         bx += bw + 4;
         _ = k;
     }
+    // D149: the Lab chip and its hint
+    if (s.lab_rect.w > 0) try put(w, first, filter, .{ .id = "magic.lab", .parent = "magic.map", .role = "button", .name = "Specimen Lab", .rect = s.lab_rect, .visible = true, .actions = "[\"click\"]" });
+    if (labHint(v)) |txt| try put(w, first, filter, .{ .id = "magic.lab_hint", .parent = "magic.map", .role = "status", .name = txt, .rect = s.hint_rect, .visible = true });
     // the step editor (D110 step 2): source chips, transport, 16 pads, velocity lane
     const pr = s.panel_rect;
     if (pr.w > 0 and s.pipe.n_src > 0) {

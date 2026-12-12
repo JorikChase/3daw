@@ -1,0 +1,146 @@
+{
+ "part": "specimen-lab-alchemy",
+ "date": "2026-12-12",
+ "passed": 20,
+ "total": 20,
+ "checks": [
+  {
+   "step": "alien",
+   "id": "lab.open",
+   "pass": true,
+   "detail": "⌘⌥Y: Lab on device 3 (Specimen 3)"
+  },
+  {
+   "step": "alien",
+   "id": "edit.velocity",
+   "pass": true,
+   "detail": "Branches: Velocity"
+  },
+  {
+   "step": "alien",
+   "id": "edit.one_step",
+   "pass": true,
+   "detail": "undo steps 3 -> 4, History name 'set_fx_param'"
+  },
+  {
+   "step": "hint",
+   "id": "chip.shown",
+   "pass": true,
+   "detail": "the 3MAGIC toolbar has the Lab chip"
+  },
+  {
+   "step": "hint",
+   "id": "eq.selected",
+   "pass": true,
+   "detail": "the EQ's device tab is selected (a click on it)"
+  },
+  {
+   "step": "hint",
+   "id": "hint.shown",
+   "pass": true,
+   "detail": "hint: 'Not a Specimen: select a Specimen device to open the Lab'"
+  },
+  {
+   "step": "hint",
+   "id": "grid.stays",
+   "pass": true,
+   "detail": "grid area editor: magic"
+  },
+  {
+   "step": "hint",
+   "id": "specimen.selected",
+   "pass": true,
+   "detail": "the Specimen's device tab is selected"
+  },
+  {
+   "step": "hint",
+   "id": "hint.goes_with_selection",
+   "pass": true,
+   "detail": "selecting the Specimen takes the hint away"
+  },
+  {
+   "step": "open",
+   "id": "lab.opened_in_grid",
+   "pass": true,
+   "detail": "grid area editor: specimen_lab"
+  },
+  {
+   "step": "open",
+   "id": "lab.same_specimen",
+   "pass": true,
+   "detail": "Lab device 3 (Specimen 3)"
+  },
+  {
+   "step": "open",
+   "id": "lab.shared_state",
+   "pass": true,
+   "detail": "the Alien Studio's edit is here: Branches Velocity"
+  },
+  {
+   "step": "edit",
+   "id": "edit.key_range",
+   "pass": true,
+   "detail": "Branches: Key range"
+  },
+  {
+   "step": "edit",
+   "id": "edit.one_step",
+   "pass": true,
+   "detail": "undo steps 4 -> 5"
+  },
+  {
+   "step": "edit",
+   "id": "history.same_name",
+   "pass": true,
+   "detail": "History name 'set_fx_param' (Alien Studio: 'set_fx_param')"
+  },
+  {
+   "step": "undo",
+   "id": "undo.3magic_edit",
+   "pass": true,
+   "detail": "⌘Z 1: Branches Velocity"
+  },
+  {
+   "step": "undo",
+   "id": "undo.alien_edit",
+   "pass": true,
+   "detail": "⌘Z 2: Branches Off (the Alien Studio's edit, undone from 3MAGIC)"
+  },
+  {
+   "step": "back",
+   "id": "shortcut.back_to_grid",
+   "pass": true,
+   "detail": "⌘⌥Y: grid area editor magic"
+  },
+  {
+   "step": "back",
+   "id": "alien.sees_undo",
+   "pass": true,
+   "detail": "Alien Studio's Lab: Branches Off, device 3"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "The Lab chip on the 3MAGIC toolbar swaps the grid area to the Specimen Lab: the same editor as the Alien Studio's (one View.lab, edits through the same device commands), so the open band, undo steps and History names are shared. The 3MAGIC preset's grid area gets the Lab as its second view, so ⌘⌥Y goes back and forth there as in the Alien Studio; in another workspace (D27) the chip sets the area's editor to the Lab.",
+  "Which Specimen: the selected device wins; with none selected, the Specimen on the selected track, else the project's first (the Lab's own rule). The chip selects that device so both entry points edit the same Specimen.",
+  "A selected device that is not a Specimen, or a project without one, gives a one-line hint next to the chip (D142 style: dark glass pill, teal Lab accent) instead of opening the Lab; it goes as soon as the selection moves or the grid is clicked.",
+  "D142's corner `alchemy_station` panels are not in the code yet (only the 3MAGIC grid editor is); the entry is `magic_ui.openLab(v, area)`, which a station panel can call when it lands."
+ ],
+ "shots": [
+  "01-alien-studio-lab.png",
+  "02-3magic-not-a-specimen-hint.png",
+  "03-3magic-lab.png",
+  "04-3magic-lab-undone.png",
+  "05-alien-studio-after-undo.png"
+ ],
+ "data": {
+  "wall_seconds": 11.8,
+  "app_log_tail": "info: 3DAW 8bb7f96-20261212 starting; macOS 26.6.2; pid 31245\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.649 (build 649); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-31245/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:55593/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}
