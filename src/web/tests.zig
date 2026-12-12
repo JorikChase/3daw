@@ -9,6 +9,7 @@ const zip = @import("zip.zig");
 test {
     _ = @import("memfs.zig");
     _ = zip;
+    _ = @import("missing_web.zig");
 }
 
 const testing = std.testing;
@@ -127,4 +128,70 @@ test "web export (docs/export.md): rendered audio becomes media through MemFs ex
     const back = try cwd.readFileAlloc(fs2.io(), "out/Song stems/02 Drums.wav", gpa, .unlimited);
     defer gpa.free(back);
     try testing.expectEqualSlices(u8, wav, back);
+}
+
+test "web: missing media are found by name and by size + hash among the page's files (D120)" {
+    const gpa = testing.allocator;
+    var fs = MemFs.init(gpa);
+    defer fs.deinit();
+    const io = fs.io();
+    var pcm: [480]f32 = undefined;
+    sine(&pcm);
+    const kick = try io_mod.wav.write(gpa, &.{&pcm}, 48000, .f32);
+    defer gpa.free(kick);
+    pcm[3] = 0.25;
+    const snare = try io_mod.wav.write(gpa, &.{&pcm}, 48000, .f32);
+    defer gpa.free(snare);
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const k = try p.addMedia(gpa, "media/0001-Kick.wav", 48000, 1, 480);
+    const sn = try p.addMedia(gpa, "media/0002-Snare.wav", 48000, 1, 480);
+    // the snare was fingerprinted by a save, then renamed by the user
+    const fp = io_mod.media_search.fingerprintBytes(snare);
+    for (p.media.items) |*m| if (m.id == sn) {
+        m.bytes = fp.bytes;
+        m.hash = fp.hash;
+    };
+    var store = io_mod.MediaStore.init(gpa, io);
+    defer store.deinit();
+    try fs.put("uploads/1/Set/Samples/Kick.wav", kick);
+    try fs.put("uploads/1/Set/Samples/renamed.wav", snare);
+    try fs.put("projects/Song.3daw/media/0001-Kick.wav.unrelated", kick);
+
+    const W = @import("missing_web.zig");
+    var st = W.State.init(gpa);
+    defer {
+        for (st.rows.items) |*r| r.cands.deinit(st.arena.allocator());
+        st.rows.deinit(gpa);
+        st.offline.deinit(gpa);
+        st.arena.deinit();
+    }
+    try testing.expect(st.afterOpen(&p, &store));
+    try testing.expectEqual(@as(usize, 2), st.offline.items.len);
+    const seen = st.search(&fs, &p, "", "/projects/Song.3daw");
+    try testing.expectEqual(@as(u64, 2), seen);
+    const rk = st.findRow(k).?;
+    try testing.expectEqual(@as(usize, 1), rk.cands.items.len);
+    try testing.expectEqualStrings("uploads/1/Set/Samples/Kick.wav", rk.cands.items[0].path);
+    try testing.expectEqual(io_mod.media_search.Match.length, rk.cands.items[0].by); // name + WAV length
+    try testing.expect(io_mod.media_search.autoPick(rk.cands.items) != null);
+    const rs = st.findRow(sn).?;
+    try testing.expectEqual(io_mod.media_search.Match.hash, rs.cands.items[0].by);
+    try testing.expectEqualStrings("uploads/1/Set/Samples/renamed.wav", rs.cands.items[0].path);
+}
+
+test "web: an .als whose samples are not there opens, its media missing (D120)" {
+    const gpa = testing.allocator;
+    var fs = MemFs.init(gpa);
+    defer fs.deinit();
+    const io = fs.io();
+    try fs.put("uploads/Set/Song.als", set_xml);
+    var r = try io_mod.als.importAls(gpa, io, "/uploads/Set/Song.als", "/projects/Song.3daw");
+    defer r.deinit(gpa);
+    // as src/web/main.zig openAls: project.json first (this creates the folder)
+    try io_mod.project_file.save(gpa, io, std.Io.Dir.cwd(), "/projects/Song.3daw", &r.project);
+    var store = io_mod.MediaStore.init(gpa, io);
+    defer store.deinit();
+    const missing = try io_mod.project_file.loadMedia(gpa, io, std.Io.Dir.cwd(), "/projects/Song.3daw", &r.project, &store);
+    try testing.expectEqual(r.project.media.items.len, missing);
 }

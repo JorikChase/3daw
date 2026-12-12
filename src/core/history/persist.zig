@@ -140,6 +140,29 @@ pub fn refsOf(gpa: Allocator, h: *const root.History, out: *Buf) !void {
     try encodeRefs(gpa, &r, out);
 }
 
+// ------------------------------------------------------------------ files on the web (wasm)
+
+/// The WebAssembly build has no libc files: the page's in-memory file system (src/web/memfs.zig,
+/// copied to IndexedDB by the page's autosave) serves the history folder instead. Set by
+/// src/web/main.zig at boot; unused (and never compiled in) on the desktop.
+pub const Vfs = struct {
+    ctx: *anyopaque,
+    /// The whole file, owned by the caller; null when there is none.
+    read: *const fn (ctx: *anyopaque, gpa: Allocator, path: []const u8) anyerror!?[]u8,
+    /// Replace (`append` false) or append to the file; `truncate` cuts it first.
+    write: *const fn (ctx: *anyopaque, path: []const u8, data: []const u8, append: bool, truncate: ?u64) anyerror!void,
+    remove: *const fn (ctx: *anyopaque, path: []const u8) void,
+    exists: *const fn (ctx: *anyopaque, path: []const u8) bool,
+    /// The file names directly in `dir`, one per line (owned by the caller).
+    list: *const fn (ctx: *anyopaque, gpa: Allocator, dir: []const u8) anyerror![]u8,
+};
+pub var vfs: ?Vfs = null;
+const use_vfs = @import("builtin").cpu.arch.isWasm();
+
+fn vfsOf() !Vfs {
+    return vfs orelse error.NoFileSystem;
+}
+
 // ------------------------------------------------------------------ small posix helpers
 
 fn z(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u8 {
@@ -147,6 +170,7 @@ fn z(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u8 {
 }
 
 pub fn mkdirP(path: []const u8) !void {
+    if (comptime use_vfs) return; // folders exist implicitly
     var b: [std.fs.max_path_bytes]u8 = undefined;
     var i: usize = 1;
     while (i <= path.len) : (i += 1) {
@@ -169,6 +193,11 @@ fn writeAll(fd: c_int, data: []const u8) !void {
 
 /// `<dir>/<name>`: write `<name>.tmp`, fsync, rename over `<name>`.
 pub fn writeAtomic(dir: []const u8, name: []const u8, data: []const u8) !void {
+    if (comptime use_vfs) {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const v = try vfsOf();
+        return v.write(v.ctx, try z(&pb, "{s}/{s}", .{ dir, name }), data, false, null);
+    }
     var tb: [std.fs.max_path_bytes]u8 = undefined;
     var fb: [std.fs.max_path_bytes]u8 = undefined;
     const tmp = try z(&tb, "{s}/{s}.tmp", .{ dir, name });
@@ -192,6 +221,10 @@ pub fn writeAtomic(dir: []const u8, name: []const u8, data: []const u8) !void {
 fn appendSync(dir: []const u8, name: []const u8, data: []const u8, truncate_to: ?u64) !void {
     var fb: [std.fs.max_path_bytes]u8 = undefined;
     const fin = try z(&fb, "{s}/{s}", .{ dir, name });
+    if (comptime use_vfs) {
+        const v = try vfsOf();
+        return v.write(v.ctx, fin, data, true, truncate_to);
+    }
     const fd = std.c.open(fin, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o644));
     if (fd < 0) return error.OpenFailed;
     defer _ = std.c.close(fd);
@@ -204,6 +237,10 @@ fn appendSync(dir: []const u8, name: []const u8, data: []const u8, truncate_to: 
 fn readFile(gpa: Allocator, dir: []const u8, name: []const u8) !?[]u8 {
     var fb: [std.fs.max_path_bytes]u8 = undefined;
     const fin = try z(&fb, "{s}/{s}", .{ dir, name });
+    if (comptime use_vfs) {
+        const v = try vfsOf();
+        return v.read(v.ctx, gpa, fin);
+    }
     const fd = std.c.open(fin, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, @as(std.c.mode_t, 0));
     if (fd < 0) return null;
     defer _ = std.c.close(fd);
@@ -226,11 +263,28 @@ fn segName(buf: []u8, id: u32) []const u8 {
 fn unlinkIn(dir: []const u8, name: []const u8) void {
     var fb: [std.fs.max_path_bytes]u8 = undefined;
     const p = z(&fb, "{s}/{s}", .{ dir, name }) catch return;
+    if (comptime use_vfs) {
+        if (vfs) |v| v.remove(v.ctx, p);
+        return;
+    }
     _ = std.c.unlink(p);
 }
 
 /// The ids of `seg-<id>.seg` files in `dir`.
 fn listSegs(gpa: Allocator, dir: []const u8) ![]u32 {
+    if (comptime use_vfs) {
+        const v = try vfsOf();
+        const names = try v.list(v.ctx, gpa, dir);
+        defer gpa.free(names);
+        var ids: std.ArrayList(u32) = .empty;
+        errdefer ids.deinit(gpa);
+        var it = std.mem.tokenizeScalar(u8, names, '\n');
+        while (it.next()) |name| {
+            if (!std.mem.startsWith(u8, name, "seg-") or !std.mem.endsWith(u8, name, ".seg")) continue;
+            try ids.append(gpa, std.fmt.parseInt(u32, name[4 .. name.len - 4], 10) catch continue);
+        }
+        return ids.toOwnedSlice(gpa);
+    }
     var db: [std.fs.max_path_bytes]u8 = undefined;
     const d = std.c.opendir(try z(&db, "{s}", .{dir})) orelse return &.{};
     defer _ = std.c.closedir(d);
@@ -250,6 +304,7 @@ extern "c" fn flock(fd: c_int, op: c_int) c_int;
 /// Take `<dir>/lock` (created). error.Locked = another process writes this history.
 pub fn lock(dir: []const u8) !c_int {
     try mkdirP(dir);
+    if (comptime use_vfs) return 0; // one page writes its own folder
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const p = try z(&b, "{s}/{s}", .{ dir, lock_name });
     const fd = std.c.open(p, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o644));
@@ -262,7 +317,7 @@ pub fn lock(dir: []const u8) !c_int {
 }
 
 pub fn unlock(fd: c_int) void {
-    if (fd < 0) return;
+    if (fd < 0 or use_vfs) return;
     _ = flock(fd, 8);
     _ = std.c.close(fd);
 }
@@ -274,6 +329,7 @@ pub fn removeDir(gpa: Allocator, dir: []const u8) void {
     var nb: [32]u8 = undefined;
     for (segs) |id| unlinkIn(dir, segName(&nb, id));
     for ([_][]const u8{ hot_name, nodes_name, refs_name, lock_name, hot_name ++ ".tmp", nodes_name ++ ".tmp", refs_name ++ ".tmp" }) |n| unlinkIn(dir, n);
+    if (comptime use_vfs) return;
     var b: [std.fs.max_path_bytes]u8 = undefined;
     if (z(&b, "{s}", .{dir})) |p| {
         _ = std.c.rmdir(p);
@@ -283,6 +339,10 @@ pub fn removeDir(gpa: Allocator, dir: []const u8) void {
 pub fn exists(dir: []const u8) bool {
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const p = z(&b, "{s}/{s}", .{ dir, nodes_name }) catch return false;
+    if (comptime use_vfs) {
+        const v = vfs orelse return false;
+        return v.exists(v.ctx, p);
+    }
     return std.c.access(p, 0) == 0;
 }
 

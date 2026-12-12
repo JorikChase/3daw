@@ -314,6 +314,48 @@ pub const Tree = struct {
         return id;
     }
 
+    /// R27 H4: record `fwd` (ops computed on the documents: a merge, a cherry-pick) as a new
+    /// child of the head, `merge_parent` its second parent (or nil), and bring the live Project
+    /// `p` (equal to the head's state) along, rebuilding only what the ops touched.
+    pub fn recordApplied(t: *Tree, fwd: []const u8, merge_parent: u32, label: []const u8, time_ms: i64, p: *P.Project) !u32 {
+        const gpa = t.gpa;
+        var inv: Buf = .empty;
+        defer inv.deinit(gpa);
+        var values: Buf = .empty;
+        defer values.deinit(gpa);
+        var touch: doc.Touch = .{};
+        defer touch.deinit(gpa);
+        _ = try doc.apply(&t.doc, gpa, fwd, &inv, &values, &touch);
+        errdefer {
+            // the document moved but no node says so: back to the head's state
+            _ = doc.apply(&t.doc, gpa, inv.items, null, null, null) catch {};
+            t.invalidate();
+        }
+        _ = try doc.materializeInto(&t.doc, gpa, p, &touch, values.items);
+        try t.resync(p);
+        const par = &t.nodes.items[t.head];
+        var n: Node = .{
+            .parent = t.head,
+            .merge = merge_parent,
+            .fwd = try t.store.put(fwd),
+            .inv = try t.store.put(inv.items),
+            .op_bytes = @intCast(fwd.len),
+            .depth = par.depth + 1,
+            .time_ms = time_ms,
+            .next_id = t.doc.next_id,
+        };
+        n.setLabel(label);
+        if (t.sinceCkpt(t.head) + 1 >= t.ckpt_every) {
+            n.ckpt = try t.writeCheckpoint();
+            n.has_ckpt = true;
+        }
+        const id: u32 = @intCast(t.nodes.items.len);
+        try t.nodes.append(gpa, n);
+        t.nodes.items[t.head].last_child = id;
+        t.head = id;
+        return id;
+    }
+
     /// Coalesce: fold the change from the head's state to `p` into the head node (one knob drag
     /// = one step). The old op objects become garbage (dropped when their tier is sealed).
     pub fn amend(t: *Tree, p: *const P.Project) !void {

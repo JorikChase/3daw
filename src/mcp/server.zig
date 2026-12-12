@@ -561,6 +561,55 @@ const hand_tools = [_]Hand{
             return .{ .history = .{ .op = op, .branch = a.link, .path = a.path } };
         }
     }.f),
+    // ---- R27 H4: compare, merge, cherry-pick, A/B (docs/tests/history-merge/report.md)
+    hand("history_compare", "Compare two versions", "R27 H4: what differs between the states of two history nodes (any branches): tracks, clips, devices, automation, contents (notes, warp markers …) and project settings, each added / removed / changed with its changed fields (before → after), plus the mini-arrangement data (track rows, clip boxes in A and B). Opens in the History panel. Nothing moves.", struct {
+        a: ?u32 = null,
+        b: u32,
+        limit: u32 = 200,
+        pub const docs = .{ .a = "Node A; omitted = the current state.", .b = "Node B.", .limit = "Most items listed (counts are always complete)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .compare, .node = a.a, .node_b = a.b, .limit = a.limit } };
+        }
+    }.f),
+    hand("history_merge", "Merge a branch", "R27 H4: bring a branch's changes into the current branch: a three-way merge from the common ancestor, field by field. Changes only the other branch made apply automatically; a field both changed to different values (or an entity one side removed and the other edited, or an order both reordered) is a conflict, kept as mine unless listed in `theirs` (or all_theirs). The merge is one undo step and a node with two parents. dry_run = only list the plan (it opens in the History panel).", struct {
+        branch: ?[]const u8 = null,
+        node: ?u32 = null,
+        theirs: []const u32 = &.{},
+        all_theirs: bool = false,
+        dry_run: bool = false,
+        pub const docs = .{ .branch = "Branch index or name to merge (its tip).", .node = "Or any node to merge.", .theirs = "Conflict indices (from a dry run) that take theirs.", .all_theirs = "Every conflict takes theirs.", .dry_run = "Plan only." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .merge, .branch = a.branch, .node_b = a.node, .theirs = a.theirs, .all_theirs = a.all_theirs, .dry_run = a.dry_run } };
+        }
+    }.f),
+    hand("history_pick", "Cherry-pick", "R27 H4: apply one action (node `node`: its own change) or a stretch of actions (`from` → `node`, e.g. a milestone's segment) from any branch onto the current state, as one undo step. The same three-way rule as history_merge (base = `from`): conflicts keep mine unless taken in `theirs`.", struct {
+        node: u32,
+        from: ?u32 = null,
+        theirs: []const u32 = &.{},
+        all_theirs: bool = false,
+        dry_run: bool = false,
+        pub const docs = .{ .node = "The (last) action to pick.", .from = "The state the picked change starts from (an ancestor of `node`); omitted = `node`'s parent (one action).", .theirs = "Conflict indices that take theirs.", .all_theirs = "Every conflict takes theirs.", .dry_run = "Plan only." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .pick, .node = a.from, .node_b = a.node, .theirs = a.theirs, .all_theirs = a.all_theirs, .dry_run = a.dry_run } };
+        }
+    }.f),
+    hand("history_ab", "A/B two versions by ear", "R27 H4: render the same range of two history nodes offline (render), then switch which one is heard instantly (select; at the same position while playing). play / stop go through the app's normal output, only when asked. state = what is rendered and selected, with RMS of each and the peak of their difference. out_dir writes A.wav / B.wav too.", struct {
+        op: []const u8 = "state",
+        a: ?u32 = null,
+        b: ?u32 = null,
+        which: u8 = 0,
+        start: ?i64 = null,
+        end: ?i64 = null,
+        out_dir: []const u8 = "",
+        pub const docs = .{ .op = "render | select | play | stop | state.", .a = "render: node A (omitted = the open compare's A, else the current state).", .b = "render: node B (omitted = the open compare's B).", .which = "select: 0 = A, 1 = B.", .start = "render: range start (ticks); omitted = 0.", .end = "render: range end (ticks); omitted = the end of the longer of the two songs.", .out_dir = "render: also write A.wav and B.wav here." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .history = .{ .op = .ab, .ab_op = a.op, .node = a.a, .node_b = a.b, .which = a.which, .start = a.start, .end = a.end, .out_dir = a.out_dir } };
+        }
+    }.f),
     hand("history_panel", "Show / hide the History panel", "Show (true) or hide (false) the History panel (a dockable area; closed by default; ⇧⌘H, the workspace menu, ⇧Space \"History\"). Omitted = toggle. Returns {shown}.", struct {
         show: ?bool = null,
     }, .{}, struct {

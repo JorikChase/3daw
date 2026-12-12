@@ -271,6 +271,8 @@ pub const Target = union(enum) {
     hist_link: u32,
     hist_btn: u8,
     hist_canvas,
+    /// R27 H4: a conflict's Mine (even) / Theirs (odd) choice: index << 1 | theirs.
+    hist_conf: u32,
     dt_field: u8,
     dt_btn: u8,
     dt_token: u16,
@@ -2073,7 +2075,7 @@ pub const View = struct {
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
-            .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas => history_ui.pointerDown(v, target, x, clicks),
+            .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas, .hist_conf => history_ui.pointerDown(v, target, x, clicks, mods),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),

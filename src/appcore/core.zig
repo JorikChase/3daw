@@ -200,6 +200,9 @@ pub const Core = struct {
     analysis_ns: i96 = 0,
     /// R27 H3: the History panel's graph (rebuilt when the history changed).
     hist_graph: ?core.history.graph.Graph = null,
+    /// R27 H4: the open compare view and merge / pick plan (History panel, MCP).
+    hist_cmp: ?core.history.merge.Diff = null,
+    hist_plan: ?core.history.merge.Plan = null,
 
     pub fn init(gpa: std.mem.Allocator, io: Io, project: *core.Project, history: *core.History, media: **io_mod.MediaStore, eng: *engine.Engine, host: Host) Core {
         return .{ .gpa = gpa, .io = io, .project = project, .history = history, .media = media, .eng = eng, .host = host, .eqc = .{ .gpa = gpa, .eng = eng, .io = io }, .tunec = .{ .gpa = gpa } };
@@ -208,6 +211,7 @@ pub const Core = struct {
     pub fn deinit(c: *Core) void {
         const gpa = c.gpa;
         if (c.hist_graph) |*g| g.deinit();
+        c.closeCompare();
         c.eqc.deinit();
         c.tunec.deinit();
         c.sess.deinit(gpa);
@@ -386,9 +390,38 @@ pub const Core = struct {
         return &c.hist_graph.?;
     }
 
+    /// R27 H4: the open compare view (null when closed).
+    pub fn historyCompare(c: *Core) ?*const core.history.merge.Diff {
+        return if (c.hist_cmp) |*d| d else null;
+    }
+
+    /// R27 H4: the open merge / pick plan; dropped once the head moved (it was made for the old one).
+    pub fn historyPlan(c: *Core) ?*const core.history.merge.Plan {
+        const pl = if (c.hist_plan) |*x| x else return null;
+        if (pl.ours != c.history.headNode()) {
+            pl.deinit();
+            c.hist_plan = null;
+            return null;
+        }
+        return pl;
+    }
+
+    pub fn closeCompare(c: *Core) void {
+        if (c.hist_cmp) |*d| d.deinit();
+        c.hist_cmp = null;
+        if (c.hist_plan) |*x| x.deinit();
+        c.hist_plan = null;
+    }
+
+    fn setPlan(c: *Core, pl: core.history.merge.Plan) void {
+        if (c.hist_plan) |*x| x.deinit();
+        c.hist_plan = pl;
+    }
+
     /// R27 H3: a History panel action on the local history (the shell refuses it while sharing).
     /// Media is append-only and outside undo: entries the target state lacks are carried along.
     pub fn historyNav(c: *Core, r: T.HistoryReq) !void {
+        const nil32 = std.math.maxInt(u32);
         const h = c.history;
         const gpa = c.gpa;
         var media = try c.project.media.clone(gpa);
@@ -402,6 +435,35 @@ pub const Core = struct {
             .name => try h.nameNode(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
             .rename_branch => try h.renameBranch(gpa, r.branch, r.name),
             .open_link, .locate_link, .search_link => return error.Unsupported, // the shell's (links_ctl)
+            .compare => {
+                const a = if (r.node == nil32) h.headNode() else r.node;
+                const d = try h.compare(gpa, c.project, a, r.node_b);
+                if (c.hist_cmp) |*o| o.deinit();
+                c.hist_cmp = d;
+                return; // nothing moved
+            },
+            .merge_plan => {
+                c.setPlan(try h.mergePlan(gpa, c.project, r.node_b));
+                return;
+            },
+            .pick_plan => {
+                const from = if (r.node == nil32) h.parentOf(r.node_b) else r.node;
+                c.setPlan(try h.pickPlan(gpa, c.project, from, r.node_b));
+                return;
+            },
+            .apply_plan => {
+                const pl = c.historyPlan() orelse return error.NoPlan;
+                const take = try gpa.alloc(bool, pl.conflicts.len);
+                defer gpa.free(take);
+                for (take, 0..) |*x, i| x.* = i < r.choices.len and r.choices[i] == 't';
+                _ = try h.applyPlan(gpa, c.project, pl, take);
+                c.closeCompare();
+            },
+            .close_compare => {
+                c.closeCompare();
+                return;
+            },
+            .ab_render, .ab_select, .ab_play, .ab_stop => return error.Unsupported, // the shell's
         }
         if (c.project.media.items.len < media.items.len)
             try c.project.media.appendSlice(gpa, media.items[c.project.media.items.len..]);
@@ -1015,7 +1077,7 @@ pub const Core = struct {
             .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
             .plugin => c.host.vt.pluginValue(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -1060,7 +1122,7 @@ pub const Core = struct {
         for (c.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
             // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
             // native instruments: level + per-kind values (engine.fx.processInst)
-            .compressor, .limiter, .multiband, .tune, .reverb, .sampler, .drums, .specimen => if (c.eng.slots.fxs.find(d.id)) |b| {
+            .compressor, .limiter, .multiband, .tune, .reverb, .sampler, .drums, .specimen, .fm => if (c.eng.slots.fxs.find(d.id)) |b| {
                 c.fx_gr.append(c.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
             },
             else => {},
@@ -1169,7 +1231,7 @@ pub const Core = struct {
             .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
             .plugin => c.host.vt.pluginDesc(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
@@ -1204,7 +1266,7 @@ pub const Core = struct {
             .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
             .plugin => c.host.vt.pluginText(c.host.ctx, d.id, addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch ""),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";

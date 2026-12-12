@@ -140,6 +140,8 @@ pub const App = struct {
     io: Io,
     project: core.Project = .{},
     history: core.History = .{},
+    /// R27 H4: the History panel's A/B renders.
+    hist_ab: history_ctl.Ab = .{},
     media: *io_mod.MediaStore,
     /// Replaced stores, freed once the engine no longer reads graphs older than `seq`.
     retiring: std.ArrayList(Retiring) = .empty,
@@ -357,6 +359,7 @@ pub const App = struct {
         app.plugs.deinit(); // clean exit: crash markers cleared
         app.core.deinit(); // after the engine: the EQ controller reads its boxes
         app.history.deinit(gpa);
+        app.hist_ab.deinit(gpa);
         app.drag_store.deinit(gpa);
         app.project.deinit(gpa);
         app.media.deinit();

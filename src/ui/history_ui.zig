@@ -12,6 +12,15 @@
 //! (every state in time order, across branches). Wheel scrolls in time, ⌥/⌘-wheel zooms,
 //! ⇧-wheel scrolls the lanes.
 //!
+//! R27 H4: two steps selected (click = A, then "B" and a click, or ⌥/⇧-click = B): Compare opens
+//! the difference below the timeline (a mini arrangement: clips added green, removed red
+//! outlines, changed yellow with a ghost where they were; track badges for devices / automation
+//! / contents; the list of changes) and an A/B audio switch (both rendered offline; Play plays the
+//! selected one through the normal output, A / B switch at the same place). Merge brings B's
+//! line into the current branch (three-way; the conflicts listed with Mine / Theirs per item;
+//! Apply = one undo step, a two-parent node); Pick applies B's own change (a milestone: its
+//! segment) onto the current state.
+//!
 //! A dockable area editor (`history`, D27); closed by default in every workspace (Live has no
 //! history view, D117/D122); shown from the workspace menu, ⇧Space "History" and ⇧⌘H.
 const std = @import("std");
@@ -22,6 +31,7 @@ const T = @import("types.zig");
 const vw = @import("view.zig");
 const wg = @import("layout/widgets.zig");
 const G = core.history.graph;
+const M = core.history.merge;
 const Flag = G.Flag;
 const View = vw.View;
 const Rect = draw.Rect;
@@ -39,7 +49,12 @@ pub const dot_min: f32 = 9;
 /// Most step hit targets per frame (milestones first).
 const max_hits = 700;
 
-pub const Btn = enum(u8) { fit, zoom_in, zoom_out, back, fwd, fork, name, edit_ok, edit_cancel };
+pub const Btn = enum(u8) { fit, zoom_in, zoom_out, back, fwd, fork, name, edit_ok, edit_cancel, set_b, compare, merge, pick, close_cmp, apply, all_mine, all_theirs, ab_render, ab_a, ab_b, ab_play, ab_stop, rows_up, rows_down };
+/// Height of the compare / merge pane's title row and of one conflict row.
+pub const pane_head_h: f32 = 24;
+pub const conf_row_h: f32 = 20;
+/// Most conflicts a plan's choices are kept for in the panel (the rest keep mine).
+pub const max_choices = 1024;
 pub const Edit = enum(u8) { none, name, fork, rename_branch };
 
 pub const State = struct {
@@ -68,6 +83,20 @@ pub const State = struct {
     row: f32 = row_h,
     /// D132: bit i = link i's project is where the link says (the shell sets it every frame).
     link_ok: u64 = std.math.maxInt(u64),
+    // ---- R27 H4
+    /// The second selected step (B: compare / merge / pick act on it).
+    sel_b: u32 = nil,
+    /// The next step click sets B (the "B" button).
+    picking_b: bool = false,
+    /// Set by the shell every frame: the open compare, the open merge / pick plan, A/B audio.
+    cmp: ?*const M.Diff = null,
+    plan: ?*const M.Plan = null,
+    ab: T.HistAb = .{},
+    /// Per conflict of the open plan: take theirs (reset when another plan opens).
+    take: [max_choices]bool = @splat(false),
+    plan_seen: usize = 0,
+    /// First conflict row shown.
+    conf_top: u32 = 0,
 
     pub fn text(s: *const State) []const u8 {
         return s.buf[0..s.len];
@@ -359,8 +388,9 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
             if (n.silent or n.milestone()) continue;
             const x = P.x(c, r, id);
             if (x < r.x - 4 or x > r.x + r.w + 4) continue;
-            const hot = id == c.hover or id == s.sel;
+            const hot = id == c.hover or id == s.sel or id == s.sel_b;
             dot(e, x, ly, if (hot) 7 else 5, if (hot) t.text_primary else col, bclip);
+            if (id == s.sel_b) abTag(e, t, x, ly, "B", bclip) else if (id == s.sel and s.sel_b != nil) abTag(e, t, x, ly, "A", bclip);
         }
     }
     // ---- milestones
@@ -372,7 +402,7 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
         const y = r.y + yOf(s, l.row);
         const col = laneColor(c, l);
         const f = n.flags;
-        const hot = id == c.hover or id == s.sel;
+        const hot = id == c.hover or id == s.sel or id == s.sel_b;
         if (f & Flag.head != 0) dot(e, x, y, 20, tk.withAlpha(t.text_primary, 60), bclip);
         if (f & Flag.named != 0) {
             // a version: a diamond-ish tag (two triangles) in the warn colour
@@ -394,6 +424,10 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
         }
         if (f & Flag.head != 0) ring(e, x, y, 18, 2, t.text_primary, tk.withAlpha(t.text_primary, 0), bclip);
         if (hot) ring(e, x, y, 22, 1.5, t.focus_ring, 0, bclip);
+        if (id == s.sel_b) {
+            ring(e, x, y, 24, 2, t.state_warn, 0, bclip);
+            abTag(e, t, x, y, "B", bclip);
+        } else if (s.sel_b != nil and (id == s.sel or (s.sel == nil and id == g.head))) abTag(e, t, x, y, "A", bclip);
         // names: versions above, sessions/recoveries below (time)
         const nm = nodeName(g, id);
         if (nm.len > 0 and f & Flag.named != 0) e.text(.micro, nm, x - e.measure(.micro, nm) / 2, y - 11, t.state_warn, bclip);
@@ -483,6 +517,13 @@ pub fn linkTag(s: *const State, g: *const G.Graph, i: usize, w: f32) ?Rect {
     return .{ .x = x + 10, .y = y + dy, .w = w, .h = 14 };
 }
 
+/// The little "A" / "B" flag under a selected step.
+fn abTag(e: *draw.Emitter, t: *const tk.Tokens, x: f32, y: f32, lbl: []const u8, clip: Rect) void {
+    const r = Rect{ .x = x - 6, .y = y + 9, .w = 12, .h = 12 };
+    e.rect(r, if (lbl[0] == 'B') t.state_warn else t.accent, 3, clip);
+    e.text(.micro, lbl, x - e.measure(.micro, lbl) / 2, y + 18.5, tk.rgba(0, 0, 0, 255), clip);
+}
+
 fn indexIn(ids: []const u32, id: u32) ?usize {
     // a lane's ids ascend (a child is recorded after its parent)
     var lo: usize = 0;
@@ -510,7 +551,12 @@ pub fn draw_(v: *View, e: *draw.Emitter, b: Rect) void {
     const k = &v.lk;
     const editing = s.edit != .none;
     s.canvas_w = b.w;
-    const canvas_h = @max(0, b.h - header_h - chips_h - (if (editing) edit_h else 0));
+    syncPlan(s);
+    const avail = @max(0, b.h - header_h - chips_h - (if (editing) edit_h else 0));
+    const pane_open = s.plan != null or s.cmp != null;
+    // the timeline keeps 64 pt (its lanes stay clickable for choosing B)
+    const pane_h: f32 = if (pane_open) @max(0, @min(avail * 0.62, avail - 64)) else 0;
+    const canvas_h = @max(0, avail - pane_h);
     if (s.graph) |g| if (g.nodes.len == 0) {
         s.graph = null;
     };
@@ -544,6 +590,11 @@ pub fn draw_(v: *View, e: *draw.Emitter, b: Rect) void {
         btn(k, t, "history.fwd", .fwd, "Fwd", false, 50, "Next state in time (⇧⌥⌘Z)");
         btn(k, t, "history.fork", .fork, "Fork", s.edit == .fork, 54, "Start a branch at the selected step");
         btn(k, t, "history.name", .name, "Name", s.edit == .name, 56, "Name the selected step as a version");
+        btn(k, t, "history.set_b", .set_b, if (s.sel_b != nil) k.fmt("B {d}", .{s.sel_b}) else "B", s.picking_b or s.sel_b != nil, 48, "Choose the second step (B): the next click on the timeline");
+        const two = g_opt != null and s.sel_b != nil;
+        btnOn(k, t, "history.compare", .compare, "Compare", s.cmp != null, 68, two);
+        btnOn(k, t, "history.merge", .merge, "Merge", s.plan != null and s.plan.?.mode == .merge, 56, two);
+        btnOn(k, t, "history.pick", .pick, "Pick", s.plan != null and s.plan.?.mode == .pick, 44, two);
         btn(k, t, "history.zoom_out", .zoom_out, "−", false, 22, "Zoom out");
         btn(k, t, "history.zoom_in", .zoom_in, "+", false, 22, "Zoom in");
         btn(k, t, "history.fit", .fit, "Fit", false, 34, "Show the whole history");
@@ -567,15 +618,226 @@ pub fn draw_(v: *View, e: *draw.Emitter, b: Rect) void {
             k.end();
         }
         k.end();
+        if (pane_open) {
+            if (s.plan) |pl| planPane(v, k, t, pl, b.w, pane_h) else if (s.cmp) |d| comparePane(v, k, t, d, b.w, pane_h);
+        }
     }
     k.finish();
     if (k.byId("history.graph", null)) |el| s.canvas = vw.LK.rectOf(el);
     k.emit(e, v.kitSink());
 }
 
+// ------------------------------------------------------------------ R27 H4 panes
+
+const green = tk.rgba(98, 210, 111, 255);
+
+fn changeColor(t: *const tk.Tokens, c: ?M.Change) tk.Rgba {
+    const ch = c orelse return t.text_dim;
+    return switch (ch) {
+        .added => green,
+        .removed => t.state_record,
+        .changed => t.state_warn,
+    };
+}
+
+fn changeMark(c: M.Change) []const u8 {
+    return switch (c) {
+        .added => "+",
+        .removed => "−",
+        .changed => "~",
+    };
+}
+
+fn sums(d: *const M.Diff) [3]u32 {
+    var x: [3]u32 = @splat(0);
+    for (d.counts) |c| for (0..3) |i| {
+        x[i] += c[i];
+    };
+    return x;
+}
+
+/// The compare view: title row (counts, A/B audio, close), then the mini arrangement and the
+/// list of changes side by side.
+fn comparePane(v: *View, k: *vw.LK, t: *const tk.Tokens, d: *const M.Diff, w: f32, h: f32) void {
+    const s = st(v);
+    const n = sums(d);
+    k.box(.{ .id = "history.compare_view", .role = "group", .name = "Compare", .value = k.fmt("{{\"a\":{d},\"b\":{d},\"added\":{d},\"removed\":{d},\"changed\":{d},\"total\":{d}}}", .{ d.a, d.b, n[0], n[1], n[2], d.total() }), .dir = .column, .w = .grow, .h = .fixed, .hv = h, .bg = t.surface_panel, .clip = true });
+    defer k.end();
+    k.box(.{ .w = .grow, .h = .fixed, .hv = pane_head_h, .gap = 4, .cross = .center, .pad = .{ .l = 8, .r = 6 } });
+    k.box(.{ .w = .grow, .h = .fixed, .hv = pane_head_h, .cross = .center, .clip = true });
+    k.text(k.fmt("Compare  A step {d}  vs  B step {d}:  +{d} added  −{d} removed  ~{d} changed", .{ d.a, d.b, n[0], n[1], n[2] }), .{ .face = .micro, .color = t.text_primary });
+    k.end();
+    const ab = s.ab;
+    const ready = ab.ready and ab.a == d.a and ab.b == d.b;
+    if (!ready) {
+        btn(k, t, "history.ab.render", .ab_render, "Render A/B", false, 82, "Render the song at A and at B offline");
+    } else {
+        k.text(k.fmt("A {d:.1} dB · B {d:.1} dB · diff {d:.0} dB", .{ ab.rms_db[0], ab.rms_db[1], ab.diff_db }), .{ .face = .micro, .color = t.text_secondary });
+        btn(k, t, "history.ab.a", .ab_a, "A", ab.which == 0, 24, "Hear A");
+        btn(k, t, "history.ab.b", .ab_b, "B", ab.which == 1, 24, "Hear B");
+        if (ab.playing) btn(k, t, "history.ab.stop", .ab_stop, "Stop", true, 40, "Stop") else btn(k, t, "history.ab.play", .ab_play, "Play", false, 40, "Play the selected version");
+    }
+    btn(k, t, "history.cmp.close", .close_cmp, "Close", false, 46, "");
+    k.end();
+    const body_h = @max(0, h - pane_head_h);
+    const list_w = @min(360, w * 0.42);
+    k.box(.{ .w = .grow, .h = .fixed, .hv = body_h, .gap = 6, .pad = .{ .l = 6, .r = 6, .b = 4 } });
+    k.box(.{ .id = "history.mini", .role = "img", .name = "Mini arrangement", .value = k.fmt("{{\"rows\":{d},\"clips\":{d}}}", .{ d.rows.len, d.boxes.len }), .w = .grow, .h = .grow, .clip = true, .custom = drawMini, .custom_ctx = k.keep(MiniCtx, .{ .d = d, .t = t }) });
+    k.end();
+    k.box(.{ .id = "history.changes", .role = "list", .name = "Changes", .dir = .column, .w = .fixed, .wv = list_w, .h = .grow, .clip = true, .gap = 1 });
+    const fit_n: usize = @intFromFloat(@max(1, (body_h - 8) / 15));
+    for (d.items[0..@min(d.items.len, fit_n)], 0..) |it, i| {
+        const last = i + 1 == fit_n and d.items.len > fit_n;
+        const txt = if (last) k.fmt("… {d} more", .{d.items.len - i + d.dropped}) else if (it.detail.len > 0) k.fmt("{s} {s}: {s}", .{ changeMark(it.change), it.label, it.detail }) else k.fmt("{s} {s}", .{ changeMark(it.change), it.label });
+        k.box(.{ .id = "history.change", .idx = @intCast(i), .role = "listitem", .name = txt, .value = k.fmt("{{\"change\":\"{s}\",\"cat\":\"{s}\"}}", .{ @tagName(it.change), @tagName(it.cat) }), .w = .grow, .h = .fixed, .hv = 14, .clip = true, .cross = .center });
+        k.text(txt, .{ .face = .micro, .color = if (last) t.text_dim else changeColor(t, it.change) });
+        k.end();
+    }
+    if (d.items.len == 0) k.text("No differences.", .{ .face = .micro, .color = t.text_dim });
+    k.end();
+    k.end();
+}
+
+/// The merge / pick plan: what applies automatically, the conflicts with Mine / Theirs each.
+fn planPane(v: *View, k: *vw.LK, t: *const tk.Tokens, pl: *const M.Plan, w: f32, h: f32) void {
+    _ = w;
+    const s = st(v);
+    var nt: usize = 0;
+    for (pl.conflicts, 0..) |_, i| nt += @intFromBool(i < max_choices and s.take[i]);
+    const what = if (pl.mode == .merge) "Merge" else "Pick";
+    k.box(.{ .id = "history.plan", .role = "dialog", .name = what, .value = k.fmt("{{\"mode\":\"{s}\",\"auto\":{d},\"conflicts\":{d},\"theirs\":{d},\"base\":{d},\"from\":{d}}}", .{ @tagName(pl.mode), pl.auto_count, pl.conflicts.len, nt, pl.base, pl.theirs }), .dir = .column, .w = .grow, .h = .fixed, .hv = h, .bg = t.surface_panel, .clip = true });
+    defer k.end();
+    k.box(.{ .w = .grow, .h = .fixed, .hv = pane_head_h, .gap = 4, .cross = .center, .pad = .{ .l = 8, .r = 6 } });
+    k.box(.{ .w = .grow, .h = .fixed, .hv = pane_head_h, .cross = .center, .clip = true });
+    const title = if (pl.mode == .merge)
+        k.fmt("Merge step {d} into this branch (from step {d}): {d} changes apply automatically · {d} conflict{s}", .{ pl.theirs, pl.base, pl.auto_count, pl.conflicts.len, if (pl.conflicts.len == 1) "" else "s" })
+    else
+        k.fmt("Pick steps {d}→{d} onto this state: {d} changes apply · {d} conflict{s}", .{ pl.base, pl.theirs, pl.auto_count, pl.conflicts.len, if (pl.conflicts.len == 1) "" else "s" });
+    k.text(title, .{ .face = .micro, .color = t.text_primary });
+    k.end();
+    if (pl.conflicts.len > 0) {
+        btn(k, t, "history.plan.all_mine", .all_mine, "All mine", nt == 0, 62, "");
+        btn(k, t, "history.plan.all_theirs", .all_theirs, "All theirs", nt == pl.conflicts.len, 70, "");
+    }
+    btnOn(k, t, "history.plan.apply", .apply, "Apply", false, 50, !pl.empty());
+    btn(k, t, "history.plan.cancel", .close_cmp, "Cancel", false, 52, "");
+    k.end();
+    const body_h = @max(0, h - pane_head_h - 4);
+    const rows: usize = @intFromFloat(@max(1, body_h / conf_row_h));
+    k.box(.{ .id = "history.conflicts", .role = "list", .name = "Conflicts", .dir = .column, .w = .grow, .h = .fixed, .hv = body_h, .clip = true, .pad = .{ .l = 8, .r = 6 } });
+    if (pl.conflicts.len == 0) {
+        k.text(if (pl.empty()) "Nothing to bring over: those changes are already here." else "No conflicts: everything below applies as one step.", .{ .face = .micro, .color = t.text_secondary });
+        for (pl.auto_labels[0..@min(pl.auto_labels.len, rows -| 1)]) |l| k.text(k.fmt("+ {s}", .{l}), .{ .face = .micro, .color = t.text_dim });
+    } else {
+        const top = @min(s.conf_top, @as(u32, @intCast(pl.conflicts.len -| 1)));
+        const scroll = pl.conflicts.len > rows;
+        const shown = if (scroll) rows -| 1 else rows;
+        for (pl.conflicts[top..@min(pl.conflicts.len, top + shown)], top..) |c, i| {
+            const theirs = i < max_choices and s.take[i];
+            k.box(.{ .id = "history.conflict", .idx = @intCast(i), .role = "group", .name = k.fmt("{s}", .{c.label}), .value = k.fmt("{{\"kind\":\"{s}\",\"theirs\":{}}}", .{ @tagName(c.kind), theirs }), .w = .grow, .h = .fixed, .hv = conf_row_h, .gap = 4, .cross = .center });
+            k.box(.{ .w = .grow, .h = .fixed, .hv = conf_row_h, .cross = .center, .clip = true });
+            k.text(k.fmt("{d}. {s}", .{ i + 1, c.label }), .{ .face = .micro, .color = t.text_primary });
+            k.end();
+            const mw = @min(170, measureMicro(v, c.ours) + 46);
+            const tw = @min(170, measureMicro(v, c.theirs) + 54);
+            wg.button(k, t, vw.LK.Opts{ .id = "history.conflict.mine", .idx = @intCast(i), .tag = .{ .hist_conf = @as(u32, @intCast(i)) << 1 }, .role = "radio", .name = k.fmt("Mine: {s}", .{c.ours}), .states = k.fmt(",\"checked\":{}", .{!theirs}), .actions = "[\"click\"]", .w = .fixed, .wv = mw, .h = .fixed, .hv = 16 }, k.fmt("Mine {s}", .{c.ours}), !theirs, t.accent);
+            wg.button(k, t, vw.LK.Opts{ .id = "history.conflict.theirs", .idx = @intCast(i), .tag = .{ .hist_conf = (@as(u32, @intCast(i)) << 1) | 1 }, .role = "radio", .name = k.fmt("Theirs: {s}", .{c.theirs}), .states = k.fmt(",\"checked\":{}", .{theirs}), .actions = "[\"click\"]", .w = .fixed, .wv = tw, .h = .fixed, .hv = 16 }, k.fmt("Theirs {s}", .{c.theirs}), theirs, t.state_warn);
+            k.end();
+        }
+        if (scroll) {
+            k.box(.{ .w = .grow, .h = .fixed, .hv = conf_row_h, .gap = 4, .cross = .center });
+            k.text(k.fmt("{d}–{d} of {d}", .{ top + 1, @min(pl.conflicts.len, top + shown), pl.conflicts.len }), .{ .face = .micro, .color = t.text_dim });
+            btn(k, t, "history.plan.up", .rows_up, "Up", false, 30, "");
+            btn(k, t, "history.plan.down", .rows_down, "Down", false, 42, "");
+            k.end();
+        }
+    }
+    k.end();
+}
+
+const MiniCtx = struct { d: *const M.Diff, t: *const tk.Tokens };
+
+fn outline(e: *draw.Emitter, r: Rect, col: tk.Rgba, clip: Rect) void {
+    e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1.5 }, col, 0, clip);
+    e.rect(.{ .x = r.x, .y = r.y + r.h - 1.5, .w = r.w, .h = 1.5 }, col, 0, clip);
+    e.rect(.{ .x = r.x, .y = r.y, .w = 1.5, .h = r.h }, col, 0, clip);
+    e.rect(.{ .x = r.x + r.w - 1.5, .y = r.y, .w = 1.5, .h = r.h }, col, 0, clip);
+}
+
+/// The mini arrangement: B's tracks (and A's removed ones), every clip where it is in B; added
+/// green, removed as red outlines where they were in A, changed yellow with a dim ghost where
+/// they were when they moved; badges for devices (D), automation (A) and contents (N).
+fn drawMini(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) void {
+    const c: *const MiniCtx = @ptrCast(@alignCast(ctx));
+    const d = c.d;
+    const t = c.t;
+    const clip = r.intersect(clip_in);
+    e.rect(r, t.surface_inset, 4, clip);
+    if (d.rows.len == 0) {
+        e.text(.micro, "No tracks in either version.", r.x + 8, r.y + 16, t.text_dim, clip);
+        return;
+    }
+    const name_w: f32 = @min(110, r.w * 0.3);
+    const rh = std.math.clamp((r.h - 6) / @as(f32, @floatFromInt(d.rows.len)), 6, 18);
+    const x0 = r.x + name_w;
+    const tw = @max(10, r.w - name_w - 6);
+    const end: f32 = @floatFromInt(@max(d.end_tick, 1));
+    for (d.rows, 0..) |row, ri| {
+        const y = r.y + 3 + @as(f32, @floatFromInt(ri)) * rh;
+        if (ri % 2 == 1) e.rect(.{ .x = r.x, .y = y, .w = r.w, .h = rh }, tk.withAlpha(t.line_grid, 60), 0, clip);
+        const col = if (row.change) |ch| changeColor(t, ch) else t.text_secondary;
+        var nb: [64]u8 = undefined;
+        const nm = std.fmt.bufPrint(&nb, "{s}{s}", .{ if (row.change) |ch| changeMark(ch) else "", if (row.name.len > 0) row.name else "Track" }) catch "";
+        if (rh >= 9) e.text(.micro, nm, r.x + 4, y + rh * 0.5 + 3.5, col, .{ .x = r.x, .y = r.y, .w = name_w - 22, .h = r.h });
+        // badges
+        var bx = r.x + name_w - 20;
+        for ([_]struct { n: u16, l: []const u8 }{ .{ .n = row.devices, .l = "D" }, .{ .n = row.automation, .l = "A" }, .{ .n = row.contents, .l = "N" } }) |bd| {
+            if (bd.n == 0) continue;
+            e.rect(.{ .x = bx, .y = y + 2, .w = 9, .h = @min(rh - 3, 11) }, t.state_warn, 2, clip);
+            if (rh >= 9) e.text(.micro, bd.l, bx + 1.5, y + @min(rh - 3, 11) - 0.5, tk.rgba(0, 0, 0, 255), clip);
+            bx -= 10;
+        }
+        if (row.change) |ch| if (ch == .removed) e.rect(.{ .x = x0, .y = y + rh * 0.5, .w = tw, .h = 1 }, tk.withAlpha(t.state_record, 120), 0, clip);
+    }
+    const tclip = Rect{ .x = x0, .y = r.y, .w = tw, .h = r.h };
+    const box_clip = tclip.intersect(clip);
+    for (d.boxes) |b| {
+        var ri: ?usize = null;
+        for (d.rows, 0..) |row, i| if (row.id == b.track) {
+            ri = i;
+            break;
+        };
+        const row_i = ri orelse continue;
+        const y = r.y + 3 + @as(f32, @floatFromInt(row_i)) * rh + 1.5;
+        const bh = rh - 3;
+        const ra = Rect{ .x = x0 + @as(f32, @floatFromInt(b.a_start)) / end * tw, .y = y, .w = @max(2, @as(f32, @floatFromInt(b.a_len)) / end * tw), .h = bh };
+        const rb = Rect{ .x = x0 + @as(f32, @floatFromInt(b.b_start)) / end * tw, .y = y, .w = @max(2, @as(f32, @floatFromInt(b.b_len)) / end * tw), .h = bh };
+        const ch = b.change orelse {
+            e.rect(rb, tk.withAlpha(t.text_dim, 150), 2, box_clip);
+            continue;
+        };
+        switch (ch) {
+            .added => e.rect(rb, green, 2, box_clip),
+            .removed => outline(e, ra, t.state_record, box_clip),
+            .changed => {
+                if (b.a_len > 0 and (b.a_start != b.b_start or b.a_len != b.b_len)) e.rect(ra, tk.withAlpha(t.state_warn, 60), 2, box_clip);
+                e.rect(rb, t.state_warn, 2, box_clip);
+            },
+        }
+    }
+}
+
 fn btn(k: *vw.LK, t: *const tk.Tokens, id: []const u8, b: Btn, label: []const u8, on: bool, w: f32, tip: []const u8) void {
     _ = tip;
     wg.button(k, t, vw.LK.Opts{ .id = id, .tag = .{ .hist_btn = @intFromEnum(b) }, .role = "button", .name = label, .states = k.fmt(",\"checked\":{}", .{on}), .actions = "[\"click\"]", .w = .fixed, .wv = w, .h = .fixed, .hv = 18 }, label, on, t.accent);
+}
+
+/// A button that only acts when `enabled` (else drawn dim, reported disabled).
+fn btnOn(k: *vw.LK, t: *const tk.Tokens, id: []const u8, b: Btn, label: []const u8, on: bool, w: f32, enabled: bool) void {
+    if (enabled) return btn(k, t, id, b, label, on, w, "");
+    k.box(.{ .id = id, .role = "button", .name = label, .states = ",\"disabled\":true", .w = .fixed, .wv = w, .h = .fixed, .hv = 18, .radius = t.radius_sm, .main = .center, .cross = .center, .bg = t.surface_inset });
+    k.text(label, .{ .face = .micro, .color = t.text_dim });
+    k.end();
 }
 
 fn editRow(v: *View, k: *vw.LK, t: *const tk.Tokens) void {
@@ -693,14 +955,24 @@ fn nodeHit(k: *vw.LK, g: *const G.Graph, id: u32, x: f32, y: f32, d: f32) void {
 
 // ------------------------------------------------------------------ input
 
-pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8) void {
+pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8, mods: T.Mods) void {
     const s = st(v);
     const g = s.graph orelse return;
     switch (target) {
         .hist_node => |id| {
             if (id >= g.nodes.len) return;
+            if (s.picking_b or mods.alt or mods.shift) {
+                // B: no jump
+                s.sel_b = id;
+                s.picking_b = false;
+                return;
+            }
             s.sel = id;
             v.req(.{ .history = .{ .op = .jump, .node = id } });
+        },
+        .hist_conf => |code| {
+            const i = code >> 1;
+            if (i < max_choices) s.take[i] = code & 1 != 0;
         },
         .hist_seg => |si| {
             if (si >= g.segments.len) return;
@@ -737,11 +1009,63 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8) void {
             },
             .edit_ok => commitEdit(v),
             .edit_cancel => cancelEdit(s),
+            // arm: the next step click is B; pressed again while armed: no B
+            .set_b => if (s.picking_b) {
+                s.picking_b = false;
+                s.sel_b = nil;
+            } else {
+                s.picking_b = true;
+            },
+            .compare => if (s.sel_b != nil) {
+                if (s.cmp != null and s.plan == null) {
+                    v.req(.{ .history = .{ .op = .close_compare } });
+                } else v.req(.{ .history = .{ .op = .compare, .node = target_node(s, g), .node_b = s.sel_b } });
+            },
+            .merge => if (s.sel_b != nil) v.req(.{ .history = .{ .op = .merge_plan, .node_b = s.sel_b } }),
+            .pick => if (s.sel_b != nil) v.req(.{ .history = .{ .op = .pick_plan, .node = pickFrom(g, s.sel_b), .node_b = s.sel_b } }),
+            .close_cmp => v.req(.{ .history = .{ .op = .close_compare } }),
+            .apply => if (s.plan) |pl| {
+                const n = @min(pl.conflicts.len, max_choices);
+                const ch = v.arenas[v.arena_in].allocator().alloc(u8, n) catch return;
+                for (ch, 0..) |*c, i| c.* = if (s.take[i]) 't' else 'm';
+                v.req(.{ .history = .{ .op = .apply_plan, .choices = ch } });
+            },
+            .all_mine => s.take = @splat(false),
+            .all_theirs => s.take = @splat(true),
+            .ab_render => v.req(.{ .history = .{ .op = .ab_render } }),
+            .ab_a => v.req(.{ .history = .{ .op = .ab_select, .node = 0 } }),
+            .ab_b => v.req(.{ .history = .{ .op = .ab_select, .node = 1 } }),
+            .ab_play => v.req(.{ .history = .{ .op = .ab_play } }),
+            .ab_stop => v.req(.{ .history = .{ .op = .ab_stop } }),
+            .rows_up => s.conf_top -|= 1,
+            .rows_down => s.conf_top +|= 1,
         },
         .hist_canvas => s.sel = nil,
         else => {},
     }
     _ = x;
+}
+
+/// What Pick takes for step `b`: a milestone that ends a segment of actions → that segment
+/// (from the milestone before it); otherwise its own change (nil: the shell uses its parent).
+pub fn pickFrom(g: *const G.Graph, b: u32) u32 {
+    if (b >= g.nodes.len or !g.nodes[b].milestone()) return nil;
+    for (g.segments) |sg| if (sg.b == b) {
+        if (sg.a != nil) return sg.a;
+        const l = g.lanes[sg.lane];
+        return if (l.from != nil) l.from else nil;
+    };
+    return nil;
+}
+
+/// A new plan resets the choices (all mine).
+fn syncPlan(s: *State) void {
+    const pk: usize = if (s.plan) |pl| @intFromPtr(pl.conflicts.ptr) ^ pl.conflicts.len ^ (@as(usize, pl.theirs) << 20) else 0;
+    if (pk != s.plan_seen) {
+        s.take = @splat(false);
+        s.conf_top = 0;
+        s.plan_seen = pk;
+    }
 }
 
 fn target_node(s: *const State, g: *const G.Graph) u32 {
@@ -853,6 +1177,17 @@ pub fn goldenText(v: *const View, w: *std.Io.Writer) !void {
     }
     for (g.segments) |sg| try w.print("segment lane {d}: {d} actions {d}..{d} {s}\n", .{ sg.lane, sg.actions, sg.first, sg.last, if (folded(s, g, sg)) "folded" else "dots" });
     for (g.links, 0..) |l, li| try w.print("link {d} {s} \"{s}\" at {d} (theirs {d}){s}\n", .{ li, @tagName(l.kind), l.name.slice(), l.node, l.other_node, if (linkOk(s, li)) "" else " missing" });
+    if (s.sel_b != nil) try w.print("selected A {d} B {d}\n", .{ if (s.sel != nil) s.sel else g.head, s.sel_b });
+    if (s.cmp) |d| {
+        const n = sums(d);
+        try w.print("compare {d} -> {d}: +{d} -{d} ~{d}\n", .{ d.a, d.b, n[0], n[1], n[2] });
+        for (d.rows) |row| try w.print("  row \"{s}\" {s} D{d} A{d} N{d}\n", .{ row.name, if (row.change) |ch| @tagName(ch) else "same", row.devices, row.automation, row.contents });
+        for (d.items) |it| try w.print("  {s} {s} {s}{s}{s}\n", .{ changeMark(it.change), @tagName(it.cat), it.label, if (it.detail.len > 0) ": " else "", it.detail });
+    }
+    if (s.plan) |pl| {
+        try w.print("{s} base {d} theirs {d}: {d} auto, {d} conflicts\n", .{ @tagName(pl.mode), pl.base, pl.theirs, pl.auto_count, pl.conflicts.len });
+        for (pl.conflicts, 0..) |c, i| try w.print("  {d}. [{s}] {s}: mine {s} / theirs {s} -> {s}\n", .{ i + 1, @tagName(c.kind), c.label, c.ours, c.theirs, if (i < max_choices and s.take[i]) "theirs" else "mine" });
+    }
 }
 
 fn measureMicro(v: *const View, s: []const u8) f32 {

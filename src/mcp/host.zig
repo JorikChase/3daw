@@ -327,8 +327,26 @@ pub const LiveRequest = union(enum) {
 /// R27 H3: the project history graph and the History panel's actions. `branch` takes an index
 /// or a name; strings live in the job arena.
 pub const HistoryRequest = struct {
-    op: enum { get, jump, back, forward, switch_branch, fork, name, rename_branch, save_copy, panel, open_link, locate_link, search_link } = .get,
+    op: enum { get, jump, back, forward, switch_branch, fork, name, rename_branch, save_copy, panel, compare, merge, pick, ab, open_link, locate_link, search_link } = .get,
     node: ?u32 = null,
+    /// R27 H4 compare: B; merge: the node to merge (else `branch`'s tip); pick: the last node.
+    node_b: ?u32 = null,
+    /// merge / pick: indices of the conflicts that take theirs (the rest keep mine).
+    theirs: []const u32 = &.{},
+    all_theirs: bool = false,
+    /// merge / pick: only show the plan (it opens in the panel; nothing changes).
+    dry_run: bool = false,
+    /// compare: most items listed.
+    limit: u32 = 200,
+    /// ab: render | select | play | stop | state.
+    ab_op: []const u8 = "state",
+    /// ab select: 0 = A, 1 = B.
+    which: u8 = 0,
+    /// ab render: the range (ticks); null = 0 / the end of the longer song.
+    start: ?i64 = null,
+    end: ?i64 = null,
+    /// ab render: also write A.wav and B.wav (32-bit float) into this folder.
+    out_dir: []const u8 = "",
     branch: ?[]const u8 = null,
     name: []const u8 = "",
     path: []const u8 = "",
