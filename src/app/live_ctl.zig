@@ -68,7 +68,7 @@ pub fn handle(app: *App, r: mcp.LiveRequest, s: *Stringify) !void {
             try s.write(.{ .overdub = c.overdub });
         },
         .link => |l| {
-            try @import("link_ctl.zig").mcpRequest(app, l.on, l.start_stop, s);
+            try @import("link_ctl.zig").mcpRequest(app, l.on, l.start_stop, l.drift_ms, s);
             app.uiStep();
         },
         .session_record => |scene| {
