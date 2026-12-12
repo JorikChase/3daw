@@ -817,7 +817,7 @@ const Drag = union(enum) {
     gain: struct { track: Id, x0: f32, y0: f32 = 0, db0: f32, w: f32 },
     send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
     pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
-    clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
+    clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id, below: bool = false },
     tsel: struct {}, // arrsel_ui: time selection on the lanes
     stretch: struct {}, // stretch_ui (D118): Shift-drag at clip edges; state in View.stretch
     /// seldrag_ui: selected clips / a time selection dragged (⌥ = copy); state in View.sd.
@@ -860,7 +860,7 @@ const Drag = union(enum) {
     palette_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
     palette_orb: struct { cx: f32, cy: f32, pick: ?u32 },
     // M4 (piano_ui.zig)
-    midi_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
+    midi_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id, below: bool = false },
     midi_trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
     midi_trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
     pr_move: struct { x0: f32, y0: f32, last_dt: Tick, last_dk: i32, anchor: Id },
@@ -2101,12 +2101,22 @@ pub const View = struct {
     /// D152: a clip dropped onto another wins, as in Live: the part of the other clip it covers
     /// goes and the uncovered sides stay as separate clips (nothing comes back when it is moved
     /// away again; only Undo does). Folded into the drag's own undo step (`key`).
-    fn settleDrop(v: *View, clip: Id, track0: Id, start0: Tick, track: Id, start: Tick, key: u64) void {
-        if (track == track0 and start == start0) return; // a click, or dropped where it was
+    /// `below`: released on the empty space below the last track: onto a new track of its kind
+    /// (draft B.16, as in Live).
+    fn settleDrop(v: *View, clip: Id, track0: Id, start0: Tick, track: Id, start: Tick, below: bool, key: u64) void {
+        if (track == track0 and start == start0 and !below) return; // a click, or dropped where it was
         const ba = v.batch.allocator();
         const ids = ba.dupe(Id, &.{clip}) catch return;
         const trs = ba.dupe(Id, &.{track}) catch return;
-        v.req(.{ .arrange = .{ .op = .move, .clips = ids, .tracks = trs, .delta = 0, .group = key } });
+        v.req(.{ .arrange = .{ .op = .move, .clips = ids, .tracks = trs, .delta = 0, .group = key, .new_tracks = below } });
+    }
+
+    /// `y` is on the lanes but below the last track (the empty space where Live drops material
+    /// onto a new track), not on the docked Main row.
+    pub fn belowTracks(v: *const View, L: Layout, p: *const core.Project, y: f32) bool {
+        if (!L.arr.contains(L.lanes.x + 1, y) or y >= L.arr.y + L.arr.h - live_hdr.reserve(v, L)) return false;
+        if (v.trackAtY(L, p, y) != null) return false;
+        return y - L.arr.y + v.scroll_y >= v.rowTop(L, p.tracks.items.len);
     }
 
     fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
@@ -2145,9 +2155,9 @@ pub const View = struct {
                 if (d.last_track == d.track0) if (p.findClip(d.clip)) |l| {
                     autoedit.followClip(v, p, d.track0, d.start0, p.tracks.items[l.track].clips.items[l.clip].length, d.last_start - d.start0, key);
                 };
-                settleDrop(v, d.clip, d.track0, d.start0, d.last_track, d.last_start, key);
+                settleDrop(v, d.clip, d.track0, d.start0, d.last_track, d.last_start, d.below, key);
             },
-            .midi_move => |d| settleDrop(v, d.clip, d.track0, d.start0, d.last_track, d.last_start, v.dragKey(50, d.clip)),
+            .midi_move => |d| settleDrop(v, d.clip, d.track0, d.start0, d.last_track, d.last_start, d.below, v.dragKey(50, d.clip)),
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
             .stretch => stretch_ui.pointerUp(v),
@@ -2209,6 +2219,7 @@ pub const View = struct {
                     return seldrag.fromLive(v, L, p, d.clip, false, d.x0, d.start0, d.track0, d.last_start, d.last_track, v.dragKey(4, d.clip), x, y, mods);
                 const start = @max(0, edit_ui.snapOn(v, d.track0, d.start0 + v.dxToTicks(x - d.x0), mods));
                 const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
+                d.below = v.belowTracks(L, p, y); // draft B.16: dropped there = a new track
                 if (start != d.last_start or track != d.last_track) {
                     d.last_start = start;
                     d.last_track = track;
@@ -2361,6 +2372,10 @@ pub const View = struct {
         if (!L.arr.contains(x, y) and !L.ruler.contains(x, y)) return;
         if (mods.alt or mods.cmd) { // zoom around the pointer
             zoom.zoomAt(v, L, @max(x, L.lanes.x), @exp(-dy * 0.01));
+            return;
+        }
+        if (mods.shift) { // D154 / draft H.47: Shift+wheel scrolls the timeline sideways (Live)
+            v.scroll_x = @max(0, v.scroll_x + dy + dx);
             return;
         }
         v.scroll_x += dx;

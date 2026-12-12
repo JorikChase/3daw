@@ -1516,3 +1516,103 @@ test "D153 a partly empty range moved onto clips replaces only where its materia
     try testing.expect(try f.h.undo(gpa, &f.p));
     try testing.expectEqual(h0, stateHash(&f.p));
 }
+
+// ------------------------------------------------------------------ D154 mouse / wheel (draft B, H)
+
+test "D154 B.16 a clip dropped on the empty space below the last track lands on a new track of its kind; one undo step" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const n0 = f.p.tracks.items.len;
+    const c0 = clipAt(&f, 0, 0).?.id;
+    const L = f.v.layout();
+    const below_y = f.v.trackRow(L, 2).y + f.v.trackRow(L, 2).h + 30; // under T2, the last track
+    try testing.expect(f.v.belowTracks(L, &f.p, below_y));
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), .{ titleXY(&f, 0, 3 * tpq)[0], below_y } }, &.{ .{}, .{} });
+    try testing.expectEqual(n0 + 1, f.p.tracks.items.len);
+    const l = f.p.findClip(c0).?;
+    const nt = &f.p.tracks.items[l.track];
+    try testing.expectEqual(core.TrackKind.audio, nt.kind);
+    try testing.expectEqual(@as(usize, 1), nt.clips.items.len);
+    try testing.expectEqual(2 * tpq, nt.clips.items[0].start); // moved 2 beats as well
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(0)); // gone from T0
+    try testing.expect(try f.h.undo(gpa, &f.p)); // move + new track: one step
+    try testing.expectEqual(n0, f.p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 0), f.p.findClip(c0).?.track);
+    // a time selection dragged there: its material goes onto a new track too (⌥: a copy)
+    try f.dragSel(0, 1 * tpq, 0, 3 * tpq, .{});
+    try gesture(&f, &.{ f.xy(0, 2 * tpq), .{ f.xy(0, 2 * tpq)[0], below_y } }, &.{ alt, alt });
+    try testing.expectEqual(n0 + 1, f.p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0)); // a copy: the source untouched
+    var found = false;
+    for (f.p.tracks.items) |t| for (t.clips.items) |c| {
+        found = found or (t.clips.items.len == 1 and c.start == 1 * tpq and c.length == 2 * tpq and c.offset == 24_000);
+    };
+    try testing.expect(found);
+}
+
+test "D154 H.47/H.48 wheel scrolls the tracks, Shift+wheel the timeline, ⌘+wheel and pinch zoom around the pointer" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    for (0..12) |i| {
+        var b: [8]u8 = undefined;
+        _ = try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from(try std.fmt.bufPrint(&b, "X{d}", .{i})) } });
+    }
+    try f.frame();
+    const L = f.v.layout();
+    const at = f.xy(1, 6 * tpq);
+    const sx0 = f.v.scroll_x;
+    try f.v.inject(.{ .scroll = .{ .x = at[0], .y = at[1], .dx = 0, .dy = 40, .mods = .{} } });
+    try f.frame();
+    try testing.expect(f.v.scroll_y > 0); // vertical
+    try testing.expectEqual(sx0, f.v.scroll_x);
+    const sy = f.v.scroll_y;
+    try f.v.inject(.{ .scroll = .{ .x = at[0], .y = at[1], .dx = 0, .dy = 40, .mods = .{ .shift = true } } });
+    try f.frame();
+    try testing.expectEqual(sy, f.v.scroll_y); // Shift: sideways, not down
+    try testing.expect(f.v.scroll_x > sx0);
+    // ⌘+wheel: zoom, the time under the pointer stays under it
+    const t_at = f.v.xToTick(L, at[0]);
+    const ppq0 = f.v.tickToX(L, t_at + tpq) - f.v.tickToX(L, t_at);
+    try f.v.inject(.{ .scroll = .{ .x = at[0], .y = at[1], .dx = 0, .dy = -60, .mods = .{ .cmd = true } } });
+    try f.frame();
+    const ppq1 = f.v.tickToX(f.v.layout(), t_at + tpq) - f.v.tickToX(f.v.layout(), t_at);
+    try testing.expect(ppq1 > ppq0 * 1.2);
+    try testing.expect(@abs(f.v.tickToX(f.v.layout(), t_at) - at[0]) < 2);
+    // pinch (magnify) zooms out around the pointer too
+    try f.v.inject(.{ .magnify = .{ .x = at[0], .y = at[1], .amount = -0.3 } });
+    try f.frame();
+    const ppq2 = f.v.tickToX(f.v.layout(), t_at + tpq) - f.v.tickToX(f.v.layout(), t_at);
+    try testing.expect(ppq2 < ppq1);
+    try testing.expect(@abs(f.v.tickToX(f.v.layout(), t_at) - at[0]) < 2);
+}
+
+test "D154 edge drag trims, Shift at the edge stretches; ⌘ while trimming bypasses the grid" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const L = f.v.layout();
+    const row = f.v.trackRow(L, 0);
+    const edge = f.v.tickToX(L, 4 * tpq) - 1; // the 0..4 clip's right edge handle
+    const y = row.y + row.h / 2;
+    const per_q = f.v.tickToX(L, tpq) - f.v.tickToX(L, 0);
+    // a plain edge drag 1.3 beats left: trimmed to the beat grid, same audio offset
+    try gesture(&f, &.{ .{ edge, y }, .{ edge - per_q * 1.3, y } }, &.{ .{}, .{} });
+    var c = clipAt(&f, 0, 0).?;
+    try testing.expectEqual(3 * tpq, c.length);
+    try testing.expect(!c.warp.on);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    // ⌘ held: off the grid
+    try gesture(&f, &.{ .{ edge, y }, .{ edge - per_q * 1.3, y } }, &.{ cmd, cmd });
+    c = clipAt(&f, 0, 0).?;
+    try testing.expect(c.length != 3 * tpq and c.length != 2 * tpq and c.length < 3 * tpq);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    // Shift at the edge: stretched (warped), the whole source still plays
+    try gesture(&f, &.{ .{ edge, y }, .{ edge + per_q * 4, y } }, &.{ .{ .shift = true }, .{ .shift = true } });
+    c = clipAt(&f, 0, 0).?;
+    try testing.expect(c.warp.on);
+    try testing.expect(c.length > 6 * tpq);
+}

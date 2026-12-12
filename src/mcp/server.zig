@@ -647,10 +647,11 @@ const hand_tools = [_]Hand{
         at: core.Tick = 0,
         span: core.Tick = 0,
         to: []const core.Id = &.{},
-        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move / copy: destination track per entry of `tracks` (empty = same tracks)." };
+        new_tracks: bool = false,
+        pub const docs = .{ .new_tracks = "move / copy: onto new tracks (one per entry of `tracks`, same kind), as dropping below the last track.", .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move / copy: destination track per entry of `tracks` (empty = same tracks)." };
     }, .{}, struct {
         fn f(a: anytype) Request {
-            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at, .span = a.span, .to = a.to } };
+            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at, .span = a.span, .to = a.to, .new_tracks = a.new_tracks } };
         }
     }.f),
     hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {

@@ -980,6 +980,10 @@ pub const Request = struct {
     to: []const Id = &.{},
     /// Non-zero: the undo-step key to use (a drag that already made a step folds into it).
     group: u64 = 0,
+    /// `.move` / `.copy`: onto new tracks (one per source track, its kind, before the returns),
+    /// as when material is dropped on the empty space below the last track (Live). `to` is
+    /// ignored then.
+    new_tracks: bool = false,
 };
 
 /// The name of the history step an op makes, when it differs from its first command's.
@@ -1051,19 +1055,42 @@ pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
         .consolidate => return .{ .count = try consolidateMidi(a, gpa, r.tracks, r.range), .range = r.range },
         .deactivate => return .{ .count = try deactivate(a, gpa, r.tracks, r.range, r.clips), .range = if (r.range.valid()) r.range else null },
         .insert_midi_clip => return .{ .count = try insertMidiClips(a, gpa, r.tracks, r.range), .range = r.range },
-        .move => {
-            if (r.range.valid()) return .{ .range = try moveRange(a, gpa, r.tracks, r.to, r.range, r.delta) };
-            const d = try moveClips(a, gpa, r.clips, r.tracks, r.to, r.delta);
-            return .{ .count = r.clips.len, .delta = d };
-        },
-        .copy => {
-            if (r.range.valid()) return .{ .range = try copyRangeTo(a, gpa, r.tracks, r.to, r.range, r.delta) };
-            const ids = try copyClipsTo(a, gpa, r.clips, r.tracks, r.to, r.delta);
+        .move, .copy => {
+            const made = if (r.new_tracks) try newTracks(a, gpa, r.tracks) else null;
+            defer if (made) |m| gpa.free(m);
+            const to = made orelse r.to;
+            if (r.op == .move) {
+                if (r.range.valid()) return .{ .range = try moveRange(a, gpa, r.tracks, to, r.range, r.delta) };
+                const d = try moveClips(a, gpa, r.clips, r.tracks, to, r.delta);
+                return .{ .count = r.clips.len, .delta = d };
+            }
+            if (r.range.valid()) return .{ .range = try copyRangeTo(a, gpa, r.tracks, to, r.range, r.delta) };
+            const ids = try copyClipsTo(a, gpa, r.clips, r.tracks, to, r.delta);
             defer gpa.free(ids);
             return .{ .count = ids.len };
         },
         .stretch => return .{ .count = try stretch(a, gpa, r.clips, r.range, .{ .start = r.at, .end = r.at + r.span }), .range = .{ .start = r.at, .end = r.at + r.span } },
     }
+}
+
+/// D154 / draft B.16: material dropped below the last track lands on new tracks, one per source
+/// track, of its kind (audio / MIDI), added after the last ordinary track (before the returns
+/// and Main, where Live adds tracks). Returns their ids in `tracks` order (caller frees).
+pub fn newTracks(a: anytype, gpa: std.mem.Allocator, tracks: []const Id) ![]Id {
+    const out = try gpa.alloc(Id, tracks.len);
+    errdefer gpa.free(out);
+    for (tracks, 0..) |tid, k| {
+        const p = a.project();
+        const ti = p.trackIndex(tid) orelse return error.NotFound;
+        const midi = p.tracks.items[ti].kind == .midi;
+        var at: u32 = @intCast(p.tracks.items.len);
+        for (p.tracks.items, 0..) |t, i| if (t.role == .ret or t.role == .main) {
+            at = @intCast(i);
+            break;
+        };
+        out[k] = (try a.apply(.{ .add_track = .{ .name = P.Name.from(if (midi) "MIDI" else "Audio"), .color = if (midi) 0x9b7bff else 0x8f9aa3, .index = at, .kind = if (midi) .midi else .audio } })).created;
+    }
+    return out;
 }
 
 /// ⌘0 (Live's Deactivate Clip(s)): a time range splits at its edges, then the MIDI clips inside
