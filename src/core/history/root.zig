@@ -158,6 +158,12 @@ pub const History = struct {
         return switch (cmd) {
             .set_clip_slot => |a| if (a.copy) "duplicate_clip" else "set_clip_slot",
             .swap_pads => |a| if (a.copy) "copy_pad" else "swap_pads",
+            // D142 Specimen Lab snapshot slots
+            .specimen_slot => |a| switch (a.op) {
+                .store => "store_specimen",
+                .recall => "recall_specimen",
+                .clear => "clear_specimen_slot",
+            },
             else => @tagName(cmd),
         };
     }

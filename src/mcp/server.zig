@@ -1312,8 +1312,9 @@ pub const Server = struct {
                 continue;
             };
             const t = std.Thread.spawn(.{}, connThread, .{ srv, stream, slot }) catch {
-                srv.unregister(slot);
+                srv.release(slot);
                 stream.close(srv.io);
+                _ = srv.conn_count.fetchSub(1, .acq_rel);
                 continue;
             };
             t.detach();
@@ -1331,17 +1332,21 @@ pub const Server = struct {
         return null;
     }
 
-    fn unregister(srv: *Server, slot: usize) void {
+    /// Take the stream out of `conns`, so `stop` no longer shuts it down. Must happen before
+    /// the stream is closed: `stop` shuts every listed stream down under the mutex, and a
+    /// stream closed while still listed got shut down after its close (EBADF, a panic in
+    /// std.Io) or, worse, shut down whatever socket had reused its fd.
+    fn release(srv: *Server, slot: usize) void {
         srv.conn_mutex.lockUncancelable(srv.io);
         defer srv.conn_mutex.unlock(srv.io);
         srv.conns[slot] = null;
-        _ = srv.conn_count.fetchSub(1, .acq_rel);
     }
 
     fn connThread(srv: *Server, stream: Io.net.Stream, slot: usize) void {
         srv.handleConn(stream) catch |e| std.log.debug("mcp conn: {t}", .{e});
+        srv.release(slot); // first out of the list, then closed, then counted out (`stop` waits)
         stream.close(srv.io);
-        srv.unregister(slot);
+        _ = srv.conn_count.fetchSub(1, .acq_rel);
     }
 
     fn handleConn(srv: *Server, stream: Io.net.Stream) !void {
@@ -1666,4 +1671,33 @@ test "hand tool argument parsing" {
     try testing.expectError(error.UnknownField, parseToolCall("ui_drag", P.val(a, "{\"from\":\"a\",\"to\":\"b\",\"button\":1}"), &diag));
     try testing.expectError(error.OutOfRange, parseToolCall("ui_drag", P.val(a, "{\"from\":\"a\",\"to\":\"b\",\"steps\":0}"), &diag));
     try testing.expectEqual(@as(?[]const u8, null), (try parseToolCall("project_new", P.val(a, "{}"), &diag)).new_project);
+}
+
+test "stop: connections closing while the server stops are never shut down after their close (EBADF race)" {
+    // Clients connect and hang up as fast as they can while the server stops: each connection
+    // thread ends (release, close) right as `stop` shuts the listed streams down. Before the fix
+    // a stream was closed while still listed and `stop` shut its dead fd down: a panic in
+    // std.Io (BADF) once every few hundred stops under load.
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const Hammer = struct {
+        fn run(port: u16, done: *std.atomic.Value(bool)) void {
+            const addr = Io.net.IpAddress.parseIp4("127.0.0.1", port) catch return;
+            while (!done.load(.acquire)) {
+                const st = addr.connect(io, .{ .mode = .stream }) catch continue;
+                st.close(io);
+            }
+        }
+    };
+    for (0..200) |round| {
+        var mailbox: Mailbox = .{};
+        const srv = try Server.start(gpa, io, &mailbox, .{ .port = 0 });
+        var done: std.atomic.Value(bool) = .init(false);
+        var ts: [6]std.Thread = undefined;
+        for (&ts) |*t| t.* = try std.Thread.spawn(.{}, Hammer.run, .{ srv.port, &done });
+        io.sleep(.fromMicroseconds(200 + 37 * @as(i64, @intCast(round % 20))), .awake) catch {};
+        srv.stop();
+        done.store(true, .release);
+        for (ts) |t| t.join();
+    }
 }

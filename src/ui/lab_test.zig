@@ -44,6 +44,7 @@ const F = struct {
         const reqs = f.v.update(&f.p, .{}, .{});
         for (reqs) |r| switch (r) {
             .edit => |e| _ = try f.h.do(f.gpa, &f.p, e.cmd, e.coalesce),
+            .label_step => |x| f.h.labelLast(x.key, x.label),
             else => try f.other.append(f.gpa, r),
         };
     }
@@ -77,6 +78,10 @@ const F = struct {
         }
         try f.v.inject(.{ .pointer_up = .{ .x = x1, .y = y1 } });
         try f.frame();
+    }
+    fn head(f: *F) []const u8 {
+        const t = f.h.tree.?;
+        return t.nodes.items[t.head].labelSlice();
     }
     fn steps(f: *F) usize {
         return f.h.undo_stack.items.len;
@@ -190,11 +195,13 @@ test "D142 Lab: six slots store, recall (shift-click overwrites) and clear; bree
     const n0 = f.steps();
     try f.clickOn(.act, 0, .{});
     try testing.expectEqual(n0 + 1, f.steps());
+    try testing.expectEqualStrings("breed_specimen", f.head());
     try testing.expect(!std.mem.eql(f32, &stored, &f.dev().fx));
     try testing.expectEqualSlices(f32, &lab.breedParams(&stored), &f.dev().fx);
     // recall slot 1: the stored sound is back
     try f.clickOn(.slot, 0, .{});
     try testing.expectEqualSlices(f32, &stored, &f.dev().fx);
+    try testing.expectEqualStrings("recall_specimen", f.head());
     // breed again, shift-click: overwrite
     try f.clickOn(.act, 0, .{});
     const bred = f.dev().fx;

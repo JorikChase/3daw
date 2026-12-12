@@ -5797,6 +5797,7 @@ test "D142 Specimen Lab: snapshot slots store, recall (every param, one undo ste
     try testing.expectError(error.BadValue, h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 1, .op = .recall } }, 0));
     try testing.expectError(error.BadValue, h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 6, .op = .store } }, 0));
     _ = try h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 2, .op = .recall } }, 0);
+    try testing.expectEqualStrings("recall_specimen", h.tree.?.nodes.items[h.tree.?.head].labelSlice());
     try testing.expectEqual(@as(f32, 0.7), dev.of(&p).fx[S.atonality]);
     try testing.expectEqual(@as(f32, 123), dev.of(&p).fx[S.seed_a]);
     // the recall is one step: undo brings both params back

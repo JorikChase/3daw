@@ -513,6 +513,7 @@ pub fn breedParams(fx: *const [core.fx.max_params]f32) [core.fx.max_params]f32 {
 fn breed(v: *View, d: *const core.Device, key: u64) void {
     const o = breedParams(&d.fx);
     for (0..core.fx.specs(.specimen).len) |k| if (o[k] != d.fx[k]) set(v, k, o[k], key);
+    v.req(.{ .label_step = .{ .key = key, .label = "breed_specimen" } });
     say(v, "Bred a child of #{d} and #{d}", .{ @as(u32, @intFromFloat(d.fx[S.seed_a])), @as(u32, @intFromFloat(d.fx[S.seed_b])) });
 }
 

@@ -258,6 +258,7 @@ pub const Core = struct {
         const h = c.host;
         switch (r) {
             .edit => |e| _ = try c.edit(e.cmd, e.coalesce),
+            .label_step => |x| c.history.labelLast(x.key, x.label),
             .audition => |a| _ = c.eng.audition(a.track, a.key, a.velocity, a.on), // M5 MIDI
             .undo => _ = try h.vt.history(h.ctx, false),
             .redo => _ = try h.vt.history(h.ctx, true),

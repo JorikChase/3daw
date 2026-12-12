@@ -405,6 +405,7 @@ pub fn specimenImport(app: *App, a: std.mem.Allocator, device: core.Id, path: []
         }
     }
     try Cur.setAll(app, device, &pt.fx, key, n);
+    app.history.labelLast(key, "import_specimen");
     try app.syncEngine();
     return pt;
 }
