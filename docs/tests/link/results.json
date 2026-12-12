@@ -1,8 +1,8 @@
 {
  "part": "link",
  "date": "2026-12-12",
- "passed": 20,
- "total": 20,
+ "passed": 27,
+ "total": 27,
  "checks": [
   {
    "step": "start",
@@ -26,13 +26,13 @@
    "step": "join",
    "id": "tempo.one_session_tempo",
    "pass": true,
-   "detail": "A 120.00 BPM, B 120.00 BPM (A joined first: its 120 is the session's)"
+   "detail": "A 90.00 BPM, B 90.00 BPM (A joined first: its 120 is the session's)"
   },
   {
    "step": "tempo",
    "id": "a_to_b.133",
    "pass": true,
-   "detail": "B's project tempo 133 after 0.00 s (exactly 133, not Link's µs-rounded 133.00006)"
+   "detail": "B's project tempo 133 after 0.01 s (exactly 133, not Link's µs-rounded 133.00006)"
   },
   {
    "step": "tempo",
@@ -47,16 +47,34 @@
    "detail": "project_get tempo_bpm 97.5"
   },
   {
+   "step": "undo",
+   "id": "peer_tempo.no_step",
+   "pass": true,
+   "detail": "A took B's 140 BPM: A's undo steps 2 → 2"
+  },
+  {
+   "step": "undo",
+   "id": "local_tempo.a_step",
+   "pass": true,
+   "detail": "B set 140 BPM itself: B's undo steps 2 → 3"
+  },
+  {
+   "step": "undo",
+   "id": "undo_keeps_peer_tempo",
+   "pass": true,
+   "detail": "A added a track (2 → 3 steps), B set 141 (A: 3 steps), A undid: the track is gone, A 141 BPM, B 141 BPM"
+  },
+  {
    "step": "phase",
    "id": "a.starts",
    "pass": true,
-   "detail": "A playing after 1.59 s (≤ one bar at 97.5 BPM = 2.46 s)"
+   "detail": "A playing after 0.88 s (≤ one bar at 97.5 BPM = 2.46 s)"
   },
   {
    "step": "phase",
    "id": "b.starts_on_the_bar",
    "pass": true,
-   "detail": "B playing after 1.68 s (waited for the session's bar)"
+   "detail": "B playing after 1.74 s (waited for the session's bar)"
   },
   {
    "step": "phase",
@@ -68,25 +86,49 @@
    "step": "phase",
    "id": "each.on_session_phase",
    "pass": true,
-   "detail": "A -1 µs, B 0 µs off the session"
+   "detail": "A 3 µs, B 14 µs off the session"
   },
   {
    "step": "phase",
    "id": "locate.back_on_phase",
    "pass": true,
-   "detail": "B corrections 0 → 1, gap 0.005 ms"
+   "detail": "B corrections 0 → 1, gap 0.022 ms"
+  },
+  {
+   "step": "drift",
+   "id": "glide.no_jump",
+   "pass": true,
+   "detail": "B glides 0 → 1, jumps 1 → 1"
+  },
+  {
+   "step": "drift",
+   "id": "glide.smooth",
+   "pass": true,
+   "detail": "phase error 4983 µs → 13 µs, never growing; trim -2500 ppm at most (cap ±2500 = 0.25 %)"
+  },
+  {
+   "step": "drift",
+   "id": "glide.back_on_phase",
+   "pass": true,
+   "detail": "back within 1 ms after 2.07 s (5 ms at 0.25 % = 2 s); A–B transport gap now 0.021 ms"
+  },
+  {
+   "step": "drift",
+   "id": "big_gap.jumps",
+   "pass": true,
+   "detail": "30 ms: jumps 1 → 2, glides stay 1, gap 0.001 ms"
   },
   {
    "step": "start_stop",
    "id": "a_play_starts_b",
    "pass": true,
-   "detail": "B started by A's Play after 2.14 s"
+   "detail": "B started by A's Play after 2.17 s"
   },
   {
    "step": "start_stop",
    "id": "in_phase",
    "pass": true,
-   "detail": "gap 0.006 ms"
+   "detail": "gap 0.001 ms"
   },
   {
    "step": "start_stop",
@@ -130,21 +172,202 @@
  "shots": [],
  "data": {
   "findings": [],
-  "join_seconds": 0.11,
+  "join_seconds": 0.12,
+  "d146_undo_steps": {
+   "a": [
+    2,
+    2,
+    3,
+    3,
+    2
+   ],
+   "b": [
+    2,
+    3
+   ]
+  },
   "b_waiting_right_after_play": true,
   "phase_gaps_beats": [
-   -4.272879817079911e-06,
-   -3.1949638237271927e-06,
-   -4.272879816635822e-06,
-   -4.272879817079911e-06,
-   -3.7420468146365238e-06,
-   -4.272879817079911e-06,
-   -3.7420468137483454e-06,
-   -4.2728798161917325e-06,
-   -2.6478808305974155e-06,
-   -4.272879817968089e-06
+   5.2099837226649015e-06,
+   4.115817738181704e-06,
+   4.115817739958061e-06,
+   4.662900730423303e-06,
+   3.037901747049432e-06,
+   4.115817739958061e-06,
+   4.115817739958061e-06,
+   4.115817739958061e-06,
+   4.115817741734418e-06,
+   4.115817741734418e-06
   ],
-  "wall_seconds": 14.8,
-  "app_log_tail": "info: 3DAW 8fa0df9-20261212 starting; macOS 26.6.2; pid 31652\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.622 (build 622); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-31652/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: Link on: tempo and beat shared with Link apps on this network\ninfo: Link: 1 app connected\ninfo: link: 1 peer(s)\ninfo: Link Start Stop Sync on: Play and Stop are shared with the session\ninfo: Link Start Stop Sync off\ninfo: Link: 0 apps connected\ninfo: link: 0 peer(s)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "d145_trace_s_errus_ppm": [
+   [
+    0.01,
+    -4983,
+    -2500
+   ],
+   [
+    0.12,
+    -4717,
+    -2500
+   ],
+   [
+    0.22,
+    -4450,
+    -2500
+   ],
+   [
+    0.33,
+    -4170,
+    -2500
+   ],
+   [
+    0.44,
+    -3903,
+    -2500
+   ],
+   [
+    0.55,
+    -3638,
+    -2500
+   ],
+   [
+    0.66,
+    -3358,
+    -2500
+   ],
+   [
+    0.77,
+    -3090,
+    -2500
+   ],
+   [
+    0.88,
+    -2823,
+    -2500
+   ],
+   [
+    0.98,
+    -2543,
+    -2500
+   ],
+   [
+    1.09,
+    -2278,
+    -2500
+   ],
+   [
+    1.2,
+    -2010,
+    -2500
+   ],
+   [
+    1.31,
+    -1731,
+    -2500
+   ],
+   [
+    1.42,
+    -1464,
+    -2500
+   ],
+   [
+    1.52,
+    -1198,
+    -2500
+   ],
+   [
+    1.63,
+    -918,
+    -2500
+   ],
+   [
+    1.74,
+    -651,
+    -2500
+   ],
+   [
+    1.85,
+    -384,
+    -2500
+   ],
+   [
+    1.96,
+    -118,
+    -2500
+   ],
+   [
+    2.07,
+    -11,
+    0
+   ],
+   [
+    2.18,
+    -11,
+    0
+   ],
+   [
+    2.28,
+    -11,
+    0
+   ],
+   [
+    2.39,
+    -11,
+    0
+   ],
+   [
+    2.5,
+    -12,
+    0
+   ],
+   [
+    2.61,
+    -12,
+    0
+   ],
+   [
+    2.72,
+    -11,
+    0
+   ],
+   [
+    2.83,
+    -11,
+    0
+   ],
+   [
+    2.93,
+    -12,
+    0
+   ],
+   [
+    3.04,
+    -12,
+    0
+   ],
+   [
+    3.15,
+    -12,
+    0
+   ],
+   [
+    3.26,
+    -12,
+    0
+   ],
+   [
+    3.37,
+    -12,
+    0
+   ],
+   [
+    3.47,
+    -13,
+    0
+   ]
+  ],
+  "d145_glide_seconds": 2.07,
+  "wall_seconds": 19.6,
+  "app_log_tail": "info: 3DAW 250bd03-20261212 starting; macOS 26.6.2; pid 2711\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.641 (build 641); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-2711/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: Link on: tempo and beat shared with Link apps on this network\ninfo: Link: 1 app connected\ninfo: link: 1 peer(s)\ninfo: Link Start Stop Sync on: Play and Stop are shared with the session\ninfo: Link Start Stop Sync off\ninfo: Link: 0 apps connected\ninfo: link: 0 peer(s)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

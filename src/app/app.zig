@@ -490,6 +490,20 @@ pub const App = struct {
         app.shared_group = null;
     }
 
+    /// D146: a change that is not an undo step (a tempo taken from the Link session): solo it
+    /// is folded into the history as a silent node (no undo step; History, as for any change
+    /// made outside it), shared it is a `sys:` change (on no user's undo stack).
+    pub fn applyUntracked(app: *App, c: core.Command) !core.project.Applied {
+        if (app.session) |s| {
+            const r = try s.applySys(c, "link");
+            try app.refreshShared(true);
+            return r;
+        }
+        const r = try app.project.apply(app.gpa, c);
+        try app.syncEngine();
+        return r;
+    }
+
     // ------------------------------------------------------------ mcp.Host methods
 
     pub fn applyCommand(app: *App, c: core.Command) !core.project.Applied {
@@ -570,9 +584,12 @@ pub const App = struct {
                 .redo => try s.redo(app.userId()),
             };
             try app.refreshShared(true);
+            link_ctl.afterHistory(app); // D146
             return ok;
         }
-        return app.core.localHistoryStep(dir == .redo);
+        const ok = try app.core.localHistoryStep(dir == .redo);
+        link_ctl.afterHistory(app); // D146
+        return ok;
     }
 
     pub fn projectJson(app: *App, s: *Stringify) !void {

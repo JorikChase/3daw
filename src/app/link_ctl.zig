@@ -1,8 +1,9 @@
 //! D139: Ableton Link, app side (the audio-thread half is src/engine/linksync.zig). Once a
 //! frame on the UI thread, with the SDK's app path (`captureApp` / `commitApp`):
 //!
-//!   * tempo both ways: a tempo edited here goes to the session; a peer's tempo becomes the
-//!     project's (one undo step for a run of them, as Tap Tempo);
+//!   * tempo both ways: a tempo edited here goes to the session (an undo step, as any edit); a
+//!     peer's tempo becomes the project's without an undo step (D146), and an undo / redo of
+//!     something else does not take it back (`afterHistory`);
 //!   * the quantum follows the time signature (a bar);
 //!   * the peer count: in the control bar's Link switch ("1 Link", as Live) and on the status
 //!     line when it changes;
@@ -21,9 +22,6 @@ const link = engine.link;
 const lm = link.math;
 const Stringify = std.json.Stringify;
 
-/// Undo group of tempos taken from the session ("LINK").
-const tempo_group: u64 = 0x4C49_4E4B_0000_0000;
-
 pub const State = struct {
     sync: ?*engine.LinkSync = null,
     /// App-path session state (UI thread).
@@ -32,6 +30,9 @@ pub const State = struct {
     on: bool = false,
     start_stop: bool = false,
     peers: u64 = 0,
+    /// D146: the project's tempo is the session's, taken from a peer since the last tempo
+    /// change made here (an undo / redo must not take it back).
+    peer_tempo: bool = false,
     /// Headless clock: session time of the next block, µs (0 = not running).
     clock_us: f64 = 0,
     out: [2][256]f32 = undefined,
@@ -121,9 +122,12 @@ pub fn poll(app: *App) void {
         .push => |bpm| {
             st.setTempo(bpm, l.link.clockMicros());
             l.link.commitApp(st);
+            s.peer_tempo = false;
         },
         .pull => |bpm| {
-            _ = app.core.apply(.{ .set_tempo = .{ .bpm = bpm } }, tempo_group) catch |e| std.log.warn("link: tempo {d:.2} not applied ({t})", .{ bpm, e });
+            // D146: not an undo step (the tempo is the session's, not an edit made here)
+            _ = app.applyUntracked(.{ .set_tempo = .{ .bpm = bpm } }) catch |e| std.log.warn("link: tempo {d:.2} not applied ({t})", .{ bpm, e });
+            s.peer_tempo = true;
         },
         .none => {},
     };
@@ -134,6 +138,17 @@ pub fn poll(app: *App) void {
         std.log.info("link: {d} peer(s)", .{n});
     }
     if (!app.audio_running) headlessClock(app, l) else s.clock_us = 0;
+}
+
+/// D146: after an undo / redo. A peer's tempo is not an undo step, so a step taken back from
+/// before it would also take the tempo back (and send that to the session): while the tempo
+/// is a peer's, it stays. A tempo set here and undone goes back (and to the session), as before.
+pub fn afterHistory(app: *App) void {
+    const s = &app.lk;
+    if (!s.on or !s.peer_tempo or s.sync == null) return;
+    const want = s.tempo.project; // the peer's tempo as the project took it
+    if (@abs(app.project.tempo_bpm - want) <= lm.tempo_eps) return;
+    _ = app.applyUntracked(.{ .set_tempo = .{ .bpm = want } }) catch |e| std.log.warn("link: tempo {d:.2} not kept ({t})", .{ want, e });
 }
 
 /// No device (`--no-audio`): run the engine on the Link clock, a block at a time, up to now.
@@ -157,11 +172,12 @@ pub fn fillStatus(app: *App, out: *T.Status) void {
 }
 
 /// MCP `transport_link`: switch Link / Start Stop Sync, then report the session.
-pub fn mcpRequest(app: *App, on: ?bool, start_stop: ?bool, s: *Stringify) !void {
+pub fn mcpRequest(app: *App, on: ?bool, start_stop: ?bool, drift_ms: ?f64, s: *Stringify) !void {
     const k = &app.lk;
     if (start_stop) |x| apply(app, .{ .link_start_stop = x });
     if (on) |x| apply(app, .{ .link = x });
     if (on != null or start_stop != null) @import("settings_ctl.zig").save(app);
+    if (drift_ms) |d| if (k.sync) |l| if (std.math.isFinite(d)) l.inject_us.store(@intFromFloat(std.math.clamp(d, -10_000, 10_000) * 1000), .release);
     poll(app);
     const l = k.sync orelse return s.write(.{ .available = false, .on = false, .why = "no Link SDK in this build (src/link/fetch-deps.sh)" });
     const st = k.st.?;
@@ -190,6 +206,9 @@ pub fn mcpRequest(app: *App, on: ?bool, start_stop: ?bool, s: *Stringify) !void 
         .last_beat_at_us = l.beat_at_us.load(.acquire),
         .phase_err_us = l.phase_err_us.load(.acquire),
         .corrections = l.corrections.load(.acquire),
+        .glides = l.glides.load(.acquire),
+        .jumps = l.jumps.load(.acquire),
+        .trim_ppm = l.trim_ppm.load(.acquire),
         .headless_clock = !app.audio_running and k.on,
     });
 }

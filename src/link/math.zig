@@ -3,8 +3,15 @@
 //! and the app's tempo follower use it, and it is unit-tested without a network.
 const std = @import("std");
 
-/// Phase errors below this are left alone (no jump in the audio): 1 ms.
+/// Phase errors below this are left alone: 1 ms.
 pub const max_phase_error_s: f64 = 0.001;
+/// D145: errors up to this are glided out by trimming the playback rate (no jump in the
+/// audio); larger ones (a stall, a locate, a peer's new phase) move the playhead at once.
+/// 20 ms takes 8 s to glide at `max_trim`.
+pub const max_glide_s: f64 = 0.020;
+/// D145: the largest playback-rate trim while gliding: 0.25 % (4.3 cents, under the smallest
+/// pitch change most listeners hear), so 1 ms of drift is gone in 0.4 s.
+pub const max_trim: f64 = 0.0025;
 /// Tempos closer than this are "the same": Link sends a tempo as whole microseconds per beat,
 /// so 133 BPM comes back as 133.00006 (up to 0.0083 off at 999 BPM).
 pub const tempo_eps: f64 = 0.01;
@@ -60,12 +67,15 @@ pub fn startOffset(b0: f64, b1: f64, target: f64, n: usize) ?usize {
     return if (k >= n) null else k;
 }
 
-/// A phase error (beats) as a whole-sample correction, or 0 when it is below
-/// `max_phase_error_s` (small errors are not worth a jump in the audio).
-pub fn correction(err_beats: f64, bpm: f64, sr: f64) i64 {
+/// D145: what to do about a phase error (beats): nothing (below `max_phase_error_s`), glide
+/// it out (whole samples, up to `max_glide_s`), or jump the playhead (whole samples).
+pub const Fix = union(enum) { none, glide: i64, jump: i64 };
+
+pub fn fix(err_beats: f64, bpm: f64, sr: f64) Fix {
     const s = samplesForBeats(err_beats, bpm, sr);
-    if (@abs(s) < max_phase_error_s * sr) return 0;
-    return @intFromFloat(@round(s));
+    if (!(@abs(s) >= max_phase_error_s * sr)) return .none; // also NaN
+    const c: i64 = @intFromFloat(@round(s));
+    return if (@abs(s) > max_glide_s * sr) .{ .jump = c } else .{ .glide = c };
 }
 
 /// Tempo both ways (app thread), once a frame: a project tempo that moved was changed here
@@ -119,10 +129,13 @@ test "link math: phase error takes the short way round the bar" {
 test "link math: beats and samples at a tempo" {
     try testing.expectApproxEqAbs(@as(f64, 2), beatsAtSample(48_000, 120, 48_000), 1e-12);
     try testing.expectApproxEqAbs(@as(f64, 24_000), samplesForBeats(1, 120, 48_000), 1e-9);
-    // below 1 ms nothing moves; above, the correction is in whole samples with the error's sign
-    try testing.expectEqual(@as(i64, 0), correction(0.001, 120, 48_000)); // 0.5 ms
-    try testing.expectEqual(@as(i64, 240), correction(0.01, 120, 48_000)); // 5 ms
-    try testing.expectEqual(@as(i64, -240), correction(-0.01, 120, 48_000));
+    // D145: below 1 ms nothing; up to 20 ms a glide; past it a jump; whole samples, signed
+    try testing.expectEqual(Fix.none, fix(0.001, 120, 48_000)); // 0.5 ms
+    try testing.expectEqual(Fix{ .glide = 240 }, fix(0.01, 120, 48_000)); // 5 ms
+    try testing.expectEqual(Fix{ .glide = -240 }, fix(-0.01, 120, 48_000));
+    try testing.expectEqual(Fix{ .glide = 960 }, fix(0.04, 120, 48_000)); // 20 ms: still glided
+    try testing.expectEqual(Fix{ .jump = 1200 }, fix(0.05, 120, 48_000)); // 25 ms
+    try testing.expectEqual(Fix{ .jump = -12_000 }, fix(-0.5, 120, 48_000)); // a locate
 }
 
 test "link math: where a requested start beat falls in a block" {
