@@ -129,10 +129,12 @@ pub const Adsr = struct {
             .slope = slopes,
         };
     }
-    /// Live's segment shape at progress x (0..1) for slope s (−1..1): 0 = straight; s > 0 moves
-    /// fast first (exponential-like), s < 0 slow first. Calibrated: `live_curve_k`.
-    pub fn bend(x: f32, s: f32) f32 {
-        const k = live_curve_k * s;
+    /// Live's segment shape at progress x (0..1) for slope s (−1..1) over a segment that moves
+    /// the level by `d0` (linear, > 0): 0 = straight; s > 0 moves fast first, s < 0 slow first.
+    /// Slope 1 is Live's measured law: geometric from `d0` to the fixed floor `live_floor` over
+    /// the segment (`liveBendK`).
+    pub fn bend(x: f32, s: f32, d0: f32) f32 {
+        const k = s * liveBendK(d0);
         if (@abs(k) < 1e-3) return x;
         return (1 - @exp(-k * x)) / (1 - @exp(-k));
     }
@@ -184,14 +186,14 @@ pub const Adsr = struct {
                     e.x = 0;
                     e.v0 = 1;
                     e.stage = if (c.sus >= 1) .sus else .dec;
-                } else e.v = e.v0 + (1 - e.v0) * bend(e.x, c.slope[0]);
+                } else e.v = e.v0 + (1 - e.v0) * bend(e.x, c.slope[0], 1 - e.v0);
             },
             .dec => {
                 e.x += c.dec;
                 if (e.x >= 1) {
                     e.v = c.sus;
                     e.stage = .sus;
-                } else e.v = 1 + (c.sus - 1) * bend(e.x, c.slope[1]);
+                } else e.v = 1 + (c.sus - 1) * bend(e.x, c.slope[1], 1 - c.sus);
             },
             .sus => e.v = c.sus,
             .rel => {
@@ -199,28 +201,39 @@ pub const Adsr = struct {
                 if (e.x >= 1) {
                     e.v = 0;
                     e.stage = .idle;
-                } else e.v = e.v0 * (1 - bend(e.x, c.slope[2]));
+                } else e.v = e.v0 * (1 - bend(e.x, c.slope[2], e.v0));
             },
         }
         return e.v;
     }
 };
 
-/// D100 render parity: how much a slope of 1 bends a Live envelope segment. Live's segments run
-/// to (or from) its −70 dB floor: slope 0 is a straight line in amplitude, slope 1 a straight
-/// line in dB (an exponential reaching −70 dB at the segment's end), so k = 70·ln 10 / 20.
-/// Measured on Live 12.2.7 releases of the Grand Piano rack (round 5, report §3f): slope 1 straight in
-/// dB within 0.01 dB rms down to −55 dB, slope 0 straight in amplitude within 0.1 dB.
-pub const live_curve_k: f32 = 70.0 * std.math.ln10 / 20.0;
+/// D100 render parity: Live's envelope floor. A slope-1 segment moves the distance to its target
+/// geometrically from where it starts (`d0`) down to this fixed level at the segment's end, so
+/// its dB rate depends on the start: a release from full level falls 84 dB over the knob time,
+/// one from sustain 0.1 (−20 dB) falls 64 dB. Measured on Live 12.2.7 (R5lab S06, a 250 Hz sine
+/// in Simpler: release 0.2134 dB/ms from −20 dB with a 300 ms knob; decay 1 → 0.1 within 0.1 dB;
+/// report §3g); it also reproduces round 5's Grand Piano releases (§3f) with Time < Key
+/// referred to key 70. Slope 0 is a straight line in amplitude (exact). Slopes between are
+/// not fitted yet: Live's ±0.5 curves differ from this family by up to 10 dB (S03, S05).
+pub const live_floor: f32 = 6.30957e-5; // −84 dB
+
+/// How much a slope of 1 bends a Live segment that moves the level by `d0`: ln(d0 / floor).
+pub fn liveBendK(d0: f32) f32 {
+    return @log(@max(d0, live_floor * 1.01) / live_floor);
+}
 
 /// D100 render parity: Live Simpler's Time < Key (`pct` as stored, −100 … 100): every envelope
-/// time is multiplied by 2^(−live_tk_oct · pct/100 · (key − live_tk_ref) / 12).
+/// time is multiplied by 2^(−live_tk_oct · pct/100 · (key − live_tk_ref) / 12). Measured on
+/// Live 12.2.7 (R5lab S07–S09: release rates at keys 36–84 for −50, 30, 100 %): linear in the
+/// amount (−0.567 octave of time per octave of key at 100 %), times unchanged at key 70 for
+/// every amount.
 pub fn liveTimeKey(key: u8, pct: f32) f32 {
     if (pct == 0) return 1;
     return std.math.exp2(-live_tk_oct * pct / 100 * (@as(f32, @floatFromInt(key)) - live_tk_ref) / 12);
 }
 pub const live_tk_oct: f32 = 0.5687;
-pub const live_tk_ref: f32 = 51.3;
+pub const live_tk_ref: f32 = 70;
 
 /// Zavalishin TPT state-variable filter (12 dB/oct), one channel.
 pub const Svf = struct {
@@ -634,7 +647,7 @@ pub const Sampler = struct {
                 }
             }
             const step = v.step;
-            const velg = if (live) liveVelGain(v.vel, p[F.sampler.vel_amp]) else 1 - p[F.sampler.vel_amp] + p[F.sampler.vel_amp] * v.vel;
+            const velg = if (live) liveVelGain(v.vel, p[F.sampler.vel_amp]) * liveKeyGain(v.key) else 1 - p[F.sampler.vel_amp] + p[F.sampler.vel_amp] * v.vel;
             const pg = 1 + p[F.sampler.press_amp] * (v.press - 0.5);
             const pan = panGains(p[F.sampler.pan] + v.pan);
             const g = vol * z.gain * velg * pg;
@@ -670,6 +683,16 @@ pub const Sampler = struct {
 /// over velocity, 0 dB at velocity 70, 50.8 dB per unit of `amt` across the range. Measured on
 /// Live 12.2.7 renders of the Grand Piano rack at Vol < Vel 0.8 (13 notes, residual ≤ 0.02 dB,
 /// §3e); proportional in `amt` is assumed (only 0 and 0.8 were measured).
+/// D100 render parity: Live Simpler's level falls linearly (in amplitude) with the played key,
+/// whatever the sample, root or settings: 1 at key 58.24, −0.5776 % per semitone (+1.57 dB at
+/// key 24, −2.94 dB at 108). Measured on Live 12.2.7 (R5lab S01: a 250 Hz sine at keys
+/// 24–108, residual 0.003 dB; the Grand Piano rack's key slope in §3e is the same law).
+pub fn liveKeyGain(key: u8) f32 {
+    return 1 - live_key_slope * (@as(f32, @floatFromInt(key)) - live_key_ref);
+}
+pub const live_key_slope: f32 = 0.005776;
+pub const live_key_ref: f32 = 58.24;
+
 pub fn liveVelGain(vel: f32, amt: f32) f32 {
     return std.math.pow(f32, 10, amt * live_vel_db * (vel - live_vel_zero) / 20);
 }
@@ -1712,16 +1735,40 @@ test "D100 render parity R5: Live envelope slopes and Time < Key (Grand Piano re
         }
     }.f;
     _ = fs;
-    // slope 1 (the Lower Simplers): straight in dB to Live's −70 dB floor (measured 0.01 dB rms)
-    try testing.expectApproxEqAbs(@as(f32, -17.5), lvl(1, 0.25), 0.1);
-    try testing.expectApproxEqAbs(@as(f32, -35.0), lvl(1, 0.5), 0.2);
+    // slope 1 from full level: straight in dB to the −84 dB floor at the segment's end
+    try testing.expectApproxEqAbs(@as(f32, -21.0), lvl(1, 0.25), 0.1);
+    try testing.expectApproxEqAbs(@as(f32, -42.0), lvl(1, 0.5), 0.2);
     // slope 0 (the Upper Simplers): straight in amplitude
     try testing.expectApproxEqAbs(@as(f32, 20 * std.math.log10(@as(f32, 0.5))), lvl(0, 0.5), 0.01);
-    // Time < Key 30 %: release times to −70 dB measured at keys 21, 61, 86 with a 549.9 ms knob
-    try testing.expectApproxEqRel(@as(f32, 742), 549.9 * liveTimeKey(21, 30), 0.01);
-    try testing.expectApproxEqRel(@as(f32, 501), 549.9 * liveTimeKey(61, 30), 0.01);
-    try testing.expectApproxEqRel(@as(f32, 392), 549.9 * liveTimeKey(86, 30), 0.01);
+    // R5lab S06: release from sustain 0.1 over a 300 ms knob falls 0.2134 dB/ms (Live 12.2.7)
+    {
+        var e: Adsr = .{};
+        const c = Adsr.coefLive(0.1, 1, 0.1, 300, .{ 0, 1, 1 }, 48000);
+        e.on();
+        for (0..4800) |_| _ = e.next(&c);
+        e.off();
+        var l: [2]f32 = undefined;
+        for (0..2) |k| {
+            for (0..2400) |_| _ = e.next(&c);
+            l[k] = 20 * std.math.log10(e.v);
+        }
+        try testing.expectApproxEqAbs(@as(f32, -0.2134 * 50), l[1] - l[0], 0.1);
+    }
+    // Time < Key: release times scale ×1.218 / ×0.889 / ×0.675 per 12 keys at −50 / 30 / 100 %
+    // (R5lab S07–S09), and not at all at key 70
+    try testing.expectApproxEqRel(@as(f32, 1.218), liveTimeKey(72, -50) / liveTimeKey(60, -50), 0.005);
+    try testing.expectApproxEqRel(@as(f32, 0.889), liveTimeKey(72, 30) / liveTimeKey(60, 30), 0.005);
+    try testing.expectApproxEqRel(@as(f32, 0.675), liveTimeKey(72, 100) / liveTimeKey(60, 100), 0.005);
+    try testing.expectEqual(@as(f32, 1), liveTimeKey(70, 100));
+    // round 5's Grand Piano releases to −70 dB (keys 21 / 61 / 86, 549.9 ms knob, 30 %): the
+    // floor law and key 70 reproduce them (70/84 of the scaled knob time)
+    try testing.expectApproxEqRel(@as(f32, 742), 549.9 * 70.0 / 84.0 * liveTimeKey(21, 30), 0.01);
+    try testing.expectApproxEqRel(@as(f32, 501), 549.9 * 70.0 / 84.0 * liveTimeKey(61, 30), 0.01);
+    try testing.expectApproxEqRel(@as(f32, 392), 549.9 * 70.0 / 84.0 * liveTimeKey(86, 30), 0.01);
     try testing.expectEqual(@as(f32, 1), liveTimeKey(100, 0));
+    // R5lab S01: the key law (+1.57 dB at key 24, −2.94 dB at 108, 0 at 58.24)
+    try testing.expectApproxEqAbs(@as(f32, 1.57), 20 * std.math.log10(liveKeyGain(24)), 0.02);
+    try testing.expectApproxEqAbs(@as(f32, -2.94), 20 * std.math.log10(liveKeyGain(108)), 0.02);
 }
 
 test "D100 render parity R5: a zone's own Live envelope (Grand Piano Upper vs Lower release)" {
@@ -1750,8 +1797,8 @@ test "D100 render parity R5: a zone's own Live envelope (Grand Piano Upper vs Lo
         s.process(&p, &zones, &on, 0, &l, &r);
         lvl[i] = l[4799] / l[2000]; // 50 ms into the release
     }
-    // device: straight in dB over 100 ms → −35 dB at 50 ms; zone: 1 − 50/1424 → −0.31 dB
-    try testing.expectApproxEqAbs(@as(f32, -35), 20 * std.math.log10(lvl[0]), 0.5);
+    // device: straight in dB to the −84 dB floor over 100 ms → −42 dB at 50 ms; zone: 1 − 50/1424 → −0.31 dB
+    try testing.expectApproxEqAbs(@as(f32, -42), 20 * std.math.log10(lvl[0]), 0.5);
     try testing.expectApproxEqAbs(@as(f32, 20 * std.math.log10(1 - 50.0 / 1424.0)), 20 * std.math.log10(lvl[1]), 0.05);
 }
 
