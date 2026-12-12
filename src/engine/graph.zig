@@ -732,6 +732,16 @@ pub const OnsetCache = struct {
         return on;
     }
 
+    /// Beats: Live's slice points (`dsp.stretch.detectOnsetsLive`), cached next to the plain onsets.
+    pub fn getBeats(oc: *OnsetCache, gpa: std.mem.Allocator, b: *const io.media.Buffer) ![]const f64 {
+        const k = keyOf(b) ^ 0x4245_4154_5300_0001; // "BEATS"
+        if (oc.map.get(k)) |v| return v;
+        const on = try dsp.stretch.detectOnsetsLive(gpa, b.channels[0], b.channels[if (b.channels.len > 1) 1 else 0], b.sample_rate);
+        errdefer gpa.free(on);
+        try oc.map.put(gpa, k, on);
+        return on;
+    }
+
     /// R26 `hq`: the onsets of `b` that carry a low-band attack (`dsp.stretch.lowOnsets`, 6 dB
     /// rise below the `hq` crossover), cached next to the plain onsets.
     pub fn getLow(oc: *OnsetCache, gpa: std.mem.Allocator, b: *const io.media.Buffer) ![]const f64 {
@@ -833,7 +843,7 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
     }
     // Beats with Preserve on a note value: slices on that grid of content ticks, not onsets
     const grid: ?core.Tick = if (sel.algo == .beats) c.warp.preserve.ticks(p.beats_per_bar) else null;
-    var on: []const f64 = if (grid) |g| try beatGrid(a, mk, g, @floatFromInt(b.channels[0].len)) else if (sel.algo == .beats or sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
+    var on: []const f64 = if (grid) |g| try beatGrid(a, mk, g, @floatFromInt(b.channels[0].len)) else if (sel.algo == .beats) try a.dupe(f64, try onsets.getBeats(gpa, b)) else if (sel.algo == .hq or sel.pv.transients) try a.dupe(f64, try onsets.get(gpa, b)) else &.{};
     if (on.len > 0 and grid == null) { // clip view: the user's inserted / deleted transients (linked: shared)
         const marks = try core.project.contentTransients(gpa, p, c);
         defer gpa.free(marks);
@@ -882,15 +892,14 @@ fn compileWarp(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proj
         .beats = .{
             .loop = @enumFromInt(@intFromEnum(c.warp.transient_loop)),
             .envelope = c.warp.transient_env,
-            // inside the detector's 0.5 ms pre-roll; grid slices have none, so a longer fade
-            .fade_in = @as(f64, if (grid == null) 0.0004 else 0.002) * sr,
+            // D100 round 6: Live's joins (12 ms, before the slice start) and loop turns (16 ms)
+            .join = 0.012 * sr,
             .fade_out = 0.004 * sr,
-            .loop_xfade = 0.010 * sr,
+            .turn_xfade = 0.016 * sr,
+            .turn_hi = 0.023 * sr,
+            .turn_lo = 0.015 * sr,
             .min_env = 0.005 * sr,
             .legacy = beats_legacy,
-            // D100: detected onsets keep their transient on its warped time (Live)
-            .anchor_pre = if (grid == null and sel.algo == .beats) @round(0.0005 * b.sample_rate) else 0,
-            .anchored = if (grid == null and sel.algo == .beats) try a.dupe(f64, try onsets.get(gpa, b)) else &.{},
         },
     };
     var h = std.hash.Wyhash.init(c.id);

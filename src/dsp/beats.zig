@@ -6,14 +6,16 @@
 //! so attacks are copied sample for sample. What happens in between is Live's model, written
 //! from its manual (clean-room, docs/tests/beats-quality/report.md):
 //!
-//!  - Joins: the new slice fades in over `fade_in` (shorter than the detector's 0.5 ms
-//!    pre-roll, so the attack itself is untouched) while the previous slice keeps playing under
-//!    it, fading out over `fade_out`. At speed 1 the two read the same frames with
-//!    complementary gains, so an unstretched clip comes out as its source.
+//!  - Joins (D100 round 6, measured on Live 12.2.7, docs/tests/render-parity §3h): a slice's
+//!    onset plays at its warped time; the slice fades in linearly over the 12 ms *before* that,
+//!    reading the source just ahead of the onset, while the previous slice fades out under it.
+//!    At speed 1 the two read the same frames with complementary gains, so an unstretched clip
+//!    comes out as its source.
 //!  - Transient Loop Mode, when a slice runs out before the next one starts (slowed down):
-//!    `off` fades out at the slice end and leaves silence; `forward` loops the slice's second
-//!    half with an equal-power crossfade; `back_forth` plays the second half backwards and
-//!    forwards (no jump, so no crossfade needed).
+//!    the slice plays forward to its upper turn point (~23 ms before its end), then `forward`
+//!    jumps back to the lower turn (~15 ms below the slice midpoint) and `back_forth` reverses
+//!    between the two, each turn with a 16 ms linear crossfade that starts at the turn (the
+//!    outgoing read runs on past it). `off` fades out at the slice end and leaves silence.
 //!  - Transient Envelope (0–100): 100 = no fade; below, each slice fades out over that share of
 //!    its timeline length (at least `min_env`).
 //!
@@ -29,43 +31,30 @@ pub const Params = struct {
     loop: Loop = .back_forth,
     /// Transient Envelope, 0–100 (100 = no fade).
     envelope: f32 = 100,
-    /// New slice fade-in, engine samples (0.4 ms at 48 kHz: inside the 0.5 ms onset pre-roll).
-    fade_in: f64 = 19,
-    /// Previous slice fade-out under the new one, engine samples (4 ms at 48 kHz).
+    /// Join into the next slice, engine samples (Live 12.2.7: 12 ms, linear, equal gain): the
+    /// next slice fades in over this span *before* its start, reading the source just before its
+    /// onset, while the current slice fades out; at the start the next one plays alone.
+    join: f64 = 576,
+    /// Loop Off: fade-out at the slice end, engine samples (4 ms at 48 kHz).
     fade_out: f64 = 192,
-    /// Forward loop crossfade and back-and-forth turn search reach, engine samples (10 ms at
-    /// 48 kHz; at most half / a quarter of the loop region).
-    loop_xfade: f64 = 480,
+    /// Loop turn crossfade, engine samples (Live: 16 ms, linear). It starts at the turn: the
+    /// outgoing read runs on past the turn point and fades out while the new direction fades in.
+    turn_xfade: f64 = 768,
+    /// Loop region (D100, measured on noise bursts and piano notes in Live): the upper turn
+    /// `turn_hi` before the slice end, the lower one `turn_lo` below the slice midpoint (engine
+    /// samples at natural speed). Live's exact choice varies by ±0.3 × these per slice.
+    turn_hi: f64 = 1100,
+    turn_lo: f64 = 700,
     /// Shortest slice decay at Transient Envelope 0, engine samples.
     min_env: f64 = 240,
     /// The pre-fix renderer (usertest A/B only).
     legacy: bool = false,
-    /// D100 render parity (measured on Live 12.2.7): a slice that starts at a *detected* onset
-    /// is placed so its transient, `anchor_pre` source frames after the onset (the detector's
-    /// pre-roll), lands on the transient's warped time; the pre-roll plays just before it at
-    /// natural speed. `anchored` lists those onsets (sorted); others (the source start, a clip
-    /// start, the user's transient marks, grid slices) start at their own warped time.
-    anchor_pre: f64 = 0,
-    anchored: []const f64 = &.{},
 };
 
-fn isAnchored(p: *const Params, x: f64) bool {
-    if (p.anchor_pre <= 0) return false;
-    const a = p.anchored;
-    var lo: usize = 0;
-    var hi: usize = a.len;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        if (a[mid] < x) lo = mid + 1 else hi = mid;
-    }
-    return lo < a.len and @abs(a[lo] - x) < 0.5;
-}
-
-/// Timeline sample where slice `j` starts (see `Params.anchor_pre`).
-fn startT(s: *const st.Source, j: usize, speed: f64) f64 {
-    const o = s.onsets[j];
-    if (j > 0 and isAnchored(&s.beats, o)) return s.map.inverse(o + s.beats.anchor_pre) - s.beats.anchor_pre / speed;
-    return s.map.inverse(o);
+/// Timeline sample where slice `j` starts: its onset's warped time (Live places the detected
+/// onset itself there; the detector puts it 1 ms before the attack).
+fn startT(s: *const st.Source, j: usize) f64 {
+    return s.map.inverse(s.onsets[j]);
 }
 
 const inf = std.math.inf(f64);
@@ -77,89 +66,38 @@ const Slice = struct {
     t0: f64, // timeline sample where it starts
     tl: f64, // timeline samples until the next slice starts (inf for the last one)
     loops: bool, // runs out of source before the next slice starts
-    a: f64, // loop region start (the region is [a, s0 + len))
-    xl: f64, // forward loop crossfade (source frames)
-    c_hi: f64 = 0, // back-and-forth turn points (see `turns`)
-    c_lo: f64 = 0,
+    c_lo: f64 = 0, // loop region [c_lo, c_hi] (turn points)
+    c_hi: f64 = 0,
+    x: f64 = 0, // turn crossfade (source frames)
 
     fn of(s: *const st.Source, j: usize, speed: f64) Slice {
         const on = s.onsets;
         const m = s.map;
-        const t0 = startT(s, j, speed);
+        const p = &s.beats;
+        const t0 = startT(s, j);
         // the last slice ends where the source does
         const src_end: f64 = @floatFromInt(s.chan(0).len);
         const last = j + 1 >= on.len;
-        if (last and src_end <= on[j] + 1) return .{ .s0 = on[j], .len = inf, .t0 = t0, .tl = inf, .loops = false, .a = on[j], .xl = 0 };
+        if (last and src_end <= on[j] + 1) return .{ .s0 = on[j], .len = inf, .t0 = t0, .tl = inf, .loops = false };
         const end = if (last) src_end else on[j + 1];
         const len = end - on[j];
-        const tl = (if (last) m.inverse(end) else startT(s, j + 1, speed)) - t0;
-        const a = on[j] + 0.5 * len;
-        var sl: Slice = .{
-            .s0 = on[j],
-            .len = len,
-            .t0 = t0,
-            .tl = tl,
-            .loops = tl * speed > len + 1e-6,
-            .a = a,
-            .xl = @min(s.beats.loop_xfade * speed, 0.5 * (on[j] + len - a)),
-        };
-        if (sl.loops and s.beats.loop == .back_forth) sl.turns(s, speed);
-        return sl;
-    }
-
-    /// Back-and-forth turn points: the crossfade around a turn mixes x(c + δ) with x(c − δ), so
-    /// each turn goes where the source is most even-symmetric (searched up to 10 ms inwards
-    /// from the region's ends). Mirrored reads then agree: no level dip, no slope kink.
-    fn turns(sl: *Slice, s: *const st.Source, speed: f64) void {
-        const e = sl.s0 + sl.len;
-        const ll = e - sl.a;
-        const x = @min(sl.xl, 0.25 * ll);
-        sl.xl = x;
-        const reach = @min(0.25 * ll, s.beats.loop_xfade * speed);
-        sl.c_hi = bestTurn(s, e - 0.5 * x, -1, reach, 0.5 * x);
-        sl.c_lo = bestTurn(s, sl.a + 0.5 * x, 1, reach, 0.5 * x);
-        if (sl.c_hi - sl.c_lo < x) { // too short to search: the plain ends
-            sl.c_hi = e - 0.5 * x;
-            sl.c_lo = sl.a + 0.5 * x;
+        const tl = (if (last) m.inverse(end) else startT(s, j + 1)) - t0;
+        var sl: Slice = .{ .s0 = on[j], .len = len, .t0 = t0, .tl = tl, .loops = tl * speed > len + 1e-6 };
+        // turn points: near the end and a little below the middle; never outside the slice
+        const x = p.turn_xfade * speed;
+        sl.c_hi = @max(on[j] + 0.5 * len, end - @max(p.turn_hi * speed, x));
+        sl.c_lo = @max(on[j] + x, on[j] + 0.5 * len - p.turn_lo * speed);
+        if (sl.c_hi - sl.c_lo < 2 * x) { // short slice: the second half, shorter fades
+            sl.c_hi = end - 0.125 * len;
+            sl.c_lo = on[j] + 0.5 * len;
         }
+        sl.x = @min(x, 0.5 * (sl.c_hi - sl.c_lo));
+        return sl;
     }
 };
 
-/// The point in [c0, c0 + dir·reach] (4-frame steps) where the mid signal is most
-/// even-symmetric over ±half frames.
-fn bestTurn(s: *const st.Source, c0: f64, dir: f64, reach: f64, half: f64) f64 {
-    const l = s.chan(0);
-    const r = s.chan(1);
-    const n: f64 = @floatFromInt(l.len);
-    const h: usize = @intFromFloat(@max(1, half));
-    const step: usize = @max(1, h / 24);
-    var best = c0;
-    var best_score: f64 = std.math.inf(f64);
-    var k: f64 = 0;
-    while (k <= reach) : (k += 4) {
-        const c = c0 + dir * k;
-        if (c - half < 0 or c + half >= n - 1) continue;
-        const ci: usize = @intFromFloat(@round(c));
-        var diff: f64 = 0;
-        var pow: f64 = 1e-12;
-        var d: usize = step;
-        while (d <= h) : (d += step) {
-            const p = 0.5 * (l[ci + d] + r[ci + d]);
-            const q = 0.5 * (l[ci - d] + r[ci - d]);
-            diff += (p - q) * (p - q);
-            pow += p * p + q * q;
-        }
-        const score = diff / pow;
-        if (score < best_score) {
-            best_score = score;
-            best = @round(c);
-        }
-    }
-    return best;
-}
-
 inline fn add(s: *const st.Source, pos: f64, c: f64, g: f32, vl: *f32, vr: *f32) void {
-    if (g <= 0) return;
+    if (g <= 0 or pos < 0) return;
     const l = st.interp(s.chan(0), pos, c);
     vl.* += g * l;
     vr.* += g * (if (s.mono) l else st.interp(s.chan(1), pos, c));
@@ -170,77 +108,58 @@ fn envGain(p: *const Params, sl: Slice, u: f64) f32 {
     if (p.envelope >= 100) return 1;
     const natural = if (std.math.isInf(sl.tl)) p.min_env * 800 else sl.tl; // last slice: ~4 s
     const d = @max(p.min_env, natural * @max(0, p.envelope) / 100);
-    const x = std.math.clamp(1 - u / d, 0, 1);
+    const x = std.math.clamp(1 - @max(0, u) / d, 0, 1);
     return @floatCast(x * x);
 }
 
-/// Adds slice `sl` at `u` timeline samples from its start, scaled by `g`.
+/// Adds slice `sl` at `u` timeline samples from its start (negative: the join before it),
+/// scaled by `g`.
 fn voice(s: *const St, sl: Slice, u: f64, g0: f32, vl: *f32, vr: *f32) void {
     const p = &s.src.beats;
     const g = g0 * envGain(p, sl, u);
     if (g <= 0) return;
-    const d = u * s.speed;
+    const d = u * s.speed; // source frames from the slice start
     const src = s.src;
-    if (!sl.loops or p.loop == .off) {
+    const hi = sl.c_hi - sl.s0; // distance to the first turn
+    if (!sl.loops or p.loop == .off or d < hi or sl.x <= 0) {
         var ge: f64 = 1;
-        if (sl.loops) {
+        if (sl.loops and p.loop == .off) {
             // Loop Off: play to the end, fade out over the last few ms, then silence
             const fe = @min(p.fade_out * s.speed, 0.5 * sl.len);
             ge = std.math.clamp((sl.len - d) / fe, 0, 1);
-        } else if (d > sl.len) {
-            // the tail under the next slice may run into its pre-roll, never into its attack
-            ge = std.math.clamp(1 - (d - sl.len) / (p.fade_in * s.speed), 0, 1);
         }
         add(src, sl.s0 + d, s.cut, g * @as(f32, @floatCast(ge)), vl, vr);
         return;
     }
-    const e = sl.s0 + sl.len;
-    const ll = e - sl.a;
+    const big_r = sl.c_hi - sl.c_lo;
+    const D = d - hi; // distance since the first turn
+    const x = sl.x;
     switch (p.loop) {
         .off => unreachable,
         .forward => {
-            const x = sl.xl;
-            const per = ll - x;
-            if (per <= 0 or x <= 0) { // degenerate (sub-sample) region: hold the end
-                add(src, if (d < sl.len) sl.s0 + d else e, s.cut, g, vl, vr);
-                return;
-            }
-            const pos = if (d < sl.len) sl.s0 + d else sl.a + x + @mod(d - sl.len, per);
-            if (pos >= e - x) {
-                // equal-power crossfade into the loop start (pos − per lies in [a, a + x))
-                const w = (e - pos) / x; // 1 → 0
-                const ga: f32 = @floatCast(@sin(w * std.math.pi / 2));
-                const gb: f32 = @floatCast(@cos(w * std.math.pi / 2));
-                add(src, pos, s.cut, g * ga, vl, vr);
-                add(src, pos - per, s.cut, g * gb, vl, vr);
-            } else add(src, pos, s.cut, g, vl, vr);
+            // jump back from c_hi to c_lo; the outgoing read runs on past c_hi for `x`
+            const delta = @mod(D, big_r);
+            const k = @floor(D / big_r);
+            _ = k;
+            if (delta < x) {
+                const w: f32 = @floatCast(delta / x);
+                add(src, sl.c_hi + delta, s.cut, g * (1 - w), vl, vr);
+                add(src, sl.c_lo + delta, s.cut, g * w, vl, vr);
+            } else add(src, sl.c_lo + delta, s.cut, g, vl, vr);
         },
         .back_forth => {
-            // ping-pong between c_lo = a + x/2 and c_hi = e − x/2; within x/2 of a turn the
-            // straight-through read crossfades into the mirrored one (both stay in [a, e])
-            const x = sl.xl;
-            const c_hi = sl.c_hi;
-            const c_lo = sl.c_lo;
-            const w_ = c_hi - c_lo;
-            const v = d - (c_hi - sl.s0); // distance past the first turn
-            if (x <= 0 or w_ <= 0 or v < -0.5 * x) {
-                add(src, if (x <= 0 or w_ <= 0) @min(sl.s0 + d, e) else sl.s0 + d, s.cut, g, vl, vr);
-                return;
-            }
-            const k = @round(v / w_); // nearest turn (even: at c_hi, odd: at c_lo)
-            const delta = v - k * w_;
-            const hi = @mod(k, 2) == 0;
-            const q = @mod(v, 2 * w_);
-            const pos = if (q < w_) c_hi - q else c_lo + (q - w_);
-            if (@abs(delta) < 0.5 * x) {
-                const c = if (hi) c_hi else c_lo;
-                const dir: f64 = if (hi) 1 else -1; // direction before the turn
-                const straight = c + dir * delta;
-                const mirror = c - dir * delta;
-                const w: f32 = @floatCast(0.5 - delta / x); // 1 → 0 across the turn
-                add(src, straight, s.cut, g * w, vl, vr);
-                add(src, mirror, s.cut, g * (1 - w), vl, vr);
-            } else add(src, pos, s.cut, g, vl, vr);
+            // ping-pong between c_hi and c_lo, mirrored at each turn; the read that was going
+            // on runs past the turn for `x` and fades out
+            const k = @floor(D / big_r);
+            const delta = D - k * big_r;
+            const down = @mod(k, 2) == 0; // turned at c_hi
+            const main = if (down) sl.c_hi - delta else sl.c_lo + delta;
+            if (delta < x) {
+                const straight = if (down) sl.c_hi + delta else sl.c_lo - delta;
+                const w: f32 = @floatCast(delta / x);
+                add(src, straight, s.cut, g * (1 - w), vl, vr);
+                add(src, main, s.cut, g * w, vl, vr);
+            } else add(src, main, s.cut, g, vl, vr);
         },
     }
 }
@@ -257,30 +176,26 @@ pub fn render(s: *const st.Source, t0: i64, l: []f32, r: []f32) void {
     const p = &s.beats;
     var cur_j: usize = std.math.maxInt(usize);
     var sl: Slice = undefined;
-    var pv: Slice = undefined;
+    var nx: Slice = undefined;
     for (l, r, 0..) |*ol, *or_, i| {
         const t: f64 = @floatFromInt(t0 + @as(i64, @intCast(i)));
-        var j = st.onsetIndex(on, m.at(t));
-        // anchored starts move a slice's start a little off its onset's warped time
-        if (p.anchor_pre > 0) {
-            while (j + 1 < on.len and t >= startT(s, j + 1, speed)) j += 1;
-            while (j > 0 and t < startT(s, j, speed)) j -= 1;
-        }
+        const j = st.onsetIndex(on, m.at(t));
         if (j != cur_j) {
             cur_j = j;
             sl = Slice.of(s, j, speed);
-            if (j > 0) pv = Slice.of(s, j - 1, speed);
+            if (j + 1 < on.len) nx = Slice.of(s, j + 1, speed);
         }
         var vl: f32 = 0;
         var vr: f32 = 0;
-        const u = t - sl.t0;
-        const g_in: f32 = if (j > 0 and u < p.fade_in) @floatCast(@max(0, u) / p.fade_in) else 1;
-        voice(&S, sl, @max(0, u), g_in, &vl, &vr);
-        if (j > 0 and u < p.fade_out) {
-            // full gain while the new slice fades in (complementary at speed 1), then out
-            const g_out: f32 = @floatCast(std.math.clamp(1 - (u - p.fade_in) / (p.fade_out - p.fade_in), 0, 1));
-            voice(&S, pv, t - pv.t0, g_out, &vl, &vr);
+        // the join: the next slice fades in before it starts, this one fades out under it
+        var w: f64 = 0;
+        if (j + 1 < on.len) {
+            const span = @min(p.join, sl.tl);
+            const left = nx.t0 - t;
+            if (span > 0 and left < span) w = std.math.clamp(1 - left / span, 0, 1);
         }
+        voice(&S, sl, t - sl.t0, @floatCast(1 - w), &vl, &vr);
+        if (w > 0) voice(&S, nx, t - nx.t0, @floatCast(w), &vl, &vr);
         ol.* = vl;
         or_.* = if (s.mono) vl else vr;
     }
@@ -500,7 +415,9 @@ test "beats: loop modes fill a slowed-down slice, Loop Off leaves the gap" {
             const y = try renderRatio(gpa, x, on, ratio, .{ .loop = lp });
             defer gpa.free(y);
             const lo = minFrameDb(y, x);
-            if (lp == .off) try testing.expect(lo < -40) else try testing.expect(lo > -3);
+            // Live's turn crossfades are linear (equal gain, D100 §3h): mirrored reads of a tone
+            // can dip at a turn, but a loop mode never leaves a gap
+            if (lp == .off) try testing.expect(lo < -40) else try testing.expect(lo > -12);
         }
         const y = try renderRatio(gpa, x, on, ratio, .{ .legacy = true });
         defer gpa.free(y);
