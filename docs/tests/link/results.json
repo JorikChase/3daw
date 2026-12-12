@@ -1,0 +1,150 @@
+{
+ "part": "link",
+ "date": "2026-12-12",
+ "passed": 20,
+ "total": 20,
+ "checks": [
+  {
+   "step": "start",
+   "id": "link.available",
+   "pass": true,
+   "detail": "A True, B True"
+  },
+  {
+   "step": "start",
+   "id": "link.off_by_default",
+   "pass": true,
+   "detail": "A on=False, B on=False"
+  },
+  {
+   "step": "join",
+   "id": "peers.both_see_one",
+   "pass": true,
+   "detail": "A peers 1, B peers 1 after 0.1 s"
+  },
+  {
+   "step": "join",
+   "id": "tempo.one_session_tempo",
+   "pass": true,
+   "detail": "A 120.00 BPM, B 120.00 BPM (A joined first: its 120 is the session's)"
+  },
+  {
+   "step": "tempo",
+   "id": "a_to_b.133",
+   "pass": true,
+   "detail": "B's project tempo 133 after 0.00 s (exactly 133, not Link's µs-rounded 133.00006)"
+  },
+  {
+   "step": "tempo",
+   "id": "b_to_a.97_5",
+   "pass": true,
+   "detail": "A's project tempo 97.5 after 0.12 s"
+  },
+  {
+   "step": "tempo",
+   "id": "a.project_has_it",
+   "pass": true,
+   "detail": "project_get tempo_bpm 97.5"
+  },
+  {
+   "step": "phase",
+   "id": "a.starts",
+   "pass": true,
+   "detail": "A playing after 1.59 s (≤ one bar at 97.5 BPM = 2.46 s)"
+  },
+  {
+   "step": "phase",
+   "id": "b.starts_on_the_bar",
+   "pass": true,
+   "detail": "B playing after 1.68 s (waited for the session's bar)"
+  },
+  {
+   "step": "phase",
+   "id": "transports.same_phase",
+   "pass": true,
+   "detail": "worst gap between A's and B's transport phase over 10 reads: 0.003 ms (quantum 4)"
+  },
+  {
+   "step": "phase",
+   "id": "each.on_session_phase",
+   "pass": true,
+   "detail": "A -1 µs, B 0 µs off the session"
+  },
+  {
+   "step": "phase",
+   "id": "locate.back_on_phase",
+   "pass": true,
+   "detail": "B corrections 0 → 1, gap 0.005 ms"
+  },
+  {
+   "step": "start_stop",
+   "id": "a_play_starts_b",
+   "pass": true,
+   "detail": "B started by A's Play after 2.14 s"
+  },
+  {
+   "step": "start_stop",
+   "id": "in_phase",
+   "pass": true,
+   "detail": "gap 0.006 ms"
+  },
+  {
+   "step": "start_stop",
+   "id": "b_stop_stops_a",
+   "pass": true,
+   "detail": "A stopped by B's Stop after 0.01 s"
+  },
+  {
+   "step": "start_stop",
+   "id": "off.b_stays",
+   "pass": true,
+   "detail": "Start Stop Sync off: B playing=False while A plays"
+  },
+  {
+   "step": "leave",
+   "id": "a.alone",
+   "pass": true,
+   "detail": "A peers 0 0.0 s after B turned Link off"
+  },
+  {
+   "step": "leave",
+   "id": "tempo.local_again",
+   "pass": true,
+   "detail": "B at 150 BPM with Link off; A stays at 97.5"
+  },
+  {
+   "step": "prefs",
+   "id": "settings.zon.link",
+   "pass": true,
+   "detail": "<scratch>/home/Library/Application Support/3DAW/settings.zon: .link = true"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [],
+ "data": {
+  "findings": [],
+  "join_seconds": 0.11,
+  "b_waiting_right_after_play": true,
+  "phase_gaps_beats": [
+   -4.272879817079911e-06,
+   -3.1949638237271927e-06,
+   -4.272879816635822e-06,
+   -4.272879817079911e-06,
+   -3.7420468146365238e-06,
+   -4.272879817079911e-06,
+   -3.7420468137483454e-06,
+   -4.2728798161917325e-06,
+   -2.6478808305974155e-06,
+   -4.272879817968089e-06
+  ],
+  "wall_seconds": 14.8,
+  "app_log_tail": "info: 3DAW 8fa0df9-20261212 starting; macOS 26.6.2; pid 31652\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.622 (build 622); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-31652/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: Link on: tempo and beat shared with Link apps on this network\ninfo: Link: 1 app connected\ninfo: link: 1 peer(s)\ninfo: Link Start Stop Sync on: Play and Stop are shared with the session\ninfo: Link Start Stop Sync off\ninfo: Link: 0 apps connected\ninfo: link: 0 peer(s)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

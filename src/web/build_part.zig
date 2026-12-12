@@ -38,6 +38,12 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     engine.addImport("dsp", dsp);
     engine.addImport("io", io);
     engine.addImport("plugins", plugins);
+    // D139: no Ableton Link in a browser (no UDP multicast): the stub, `available = false`
+    const link = M.mod(b, "src/link/root.zig", target, optimize);
+    const lopts = b.addOptions();
+    lopts.addOption(bool, "available", false);
+    link.addOptions("link_build", lopts);
+    engine.addImport("link", link);
     // the OS layer is only reached on Linux / Windows; the engine imports it everywhere
     engine.addImport("platform", M.mod(b, "src/platform/root.zig", target, optimize));
     const eopts = b.addOptions();

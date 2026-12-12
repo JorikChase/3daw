@@ -49,6 +49,7 @@ pub const settings_ctl = @import("settings_ctl.zig");
 /// D111 ⌘R render dialog: settings per project + the render job.
 pub const render_ctl = @import("render_ctl.zig");
 pub const live_ctl = @import("live_ctl.zig");
+pub const link_ctl = @import("link_ctl.zig");
 pub const devtools_ctl = @import("devtools_ctl.zig");
 /// D112 continual updates (Settings ▸ Updates; src/app/update.zig is the logic).
 pub const update_ctl = @import("update_ctl.zig");
@@ -246,6 +247,8 @@ pub const App = struct {
     miss: missing_ctl.State = .{},
     /// D132 links to other projects (links_ctl.zig).
     links: links_ctl.State = .{},
+    /// D139 Ableton Link (link_ctl.zig).
+    lk: link_ctl.State = .{},
     /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
     dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
@@ -318,6 +321,7 @@ pub const App = struct {
             try app.syncEngine();
         }
         recovery_ctl.init(app, opt.recovery_dir);
+        link_ctl.init(app, st.link_on, st.link_start_stop);
         return app;
     }
 
@@ -355,6 +359,7 @@ pub const App = struct {
         if (app.win) |w| w.deinit();
         app.summaries.deinit(); // joins builds reading MediaStore buffers
         app.engine.destroy(); // before any MediaStore (and frees plugin instances)
+        link_ctl.deinit(app); // after the engine: the audio thread reads it
         if (app.midi_in) |m| m.destroy(); // after the engine: the audio thread reads its ring
         app.plugs.deinit(); // clean exit: crash markers cleared
         app.core.deinit(); // after the engine: the EQ controller reads its boxes
@@ -412,6 +417,7 @@ pub const App = struct {
         app.pollMidiIn();
         update_ctl.poll(app);
         app.core.poll();
+        link_ctl.poll(app); // D139: tempo both ways, peers; the headless clock
         app.syncEngine() catch |e| std.log.err("engine publish failed: {t}", .{e});
         app.freeRetired();
         recovery_ctl.poll(app);
@@ -2496,6 +2502,7 @@ pub const App = struct {
         var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
         settings_ctl.fillStatus(app, &s);
         update_ctl.fillStatus(app, &s);
+        link_ctl.fillStatus(app, &s);
         if (app.long) |l| s.job = .{ .kind = l.job.kindName(), .progress = l.fraction() };
         return s;
     }
@@ -2506,6 +2513,10 @@ pub const App = struct {
             .update_check, .update_install, .update_relaunch, .update_auto => {
                 if (update_ctl.apply(app, r.settings)) settings_ctl.save(app);
                 return;
+            },
+            .link, .link_start_stop => {
+                link_ctl.apply(app, r.settings);
+                return settings_ctl.save(app);
             },
             else => {},
         };

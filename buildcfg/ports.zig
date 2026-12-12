@@ -71,6 +71,12 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     engine.addImport("io", io);
     engine.addImport("plugins", plugins);
     engine.addImport("platform", platform);
+    // D139: the Link SDK stub (`available = false`) in the cross builds for now
+    const link = M.mod(b, "src/link/root.zig", t, optimize);
+    const lopts = b.addOptions();
+    lopts.addOption(bool, "available", false);
+    link.addOptions("link_build", lopts);
+    engine.addImport("link", link);
     engine.addOptions("engine_test", eopts);
     const mcp = M.mod(b, "src/mcp/root.zig", t, optimize);
     mcp.addImport("core", core);

@@ -322,6 +322,8 @@ pub const LiveRequest = union(enum) {
     overdub: ?bool,
     /// Live's Session Record button (scene: where to start looking for free slots).
     session_record: ?core.Id,
+    /// D139 Ableton Link: switch it / Start Stop Sync (null = leave), report the session.
+    link: struct { on: ?bool = null, start_stop: ?bool = null },
 };
 
 /// R27 H3: the project history graph and the History panel's actions. `branch` takes an index

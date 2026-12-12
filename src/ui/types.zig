@@ -61,6 +61,8 @@ pub const Status = struct {
     master: Meter = .{},
     /// Settings ▸ Updates (D112).
     update: UpdateView = .{},
+    /// D139: Ableton Link (the shell fills it; the web build leaves `available` false).
+    link: LinkView = .{},
     /// Optional engine load 0..1 shown in the transport bar.
     cpu: f32 = 0,
     /// One-line status shown in the transport bar (.als import summary, preview errors,
@@ -201,6 +203,21 @@ pub const SettingsReq = union(enum) {
     update_install,
     update_relaunch,
     update_auto: bool,
+    /// D139 Settings ▸ Link (Live's Link/Tempo/MIDI preferences; the control bar's Link switch).
+    link: bool,
+    link_start_stop: bool,
+};
+
+/// D139: the Link session as the control bar and Settings ▸ Link show it.
+pub const LinkView = struct {
+    /// This build has the Link SDK (false on the web: the switch explains why).
+    available: bool = false,
+    on: bool = false,
+    start_stop: bool = false,
+    /// Other apps in the session.
+    peers: u32 = 0,
+    /// Play was pressed and the transport waits for the session's next bar.
+    waiting: bool = false,
 };
 
 /// Settings ▸ Updates: the packaged app's update state (D112).

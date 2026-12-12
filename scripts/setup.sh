@@ -15,6 +15,7 @@ zig version | grep -q '^0\.16' || { echo "Need Zig 0.16 (found $(zig version)); 
 git pull --ff-only || echo "(could not pull; building the current checkout)"
 sh src/ui/fetch-deps.sh
 sh src/plugins/fetch-deps.sh
+sh src/link/fetch-deps.sh   # D139 Ableton Link SDK (GPL-2.0-or-later)
 TDAW_MINOS=$(sw_vers -productVersion | cut -d. -f1-2) sh scripts/package.sh HEAD
 APP="$HOME/Applications/3DAW.app"
 mkdir -p "$HOME/Applications"

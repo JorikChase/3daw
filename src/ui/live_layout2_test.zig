@@ -448,3 +448,35 @@ test "D117 other workspaces keep their layout (headers left, one control row)" {
         try testing.expect(f.v.findNode(.{ .live = .{ .kind = .loc_set } }) == null);
     };
 }
+
+test "D139: the Link switch asks the app with the SDK and shows the apps connected; without it it explains" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    // no Link SDK (the web build): the switch only flips its own flag and says why
+    try f.click(F.live(.link, 0, 0));
+    try testing.expect(f.v.lv.link);
+    for (f.other.items) |r| try testing.expect(r != .settings);
+    // with Link: a click is Settings ▸ Link on, the switch shows the session's state
+    f.v.lv.link = false;
+    f.st.link = .{ .available = true };
+    f.other.clearRetainingCapacity();
+    try f.click(F.live(.link, 0, 0));
+    try testing.expect(!f.v.lv.link);
+    try testing.expect(for (f.other.items) |r| {
+        if (r == .settings and r.settings == .link and r.settings.link) break true;
+    } else false);
+    var b: [16]u8 = undefined;
+    try testing.expectEqualStrings("Link", lu.linkLabel(&f.v, &b)); // on, nobody else yet
+    f.st.link = .{ .available = true, .on = true, .peers = 1 };
+    try f.frame();
+    try testing.expect(lu.linkOn(&f.v));
+    try testing.expectEqualStrings("1 Link", lu.linkLabel(&f.v, &b)); // as Live's switch
+    f.st.link.peers = 2;
+    try f.frame();
+    try testing.expectEqualStrings("2 Links", lu.linkLabel(&f.v, &b));
+    f.other.clearRetainingCapacity();
+    try f.click(F.live(.link, 0, 0)); // off again
+    try testing.expect(for (f.other.items) |r| {
+        if (r == .settings and r.settings == .link and !r.settings.link) break true;
+    } else false);
+}

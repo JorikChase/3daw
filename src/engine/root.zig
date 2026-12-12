@@ -44,6 +44,9 @@ pub const coremidi = @import("coremidi.zig");
 pub const midi_in = @import("midi_in.zig");
 /// Settings ▸ Audio: devices, buffer, channels, compensation, test tone (R25).
 pub const io_setup = engine.io_setup;
+/// D139: Ableton Link (the SDK wrapper) and its audio-thread half.
+pub const link = @import("link");
+pub const LinkSync = engine.LinkSync;
 
 test {
     _ = graph;
@@ -64,4 +67,5 @@ test {
     _ = @import("specimen_seed_tests.zig"); // D125 seeded per-note randomness
     _ = @import("metronome.zig"); // Live workflow: the click
     _ = engine.io_setup;
+    _ = @import("link_tests.zig"); // D139
 }

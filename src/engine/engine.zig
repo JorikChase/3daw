@@ -24,6 +24,9 @@ const is_mac = @import("builtin").os.tag == .macos;
 const platform = @import("platform");
 const par_mod = @import("par.zig");
 pub const io_setup = @import("io_setup.zig");
+/// D139: Ableton Link on the audio thread (owned by the app, `Engine.setLink`).
+pub const LinkSync = @import("linksync.zig").LinkSync;
+const link_math = @import("link").math;
 
 /// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
 pub fn parWorkersAuto() u32 {
@@ -257,6 +260,12 @@ const Rt = struct {
     out: [2][max_block]f32 = undefined,
     zeros: [max_block]f32 = undefined,
     msg: MeterMsg = .{},
+    /// D139: the app's Link peer (null: none; it stays alive while the engine has it).
+    link: std.atomic.Value(?*LinkSync) = .init(null),
+    /// Session time of the current block, µs, when the caller gives one (tests and the
+    /// headless clock; 0 = the device's timestamp or the Link clock).
+    link_at_us: i64 = 0,
+    link_chunk_us: i64 = 0,
 };
 
 const Device = struct {
@@ -695,6 +704,7 @@ pub const Engine = struct {
         try ca.check(ca.AudioDeviceStart(d.dev, d.proc_id), "AudioDeviceStart");
         e.device = d;
         e.pushSetup();
+        if (e.rt.link.load(.acquire)) |l| e.linkLatency(l);
     }
 
     /// Whether `start` should open an input (Settings ▸ Audio ▸ Input "No input" turns it off).
@@ -847,6 +857,33 @@ pub const Engine = struct {
         e.rt.renderer.block_host = 0;
     }
 
+    /// Like `processCycle` for a block whose first sample is at Link session time `t_us`
+    /// (tests; the headless clock that plays without a device while Link is on).
+    pub fn processCycleLinkAt(e: *Engine, t_us: i64, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+        e.rt.link_at_us = t_us;
+        cycle(e.rt, inputs, out_l, out_r);
+        e.rt.link_at_us = 0;
+    }
+
+    /// D139: give the audio thread the app's Link peer (null: none). Control thread; `s` must
+    /// outlive the engine's use of it (set null, then a cycle, before destroying it).
+    pub fn setLink(e: *Engine, s: ?*LinkSync) void {
+        if (s) |l| e.linkLatency(l);
+        e.rt.link.store(s, .release);
+    }
+
+    fn linkLatency(e: *Engine, l: *LinkSync) void {
+        const d = e.device orelse {
+            l.lat_us.store(0, .release);
+            l.host_lat_us.store(0, .release);
+            return;
+        };
+        const buf = e.deviceBuffer() orelse 0;
+        const us = 1e6 / e.sample_rate;
+        l.lat_us.store(@intFromFloat(@as(f64, @floatFromInt(d.out_latency)) * us), .release);
+        l.host_lat_us.store(@intFromFloat(@as(f64, @floatFromInt(d.out_latency -| buf)) * us), .release);
+    }
+
     /// Metronome on/off and level (linear gain). Any thread; the audio thread reads atomics.
     pub fn setMetronome(e: *Engine, on: bool, gain: f32) void {
         e.rt.renderer.metro.setGain(gain);
@@ -969,6 +1006,7 @@ fn cycle(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) void 
     while (off < out_l.len) {
         const n = @min(max_block, out_l.len - off);
         if (host0 != 0) rt.renderer.block_host = host0 + @as(u64, @intFromFloat(@as(f64, @floatFromInt(off)) * rt.renderer.host_per_sample));
+        rt.link_chunk_us = if (rt.link_at_us != 0) rt.link_at_us + @as(i64, @intFromFloat(@as(f64, @floatFromInt(off)) * 1e6 / rt.renderer.sample_rate)) else 0;
         var ins: [max_inputs][]const f32 = undefined;
         var src_in = inputs;
         var fake: [2][]const f32 = undefined;
@@ -1034,24 +1072,46 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     rt.active_seq.store(g.seq, .release);
     if (g != prev) r.graphChanged(g);
 
+    // D139: Link on? Capture the session once for this block (realtime-safe path).
+    const L: ?*LinkSync = if (rt.link.load(.acquire)) |l| (if (l.on.load(.acquire)) l else null) else null;
+    var t0: i64 = 0;
+    if (L) |l| {
+        t0 = l.blockTime(r.block_host, rt.link_chunk_us);
+        l.link.captureAudio(l.st);
+    } else if (rt.link.load(.acquire)) |l| if (l.pending) { // Link turned off while waiting: go
+        r.playing = true;
+        if (l.pending_rec) rt.rec_at = r.pos;
+        l.cancel();
+    };
+
     while (rt.cmds.pop()) |cmd| switch (cmd) {
-        .play => r.playing = true,
+        .play => if (L) |l| {
+            if (!r.playing and !l.pending) l.requestStart(transportBeat(r, g), t0, false, false);
+        } else {
+            r.playing = true;
+        },
         .stop => {
-            rt.rec_at = -1;
-            if (rt.recording) stopRec(rt);
-            r.sessionStop(g);
-            r.playing = false;
+            stopTransport(rt, g);
+            if (L) |l| l.localStop(t0) else if (rt.link.load(.acquire)) |l| l.cancel();
         },
         .locate => |t| if (!rt.recording) {
             r.pos = g.tickToSample(t);
         },
         .record => if (!rt.recording) {
+            if (L) |l| if (!r.playing) {
+                if (!l.pending) l.requestStart(transportBeat(r, g), t0, true, false) else l.pending_rec = true;
+                continue;
+            };
             r.playing = true;
             rt.rec_at = r.pos; // starts below (now, or at the punch-in point)
         },
         .record_at => |t| if (!rt.recording) {
-            r.playing = true;
             rt.rec_at = g.tickToSample(t);
+            if (L) |l| if (!r.playing) {
+                if (!l.pending) l.requestStart(transportBeat(r, g), t0, false, false);
+                continue;
+            };
+            r.playing = true;
         },
         .set_loop => |l| r.loop = l,
         .set_punch => |pp| {
@@ -1063,19 +1123,37 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     };
 
     const n = out_l.len;
-    if (recStart(rt, g, n)) |off| {
-        rt.rec_at = -1;
-        startRec(rt, g, off);
-        pushRec(rt, inputs, off, n);
-    } else if (rt.recording) {
-        // punch-out inside this block: record up to it, then stop recording and keep playing
-        const stop: usize = if (punchRange(rt, g)) |pr| (if (rt.punch_out) @intCast(std.math.clamp(pr[1] + rt.rec_take_comp - r.pos, 0, @as(i64, @intCast(n)))) else n) else n;
-        pushRec(rt, inputs, 0, stop);
-        if (stop < n) stopRecAt(rt, stop);
+    // D139: a peer's start / stop (Start Stop Sync), the quantised start, the phase
+    var start_k: ?usize = null;
+    if (L) |l| {
+        switch (l.remote()) {
+            .start => if (!r.playing and !l.pending) l.requestStart(transportBeat(r, g), t0, false, true),
+            .stop => if (r.playing or l.pending) {
+                stopTransport(rt, g);
+                l.cancel();
+            },
+            .none => {},
+        }
+        if (l.pending) {
+            start_k = l.startAt(t0, n, r.sample_rate) orelse n;
+        } else if (r.playing and !rt.recording and rt.rec_at < 0 and loopKeepsPhase(r, l.quantum())) {
+            r.pos += l.phaseCorrection(r.pos, t0, g.bpm, r.sample_rate);
+        }
     }
-    flushRecEnds(rt);
-
-    r.process(g, out_l, out_r);
+    if (start_k) |k| {
+        // waiting for the session: silent (the transport stays put) until sample k, then play
+        if (k > 0) renderSpan(rt, g, inputs, out_l, out_r, 0, k);
+        if (k < n) {
+            const l = L.?;
+            r.playing = true;
+            if (l.pending_rec) rt.rec_at = r.pos;
+            l.pending_rec = false;
+            const host = r.block_host;
+            if (host != 0) r.block_host = host + @as(u64, @intFromFloat(@as(f64, @floatFromInt(k)) * r.host_per_sample));
+            renderSpan(rt, g, inputs, out_l, out_r, k, n);
+            r.block_host = host;
+        }
+    } else renderSpan(rt, g, inputs, out_l, out_r, 0, n);
 
     // Preview voice (after the project, outside meters and recording).
     const pv = rt.preview_slot.acquire(rt.preview);
@@ -1123,6 +1201,52 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
     rt.playing.store(r.playing, .release);
     rt.recording_a.store(rt.recording or rt.rec_at >= 0, .release);
     rt.revision.store(g.revision, .release);
+}
+
+/// Record start / punch, then render samples `from..to` of the block (all of it, or the parts
+/// before and after a Link start).
+fn renderSpan(rt: *Rt, g: *const Graph, inputs: []const []const f32, out_l: []f32, out_r: []f32, from: usize, to: usize) void {
+    const r = rt.renderer;
+    var sub: [max_inputs][]const f32 = undefined;
+    for (inputs, 0..) |x, i| sub[i] = x[from..to];
+    const ins = sub[0..inputs.len];
+    const n = to - from;
+    if (recStart(rt, g, n)) |off| {
+        rt.rec_at = -1;
+        startRec(rt, g, off);
+        pushRec(rt, ins, off, n);
+    } else if (rt.recording) {
+        // punch-out inside this block: record up to it, then stop recording and keep playing
+        const stop: usize = if (punchRange(rt, g)) |pr| (if (rt.punch_out) @intCast(std.math.clamp(pr[1] + rt.rec_take_comp - r.pos, 0, @as(i64, @intCast(n)))) else n) else n;
+        pushRec(rt, ins, 0, stop);
+        if (stop < n) stopRecAt(rt, stop);
+    }
+    flushRecEnds(rt);
+    r.process(g, out_l[from..to], out_r[from..to]);
+}
+
+/// Stop: playback, recording (the takes finish), pending count-in and session clips.
+fn stopTransport(rt: *Rt, g: *const Graph) void {
+    const r = rt.renderer;
+    rt.rec_at = -1;
+    if (rt.recording) stopRec(rt);
+    r.sessionStop(g);
+    r.playing = false;
+}
+
+/// D139: the transport's position in quarter-note beats (the Link timeline's unit).
+fn transportBeat(r: *const Renderer, g: *const Graph) f64 {
+    return link_math.beatsAtSample(@floatFromInt(r.pos), g.bpm, r.sample_rate);
+}
+
+/// A loop whose length is not whole bars moves the phase at each pass: Link then leaves the
+/// playhead alone (Live does the same: the loop wins).
+fn loopKeepsPhase(r: *const Renderer, q: f64) bool {
+    const l = r.loop;
+    if (!l.on or l.end <= l.start) return true;
+    const beats = @as(f64, @floatFromInt(l.end - l.start)) / @as(f64, @floatFromInt(core.time.ticks_per_quarter));
+    const ph = @mod(beats, q);
+    return ph < 1e-6 or q - ph < 1e-6;
 }
 
 fn sessMeter(t: *const graph.Track, st: *const render.TrackState) SessMeter {
