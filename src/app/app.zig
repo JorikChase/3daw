@@ -682,20 +682,51 @@ pub const App = struct {
 
     /// Save into `path` (a `name.3daw` folder). Saving to another folder copies the media
     /// files there, and the app continues in the new folder (Save As).
+    /// Save As: the project's media and, after them, every media file a step of the history
+    /// uses (`history_media`), so the new project's undo and history resolve them too. A file
+    /// already copied is not copied twice; a missing one is logged and skipped.
+    pub fn copyMediaTo(gpa: std.mem.Allocator, io: Io, from: []const u8, to: []const u8, current: []const core.project.Media, history_media: []const core.project.Media, done: ?*std.atomic.Value(u32)) !usize {
+        const cwd = Io.Dir.cwd();
+        var copied: usize = 0;
+        for ([2][]const core.project.Media{ current, history_media }, 0..) |list, li| for (list) |m| {
+            defer if (done) |d| {
+                _ = d.fetchAdd(1, .release);
+            };
+            const src = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ from, m.path.slice() });
+            defer gpa.free(src);
+            const dst = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ to, m.path.slice() });
+            defer gpa.free(dst);
+            if (li == 1) if (cwd.access(io, dst, .{})) |_| continue else |_| {};
+            cwd.copyFile(src, cwd, dst, io, .{ .make_path = true, .replace = true }) catch |e| switch (e) {
+                error.FileNotFound => {
+                    std.log.warn("media file missing, not copied: {s}", .{src});
+                    continue;
+                },
+                else => return e,
+            };
+            copied += 1;
+        };
+        return copied;
+    }
+
+    /// D132 follow-up: what `copyMediaTo` copies besides the project's own media (owned).
+    fn historyMediaFor(app: *App) []core.project.Media {
+        if (app.session != null or app.history.tree == null) return &.{};
+        return app.history.mediaEver(app.gpa) catch |e| {
+            std.log.warn("save as: history media not read ({t}); only the current media are copied", .{e});
+            return &.{};
+        };
+    }
+
     pub fn saveProject(app: *App, path: []const u8) !void {
         const gpa = app.gpa;
         const cwd = Io.Dir.cwd();
         const same = std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), std.mem.trimEnd(u8, app.folder, "/"));
-        if (!same) for (app.project.media.items) |m| {
-            const src = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ app.folder, m.path.slice() });
-            defer gpa.free(src);
-            const dst = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ path, m.path.slice() });
-            defer gpa.free(dst);
-            cwd.copyFile(src, cwd, dst, app.io, .{ .make_path = true, .replace = true }) catch |e| switch (e) {
-                error.FileNotFound => std.log.warn("media file missing, not copied: {s}", .{src}),
-                else => return e,
-            };
-        };
+        if (!same) {
+            const hm = app.historyMediaFor();
+            defer gpa.free(hm);
+            _ = try copyMediaTo(gpa, app.io, app.folder, path, app.project.media.items, hm, null);
+        }
         io_mod.media_search.fingerprintAll(path, &app.project); // D120: to find them again
         try io_mod.project_file.save(gpa, app.io, cwd, path, &app.project);
         const was_untitled = app.isUntitled();
@@ -2904,6 +2935,8 @@ const Long = struct {
     store_owned: bool = false,
     path: []u8 = &.{},
     old_folder: []u8 = &.{},
+    /// Save As: media only history steps use, copied too (owned).
+    history_media: []core.project.Media = &.{},
     /// `.als` import: a copy of the installed plug-ins (VST2 devices load as their VST3/AU).
     installed: []io_mod.als.Installed = &.{},
     installed_arena: ?std.heap.ArenaAllocator = null,
@@ -2976,7 +3009,8 @@ const Long = struct {
                 l.old_folder = try gpa.dupe(u8, app.folder);
                 l.same_folder = std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), std.mem.trimEnd(u8, app.folder, "/"));
                 l.project = try app.project.clone(gpa);
-                l.steps = @intCast(1 + (if (l.same_folder) 0 else app.project.media.items.len));
+                if (!l.same_folder) l.history_media = app.historyMediaFor();
+                l.steps = @intCast(1 + (if (l.same_folder) 0 else app.project.media.items.len + l.history_media.len));
             },
             .open => |path| l.path = try gpa.dupe(u8, path),
             .export_mixdown => |x| {
@@ -3068,6 +3102,7 @@ const Long = struct {
         }
         gpa.free(l.path);
         gpa.free(l.old_folder);
+        gpa.free(l.history_media);
         if (l.installed_arena) |*a| a.deinit();
         if (l.result_json) |j| gpa.free(j);
         gpa.free(l.message);
@@ -3136,17 +3171,7 @@ const Long = struct {
                 l.message = try std.fmt.allocPrint(l.gpa, "Joined: {d} tracks; {d} media file(s) on the way", .{ l.project.tracks.items.len, l.project.media.items.len });
             },
             .save => {
-                if (!l.same_folder) for (l.project.media.items) |m| {
-                    defer _ = l.done_steps.fetchAdd(1, .release);
-                    const src = try std.fmt.allocPrint(l.gpa, "{s}/{s}", .{ l.old_folder, m.path.slice() });
-                    defer l.gpa.free(src);
-                    const dst = try std.fmt.allocPrint(l.gpa, "{s}/{s}", .{ l.path, m.path.slice() });
-                    defer l.gpa.free(dst);
-                    cwd.copyFile(src, cwd, dst, l.io, .{ .make_path = true, .replace = true }) catch |e| switch (e) {
-                        error.FileNotFound => std.log.warn("media file missing, not copied: {s}", .{src}),
-                        else => return e,
-                    };
-                };
+                if (!l.same_folder) _ = try App.copyMediaTo(l.gpa, l.io, l.old_folder, l.path, l.project.media.items, l.history_media, &l.done_steps);
                 io_mod.media_search.fingerprintAll(l.path, &l.project); // D120
                 testHook("save"); // D119 tests: a crash during a save
                 try io_mod.project_file.save(l.gpa, l.io, cwd, l.path, &l.project);

@@ -3127,3 +3127,82 @@ test "app ⌥-drag duplicate: the UI's copy request lands copies on another trac
     try testing.expectEqual(@as(core.Tick, 0), app.project.tracks.items[app.project.trackIndex(a).?].clips.items[0].start);
     try testing.expectEqual(depth0, app.history.undo_stack.items.len);
 }
+
+test "app D132 follow-up: Save As copies every media file the history uses, so the new project's undo resolves them all" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    const root = try std.fmt.allocPrint(arena, "{s}/recovery", .{base});
+    try tmp.dir.createDirPath(io, "src");
+    try writeTone(gpa, io, tmp.dir, "src/a.wav", 2400, 200);
+    try writeTone(gpa, io, tmp.dir, "src/late.wav", 3600, 500);
+    const song = try std.fmt.allocPrint(arena, "{s}/one/Song.3daw", .{base});
+    const v2 = try std.fmt.allocPrint(arena, "{s}/two/Song v2.3daw", .{base});
+    const v3 = try std.fmt.allocPrint(arena, "{s}/three/Song v3.3daw", .{base});
+    const opts = struct {
+        fn f(folder: []const u8, rd: []const u8) app_mod.Options {
+            return .{ .project_folder = folder, .device = .none, .plugins = no_scan, .sample_rate = 48_000, .recovery_dir = rd, .missing_search_home = false };
+        }
+    }.f;
+    var mailbox: mcp.Mailbox = .{};
+    var a: core.MediaId = 0;
+    var late: core.MediaId = 0;
+    var late_node: u32 = 0;
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        a = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/src/a.wav", .{base}));
+        const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = a, .start = 0, .length = q } });
+        try app.saveProject(song);
+        // an import the file never saved: only history steps use it
+        late = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/src/late.wav", .{base}));
+        _ = try app.applyCommand(.{ .add_clip = .{ .track = t, .media = late, .start = q, .length = q } });
+        late_node = app.history.headNode();
+    }
+    // reopened at the saved state: `late` is not the project's, only its history's
+    {
+        const app = try App.create(gpa, io, opts(song, root));
+        defer app.destroy();
+        try testing.expect(app.project.findMedia(late) == null);
+        try testing.expect(app.media.get(late) != null); // loaded from the folder for the history
+        // Save As (the blocking path)
+        try app.saveProject(v2);
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/media/0001-a.wav", .{v2})));
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/media/0002-late.wav", .{v2})));
+    }
+    // the first folder goes: the new one stands on its own
+    try tmp.dir.deleteTree(io, "one");
+    {
+        const app = try App.create(gpa, io, opts(v2, root));
+        defer app.destroy();
+        try testing.expectEqual(@as(usize, 0), app.miss.rows.items.len);
+        try testing.expect(app.media.get(late) != null);
+        // its history reaches the late step, and it plays
+        try app.core.historyNav(.{ .op = .jump, .node = late_node });
+        app.frame(&mailbox);
+        try testing.expect(app.project.findMedia(late) != null);
+        try testing.expect(app.media.get(late) != null);
+        try app.core.historyNav(.{ .op = .chrono_back });
+        app.frame(&mailbox);
+        // Save As over MCP (the worker path)
+        var j: mcp.Job = .{ .req = .{ .save = v3 }, .arena = arena };
+        try mailbox.post(io, &j);
+        try pumpJob(app, &mailbox, &j);
+        try testing.expect(exists(io, try std.fmt.allocPrint(arena, "{s}/media/0002-late.wav", .{v3})));
+    }
+    try tmp.dir.deleteTree(io, "two");
+    {
+        const app = try App.create(gpa, io, opts(v3, root));
+        defer app.destroy();
+        try testing.expectEqual(@as(usize, 0), app.miss.rows.items.len);
+        try testing.expectEqual(@as(u32, 0), app.status().project.?.missing_media);
+        try testing.expect(app.media.get(a) != null and app.media.get(late) != null);
+    }
+}
