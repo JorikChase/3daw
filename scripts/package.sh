@@ -20,7 +20,7 @@ git -C "$REPO" worktree add --detach "$WORK" "$REF" >/dev/null
 trap 'git -C "$REPO" worktree remove --force "$WORK" >/dev/null 2>&1 || true' EXIT
 
 # git-ignored dependencies come from the main checkout
-for d in src/ui/deps src/plugins/deps; do
+for d in src/ui/deps src/plugins/deps src/link/deps; do
   [ -e "$REPO/$d" ] && ln -s "$REPO/$d" "$WORK/$d"
 done
 

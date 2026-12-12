@@ -37,6 +37,15 @@ cp "$BIN/3daw" "$TMP/Contents/MacOS/"
 [ -f "$BIN/3daw-plughost" ] && cp "$BIN/3daw-plughost" "$TMP/Contents/MacOS/"
 [ -f "$BIN/libtdaw_pluginhost.dylib" ] && cp "$BIN/libtdaw_pluginhost.dylib" "$TMP/Contents/MacOS/"
 cp "$REPO/design/tokens.json" "$TMP/Contents/Resources/design/"
+# licences (THIRD_PARTY_NOTICES.md): 3DAW's, the notices, and the Link SDK's when it is built in
+mkdir -p "$TMP/Contents/Resources/licenses"
+cp "$REPO/LICENSE" "$REPO/THIRD_PARTY_NOTICES.md" "$TMP/Contents/Resources/licenses/"
+LINK_SDK="$REPO/src/link/deps/link"
+if [ -f "$LINK_SDK/LICENSE.md" ]; then
+  cp "$LINK_SDK/LICENSE.md" "$TMP/Contents/Resources/licenses/Ableton-Link-LICENSE.md"
+  cp "$LINK_SDK/GNU-GPL-v2.0.md" "$TMP/Contents/Resources/licenses/Ableton-Link-GPL-2.0.md"
+  cp "$LINK_SDK/modules/asio-standalone/LICENSE_1_0.txt" "$TMP/Contents/Resources/licenses/asio-BSL-1.0.txt"
+fi
 cp -R "$REPO/design/themes" "$TMP/Contents/Resources/design/"
 cp "$REPO"/design/presets/*.zon "$TMP/Contents/Resources/design/presets/"
 # the binary looks for fonts at <Resources>/src/ui/deps/fonts first, then <Resources>/fonts

@@ -84,9 +84,9 @@ pub const Kind = enum(u8) {
 pub const Hit = struct { kind: Kind, id: Id = 0, k: u16 = 0 };
 
 pub const State = struct {
-    /// Live's Link switch. 3DAW has no Ableton Link session (Link is Ableton's own network
-    /// protocol and SDK; nothing in the manual specifies it, so a clean-room peer is not
-    /// possible): the switch says so and the tempo stays local.
+    /// Live's Link switch where the build has no Link (the web build: a browser cannot join a
+    /// Link session, no UDP multicast): the switch says so and the tempo stays local. Desktop
+    /// builds with the Link SDK (D139) show `Status.link` instead (`linkOn`).
     link: bool = false,
     /// Arrange + Session view mode for clips without their own (track / clip) override:
     /// Live draws waveforms in the clip colour, so this workspace starts there (V cycles it,
@@ -339,7 +339,8 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     const R = barRects(L);
     var buf: [48]u8 = undefined;
     // tempo cluster
-    v.button(e, R.link, "Link", v.lv.link, t.accent, R.link);
+    var lb: [16]u8 = undefined;
+    v.button(e, R.link, linkLabel(v, &lb), linkOn(v), t.accent, R.link);
     hit(v, .link, 0, 0, R.link, R.link);
     v.button(e, R.tap, "Tap", v.pressed == .tap_tempo, t.accent, R.tap);
     nodeIf(v, .tap_tempo, R.tap, R.tap);
@@ -847,15 +848,29 @@ pub fn openMenu(v: *View, kind: Kind, id: Id, r: Rect) void {
     ctx.open(v, .choice, @import("area_tree.zig").nil, r.x, r.y + r.h);
 }
 
+/// D139: the Link switch is on (the session's state where the build has Link).
+pub fn linkOn(v: *const View) bool {
+    return if (v.status.link.available) v.status.link.on else v.lv.link;
+}
+
+/// "Link", or as Live "1 Link" / "2 Links" with apps connected.
+pub fn linkLabel(v: *const View, buf: []u8) []const u8 {
+    const l = v.status.link;
+    if (!l.available or !l.on or l.peers == 0) return "Link";
+    return std.fmt.bufPrint(buf, "{d} Link{s}", .{ l.peers, if (l.peers == 1) "" else "s" }) catch "Link";
+}
+
 // ------------------------------------------------------------------ input
 
 pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, y: f32, mods: T.Mods, clicks: u8) void {
     if (v.lv.loc_edit != null and !(h.kind == .locator and h.id == v.lv.loc_edit.?.id)) commitLoc(v);
     const r = nodeRect(v, h) orelse Rect{ .x = x, .y = y };
     switch (h.kind) {
-        .link => {
+        .link => if (v.status.link.available) {
+            v.req(.{ .settings = .{ .link = !v.status.link.on } }); // D139
+        } else {
             v.lv.link = !v.lv.link;
-            av.say(v, "Link {s}: Ableton Link is not in 3DAW (no Link SDK; its protocol is not in Live's manual), tempo stays local", .{if (v.lv.link) "on" else "off"});
+            av.say(v, "Link {s}: Ableton Link needs the desktop app (a browser cannot join a Link session), tempo stays local", .{if (v.lv.link) "on" else "off"});
         },
         .nudge_down, .nudge_up => { // Live: the tempo bends while the button is held
             v.req(.{ .transport = .{ .nudge = if (h.kind == .nudge_up) 1 else -1 } });
@@ -1112,7 +1127,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             else => false,
         };
         const checked: bool = switch (h.kind) {
-            .link => v.lv.link,
+            .link => linkOn(v),
             .metronome => v.status.metronome,
             .follow => v.arr.follow,
             .overdub => v.status.overdub,

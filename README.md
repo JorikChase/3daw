@@ -24,6 +24,8 @@ Status: **early access, macOS** (2026-12-11). Packaged releases update themselve
 - **Instruments and FX:** sampler rack, a genre pattern library, Specimen, EQ, dynamics, reverb,
   Shaper, analysers.
 - **Interchange:** Ableton `.als` and AAF import/export, MIDI files.
+- **Ableton Link:** tempo, beat phase and (optionally) start/stop shared with Link apps on the
+  network, through Ableton's open-source Link SDK (Settings ▸ Link and the control bar's switch).
 
 ## Docs
 
@@ -37,6 +39,9 @@ Status: **early access, macOS** (2026-12-11). Packaged releases update themselve
 ## Build
 
 ```bash
+sh src/ui/fetch-deps.sh               # Dawn (WebGPU) + fonts
+sh src/plugins/fetch-deps.sh          # JUCE (VST3 / AU hosting)
+sh src/link/fetch-deps.sh             # Ableton Link SDK (optional: without it, no Link)
 zig build -Doptimize=ReleaseFast      # zig-out/bin/3daw
 zig build app -Doptimize=ReleaseFast  # zig-out/3DAW.app
 zig build test --summary all          # the full suite
@@ -44,4 +49,9 @@ zig build test --summary all          # the full suite
 
 Clean-room: Live's behaviour is taken from its manual; nothing is decompiled.
 
-License: AGPL-3.0-or-later (see DECISIONS D4).
+## Licence
+
+3DAW is AGPL-3.0-or-later (see DECISIONS D4). Builds with Ableton Link include Ableton's Link SDK,
+GPL-2.0-or-later (D139), which the AGPL build carries under GPL-3.0 terms; its asio networking
+library is BSL-1.0. Every third-party component, its pinned version and licence:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

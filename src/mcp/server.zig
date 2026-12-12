@@ -766,6 +766,15 @@ const hand_tools = [_]Hand{
             return .{ .live = .{ .nudge = a.dir } };
         }
     }.f),
+    hand("transport_link", "Ableton Link", "D139: Live's Link switch and Settings ▸ Link. `on` joins / leaves the Link session on this network (tempo both ways, Play waits for the session's next bar and the transport stays on its phase, quantum = one bar); `start_stop` = Start Stop Sync (Play / Stop shared with the session). Omitted = unchanged. Returns {available, on, start_stop, peers, tempo, session_tempo, quantum, session_playing, playing, waiting, session_beat, session_phase, beat, last_local_beat, last_session_beat, last_beat_at_us (the transport's and the session's beat at the last audio block, and its session time), phase_err_us, corrections, headless_clock}; `available` is false without the Link SDK (web build).", struct {
+        on: ?bool = null,
+        start_stop: ?bool = null,
+        pub const docs = .{ .on = "Link on / off.", .start_stop = "Start Stop Sync on / off." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .live = .{ .link = .{ .on = a.on, .start_stop = a.start_stop } } };
+        }
+    }.f),
     hand("transport_overdub", "MIDI Arrangement Overdub", "Live's Overdub switch (+): on, recorded MIDI merges into the arrangement clip already under it instead of laying a new clip over it. Omitted = toggle. Returns {overdub}.", struct {
         on: ?bool = null,
     }, .{}, struct {

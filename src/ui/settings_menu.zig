@@ -41,6 +41,9 @@ pub const Setting = union(enum) {
     ex_arm: bool,
     ex_solo: bool,
     midi_port: u8,
+    /// D139 Settings ▸ Link
+    link: bool,
+    link_start_stop: bool,
     /// Settings ▸ Updates: one of `UpdateAct`
     update: UpdateAct,
     // Workspaces (D122)
@@ -160,6 +163,8 @@ pub fn buildSettings(v: *View, s: *cm.State) void {
     _ = item(s, rec, "Exclusive arm", .{ .ex_arm = !rp.exclusive_arm }, rp.exclusive_arm);
     _ = item(s, rec, "Exclusive solo", .{ .ex_solo = !rp.exclusive_solo }, rp.exclusive_solo);
 
+    buildLink(v, s);
+
     buildUpdates(v, s);
 
     const midi = cm.add(s, nil, "MIDI inputs", .sub, null);
@@ -167,6 +172,21 @@ pub fn buildSettings(v: *View, s: *cm.State) void {
     for (v.status.midi_ports, 0..) |p, k| if (k < 32) {
         _ = item(s, midi, p.name, .{ .midi_port = @intCast(k) }, p.on);
     };
+}
+
+/// D139: Settings ▸ Link, Live's Link/Tempo/MIDI preferences: Link on, Start Stop Sync, and who
+/// is connected. Without the Link SDK (the web build) one line says why.
+pub fn buildLink(v: *View, s: *cm.State) void {
+    const l = v.status.link;
+    var b: [64]u8 = undefined;
+    const m = cm.add(s, nil, "Link", .sub, null);
+    if (!l.available) {
+        _ = item(s, m, "Ableton Link needs the desktop app", .none, null);
+        return;
+    }
+    _ = item(s, m, "Link on", .{ .link = !l.on }, l.on);
+    _ = item(s, m, "Start Stop Sync", .{ .link_start_stop = !l.start_stop }, l.start_stop);
+    _ = item(s, m, if (!l.on) "Link is off" else if (l.peers == 0) "No other Link apps yet" else fmt(&b, "{d} Link app{s} connected", .{ l.peers, if (l.peers == 1) "" else "s" }), .none, null);
 }
 
 /// D112: Settings ▸ Updates (menus, no popup): what this build is, what the last check found,
@@ -234,6 +254,8 @@ pub fn run(v: *View, x: Setting) void {
         .ex_arm => |on| .{ .exclusive_arm = on },
         .ex_solo => |on| .{ .exclusive_solo = on },
         .midi_port => |k| .{ .midi_port = .{ .index = k, .on = !(k < v.status.midi_ports.len and v.status.midi_ports[k].on) } },
+        .link => |on| .{ .link = on },
+        .link_start_stop => |on| .{ .link_start_stop = on },
         .update => |u| switch (u) {
             .check => .update_check,
             .install => .update_install,
