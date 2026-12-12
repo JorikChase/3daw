@@ -2073,7 +2073,7 @@ pub const View = struct {
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
-            .hist_node, .hist_seg, .hist_branch, .hist_btn, .hist_canvas => history_ui.pointerDown(v, target, x, clicks),
+            .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas => history_ui.pointerDown(v, target, x, clicks),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
@@ -2292,7 +2292,7 @@ pub const View = struct {
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (@import("patlib_ui.zig").scrolled(v, x, y, dy)) return; // D94 pattern list
         switch (v.hitTest(x, y)) { // R27 H3: the History timeline scrolls / zooms in time
-            .hist_node, .hist_seg, .hist_canvas, .hist_branch => if (history_ui.wheel(v, x, dx, dy, mods)) return,
+            .hist_node, .hist_seg, .hist_canvas, .hist_branch, .hist_link => if (history_ui.wheel(v, x, dx, dy, mods)) return,
             else => {},
         }
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom

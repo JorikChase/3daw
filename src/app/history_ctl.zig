@@ -74,6 +74,8 @@ pub fn afterSave(app: *App, path: []const u8, same_folder: bool, was_untitled: b
 /// with its own history up to now; both projects record the link.
 pub fn saveCopy(app: *App, path_in: []const u8) !void {
     const gpa = app.gpa;
+    // resolved once the folder exists (symlinked parents such as /var → /private/var)
+    Io.Dir.cwd().createDirPath(app.io, std.mem.trimEnd(u8, path_in, "/")) catch {};
     const path = try links_ctl.absPath(gpa, app.io, path_in);
     defer gpa.free(path);
     const here = try links_ctl.absPath(gpa, app.io, app.folder);

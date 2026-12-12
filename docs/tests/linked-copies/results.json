@@ -1,0 +1,267 @@
+{
+ "part": "linked-copies",
+ "date": "2026-12-11",
+ "passed": 37,
+ "total": 37,
+ "checks": [
+  {
+   "step": "1 save a copy",
+   "id": "copy.written.whole",
+   "pass": true,
+   "detail": "['history', 'media', 'project.json']"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "original.lists.copy",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'copy', 'name': 'Song copy', 'node': 8, 'other_node': 8, 'other_id': '1ea24aac97f75acda232e676151a09af', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/copies/Song copy.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "link.at.copy.point",
+   "pass": true,
+   "detail": "(8, 8)"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "branch.stub.too",
+   "pass": true,
+   "detail": "['Song', 'Song copy']"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "panel.link.marker",
+   "pass": true,
+   "detail": "{'history.link.0': 'Copy: Song copy'}"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "click.opens.copy",
+   "pass": true,
+   "detail": "/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/copies/Song copy.3daw"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "copy.knows.origin",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'origin', 'name': 'Song', 'node': 8, 'other_node': 8, 'other_id': '899b562110f026cd9af80d59bed25751', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/projects/Song.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "copy.has.history.to.copy.point",
+   "pass": true,
+   "detail": "(9, 9, 'Song copy')"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "copy.tempo.at.copy.point",
+   "pass": true,
+   "detail": "110"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "copy.undo.before.copy",
+   "pass": true,
+   "detail": "100"
+  },
+  {
+   "step": "1 save a copy",
+   "id": "link.opens.original",
+   "pass": true,
+   "detail": "/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/projects/Song.3daw"
+  },
+  {
+   "step": "2 move / edit",
+   "id": "copy.found.moved.original",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'origin', 'name': 'Song', 'node': 8, 'other_node': 8, 'other_id': '899b562110f026cd9af80d59bed25751', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/moved/deeper/Song.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "2 move / edit",
+   "id": "original.untouched.by.copy.edit",
+   "pass": true,
+   "detail": "130"
+  },
+  {
+   "step": "2 move / edit",
+   "id": "original.link.ok",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'copy', 'name': 'Song copy', 'node': 8, 'other_node': 8, 'other_id': '1ea24aac97f75acda232e676151a09af', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/copies/Song copy.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "3 delete / locate",
+   "id": "original.opens.whole",
+   "pass": true,
+   "detail": "(0, 7)"
+  },
+  {
+   "step": "3 delete / locate",
+   "id": "link.missing",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'copy', 'name': 'Song copy', 'node': 8, 'other_node': 8, 'other_id': '1ea24aac97f75acda232e676151a09af', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/copies/Song copy.3daw', 'missing': True, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "3 delete / locate",
+   "id": "panel.offers.locate",
+   "pass": true,
+   "detail": "Copy: Song copy (missing: Locate…)"
+  },
+  {
+   "step": "3 delete / locate",
+   "id": "locate.refuses.other.project",
+   "pass": true,
+   "detail": "history_link: NotThatProject"
+  },
+  {
+   "step": "3 delete / locate",
+   "id": "locate.restores.link",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'copy', 'name': 'Song copy', 'node': 8, 'other_node': 8, 'other_id': '1ea24aac97f75acda232e676151a09af', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/far/a/b/c/d/e/Song copy.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "3 delete / locate",
+   "id": "copy.back.link",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'origin', 'name': 'Song', 'node': 8, 'other_node': 8, 'other_id': '899b562110f026cd9af80d59bed25751', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/moved/deeper/Song.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "4 relink",
+   "id": "other.volume.mounted",
+   "pass": true,
+   "detail": "(0, 0, '')"
+  },
+  {
+   "step": "4 relink",
+   "id": "offline.after.move",
+   "pass": true,
+   "detail": "[('media/0001-kick.wav', 'missing'), ('media/0002-bass.wav', 'missing'), ('media/0003-pad.wav', 'missing')]"
+  },
+  {
+   "step": "4 relink",
+   "id": "one.locate.finds.folder",
+   "pass": true,
+   "detail": "[('media/0001-kick.wav', 'found', '/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/vol/Samples/old project/0001-kick.wav'), ('media/0002-bass.wav', 'found', '/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/vol/Samples/old project/renamed bass take.wav'), ('media/0003-pad.wav', 'found', '/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/vol/Samples/old project/0003-pad.wav')]"
+  },
+  {
+   "step": "4 relink",
+   "id": "renamed.found.by.hash",
+   "pass": true,
+   "detail": "{'media': 2, 'path': 'media/0002-bass.wav', 'history_only': False, 'state': 'found', 'found': '/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/vol/Samples/old project/renamed bass take.wav', 'by': 'hash', 'selected': 0, 'candidates': []}"
+  },
+  {
+   "step": "4 relink",
+   "id": "files.back.in.project",
+   "pass": true,
+   "detail": "['0001-kick.wav', '0002-bass.wav', '0003-pad.wav']"
+  },
+  {
+   "step": "4 relink",
+   "id": "one.step",
+   "pass": true,
+   "detail": "[{'id': 10, 'parent': 9, 'lane': 0, 'label': 'relink 3 media', 'time_ms': 1797020037538, 'silent': False, 'milestone': True}]"
+  },
+  {
+   "step": "4 relink",
+   "id": "undoable",
+   "pass": true,
+   "detail": "(7, 8)"
+  },
+  {
+   "step": "4 relink",
+   "id": "undo.redo.moves.over.it",
+   "pass": true,
+   "detail": "(9, 10)"
+  },
+  {
+   "step": "4 relink",
+   "id": "crash.offer",
+   "pass": true,
+   "detail": "{'name': 'Song', 'saved_ms': 1797020038703, 'undo_steps': 8, 'undo_dropped': 0}"
+  },
+  {
+   "step": "4 relink",
+   "id": "crash.recovered.with.relink",
+   "pass": true,
+   "detail": "('relink 3 media', 0)"
+  },
+  {
+   "step": "4 relink",
+   "id": "reopen.clean",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "4 relink",
+   "id": "reopen.step.kept",
+   "pass": true,
+   "detail": "relink step in the reopened history"
+  },
+  {
+   "step": "4b linked copy searched",
+   "id": "found.in.linked.copy",
+   "pass": true,
+   "detail": "{'media': 3, 'path': 'media/0003-pad.wav', 'history_only': False, 'state': 'found', 'found': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/far/a/b/c/d/e/Song copy.3daw/media/0003-pad.wav', 'by': 'hash', 'selected': 0, 'candidates': [{'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/far/a/b/c/d/e/Song copy.3daw/media/0003-pad.wav', 'by': 'hash', 'score': 15}]}"
+  },
+  {
+   "step": "5 folder moved whole",
+   "id": "nothing.missing",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "5 folder moved whole",
+   "id": "history.intact",
+   "pass": true,
+   "detail": "9"
+  },
+  {
+   "step": "5 folder moved whole",
+   "id": "copy.link.still.ok",
+   "pass": true,
+   "detail": "[{'index': 0, 'kind': 'copy', 'name': 'Song copy', 'node': 8, 'other_node': 8, 'other_id': '1ea24aac97f75acda232e676151a09af', 'path': '/private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/far/a/b/c/d/e/Song copy.3daw', 'missing': False, 'time_ms': 1797020025470}]"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Linked projects are searched first for missing media (4b): a copy holds the same files as its origin, so a file lost in one is usually restored from the other without asking.",
+  "A media replaced on purpose (D120 Replace) keeps its older path only in earlier steps; those are not listed as missing (the store holds one sound per media id, so the older file could not play separately anyway).",
+  "Undo carries media entries forward (appcore Core: media is append-only), so a jump back to a step leaves a silent 'outside change' node after the next move; the relink step stays the newest real step under it (checked by walking silent parents)."
+ ],
+ "shots": [
+  "01-original-history-panel.png",
+  "02-original-history-panel-window.png",
+  "03-copy-history-panel.png",
+  "04-copy-history-panel-window.png",
+  "05-copy-after-original-moved.png",
+  "06-copy-after-original-moved-window.png",
+  "07-original-copy-missing-greyed.png",
+  "08-original-copy-missing-greyed-window.png",
+  "09-original-copy-located.png",
+  "10-original-copy-located-window.png",
+  "11-relink-before.png",
+  "12-relink-before-window.png",
+  "13-relink-step-on-graph.png",
+  "14-relink-step-on-graph-window.png",
+  "15-folder-moved-whole.png",
+  "16-folder-moved-whole-window.png"
+ ],
+ "data": {
+  "ids": {
+   "original": "899b562110f026cd9af80d59bed25751",
+   "copy": "1ea24aac97f75acda232e676151a09af"
+  },
+  "moved_to_volume": [
+   "0001-kick.wav",
+   "0003-pad.wav",
+   "renamed bass take.wav"
+  ],
+  "wall_seconds": 30.6,
+  "app_log_tail": "mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\nwarning: 1 media file(s) missing in /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/moved/deeper/Song.3daw\ninfo: history: continued /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/moved/deeper/Song.3daw/history at step 10 of 11 (8 undo steps; 264 µs)\nwarning: missing: 1 audio file(s) and 0 plug-in(s) not found for /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/moved/deeper/Song.3daw\nwarning: 1 audio file(s) missing: searching…\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/work/moved/deeper/Song.3daw\n3DAW: MCP server at http://127.0.0.1:55550/mcp  (Ctrl-C to quit)\ninfo: missing: media 3 (media/0003-pad.wav) relinked from /private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/far/a/b/c/d/e/Song copy.3daw/media/0003-pad.wav\ninfo: missing: searched 15 file(s) in 9 folder(s): 1 relinked, 0 with several candidates, 0 still missing\ninfo: Found all missing audio files (1 relinked)\ninfo: job project_save started\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --offscreen --project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/elsewhere entirely/Song.3daw\ninfo: 3DAW 11dbc3d-20261211 starting; macOS 26.6.2; pid 55471\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.602 (build 602); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\ninfo: history: continued /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/elsewhere entirely/Song.3daw/history at step 11 of 12 (9 undo steps; 269 µs)\ninfo: links: Song copy now points back to /private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/elsewhere entirely/Song.3daw\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-linked-f5nt5uit/elsewhere entirely/Song.3daw\n3DAW: MCP server at http://127.0.0.1:55558/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

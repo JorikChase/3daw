@@ -146,7 +146,7 @@ def main():
         links = g.get("links", [])
         S.check(st, "copy.written.whole", all(os.path.exists(os.path.join(copy, p)) for p in ("project.json", "media/0001-kick.wav", "media/0003-pad.wav", "history/nodes.log", "history/refs.bin")),
                 sorted(os.listdir(copy)) if os.path.isdir(copy) else "missing")
-        S.check(st, "original.lists.copy", len(links) == 1 and links[0]["kind"] == "copy" and links[0]["path"] == os.path.realpath(copy) and not links[0]["missing"], links)
+        S.check(st, "original.lists.copy", len(links) == 1 and links[0]["kind"] == "copy" and os.path.realpath(links[0]["path"]) == os.path.realpath(copy) and not links[0]["missing"], links)
         S.check(st, "link.at.copy.point", len(links) == 1 and links[0]["node"] == g["head"], (links[0]["node"] if links else None, g["head"]))
         S.check(st, "branch.stub.too", any(b["kind"] == "copy" and b["name"] == "Song copy" for b in g["branches"]), [b["name"] for b in g["branches"]])
         orig_id, copy_id = g["project_id"], (links[0]["other_id"] if links else "")
@@ -163,7 +163,7 @@ def main():
         g = a.call("history_get")
         S.check(st, "click.opens.copy", status(a).get("folder", "").endswith("Song copy.3daw") and g.get("project_id") == copy_id, status(a).get("folder"))
         lk = g.get("links", [])
-        S.check(st, "copy.knows.origin", len(lk) == 1 and lk[0]["kind"] == "origin" and lk[0]["other_id"] == orig_id and lk[0]["path"] == os.path.realpath(song) and not lk[0]["missing"], lk)
+        S.check(st, "copy.knows.origin", len(lk) == 1 and lk[0]["kind"] == "origin" and lk[0]["other_id"] == orig_id and os.path.realpath(lk[0]["path"]) == os.path.realpath(song) and not lk[0]["missing"], lk)
         S.check(st, "copy.has.history.to.copy.point", g["nodes_total"] >= g0["nodes_total"] and g["current_name"] == "Song copy", (g["nodes_total"], g0["nodes_total"], g["current_name"]))
         S.check(st, "copy.tempo.at.copy.point", a.call("project_get")["tempo_bpm"] == 110, a.call("project_get")["tempo_bpm"])
         panel_shot(S, a, "copy-history-panel")
@@ -238,6 +238,11 @@ def main():
             shutil.copy2(os.path.join(song2, "media", n), os.path.join(dest, to))
             os.remove(os.path.join(song2, "media", n))
         S.data["moved_to_volume"] = sorted(os.listdir(dest))
+        # the linked copy has the same media and is searched first (4b checks that): parked
+        # where no search goes, so this scenario is the other volume alone
+        parked = os.path.join(scratch, ".parked", "Song copy.3daw")
+        os.makedirs(os.path.dirname(parked))
+        shutil.move(far, parked)
         a = App(S, home, song2)
         mm = a.call("media_missing", op="list")
         wait_for(lambda: not a.call("media_missing", op="list")["searching"], 30)
@@ -285,6 +290,18 @@ def main():
         S.check(st, "reopen.step.kept", any(n["label"] == "relink 3 media" for n in g["nodes"]), "relink step in the reopened history")
         a.quit()
 
+        # ================= 4b. a file lost again: the automatic search finds it in the linked copy
+        st = "4b linked copy searched"
+        shutil.move(parked, far)
+        os.remove(os.path.join(song2, "media", "0003-pad.wav"))
+        a = App(S, home, song2)
+        wait_for(lambda: not a.call("media_missing", op="list")["searching"], 30)
+        mm = a.call("media_missing", op="list")
+        pad = next((x for x in mm["media"] if "pad" in x["path"]), {})
+        S.check(st, "found.in.linked.copy", pad.get("state") == "found" and "Song copy.3daw" in pad.get("found", "") and not mm["offline"], pad)
+        a.call("project_save", path=song2)
+        a.quit()
+
         # ================= 5. the project folder moves as a whole
         st = "5 folder moved whole"
         song3 = os.path.join(scratch, "elsewhere entirely", "Song.3daw")
@@ -323,7 +340,18 @@ def main():
         "Moving, deleting or editing either never breaks the other. Relinking (D133) restores every reference of a media file, finds the rest of a moved folder "
         "from one Locate, and is one undoable step on the history graph that survives a crash, save and reopen. "
         "Runs `--offscreen` (the window is never shown or activated) because `--headless` has no renderer for the History panel shots.",
-        [])
+        [
+            "Linked projects are searched first for missing media (4b): a copy holds the same files as its origin, so a file lost in one is usually restored from the other without asking.",
+            "A media replaced on purpose (D120 Replace) keeps its older path only in earlier steps; those are not listed as missing (the store holds one sound per media id, so the older file could not play separately anyway).",
+            "Undo carries media entries forward (appcore Core: media is append-only), so a jump back to a step leaves a silent 'outside change' node after the next move; the relink step stays the newest real step under it (checked by walking silent parents).",
+        ],
+        notes=[
+            "Design: the project id and the links live in the history's refs.bin (a trailing section older builds skip, refs version unchanged); Save a Copy writes the copy's whole history from memory (persist.writeCopy: every node, hot object and segment, its own id, the copy's branch current, one origin link), never through the live history writer.",
+            "Links remember the other project's id, the step on both sides and its last known absolute path. Opening a project checks each link: one that moved is searched for by id (around its last place and around this project, the recent project folder, ~/Music, ~/Desktop, ~/Documents); one that is there learns this project's current path (its refs are rewritten only when no 3DAW holds its history lock).",
+            "D133: clips, take lanes, freezes and sampler zones name media by id, so one relinked entry serves all of them. History.mediaEver reads every step's ops for media entries: media only earlier steps use are loaded on open when present, listed as missing when not. Locate keeps the project path, so every step and checkpoint naming it resolves again.",
+            "Unit/app tests: core meta link round trip + v2 compatibility, Tree.mediaEver (removed and replaced media); tests/app/flow.zig `app D132` (copy, edit, move both, delete both, Locate refusing another project, back-links) and `app D133` (clip + take lane + freeze + sampler zone + history-only media, one Locate restores the moved folder incl. a renamed file, one step, undo/redo, jump to the history-only step, crash recovery, save/reopen, whole folder moved).",
+            "Follow-up: Save As still copies only the current media into the new folder; media used only by earlier steps stay behind in the old folder (Save a Copy copies them).",
+        ])
 
 
 if __name__ == "__main__":

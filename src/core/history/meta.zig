@@ -313,7 +313,7 @@ const link_magic = [4]u8{ 'L', 'N', 'K', '1' };
 /// A project id from anything unique enough (time, a counter, an address): 16 bytes of hash.
 pub fn makeId(seed: []const u8) ProjectId {
     const S = struct {
-        var counter: std.atomic.Value(u64) = .init(0);
+        var counter: std.atomic.Value(u32) = .init(0);
     };
     var h = std.crypto.hash.Blake3.init(.{});
     h.update(seed);

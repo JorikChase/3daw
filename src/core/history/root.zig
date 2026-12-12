@@ -249,7 +249,13 @@ pub const History = struct {
     pub fn ensureId(h: *History) void {
         if (!std.mem.eql(u8, &h.meta.id, &meta.no_id)) return;
         var seed: [64]u8 = undefined;
-        const s = std.fmt.bufPrint(&seed, "{d}:{x}:{s}", .{ h.now(), @intFromPtr(h), h.project_name.slice() }) catch &seed;
+        // no clock read here (a step's time must not depend on when the id was made)
+        const t0: i64 = if (h.tree) |t| (if (t.nodes.items.len > 0) t.nodes.items[0].time_ms else 0) else 0;
+        var nonce: u64 = 0;
+        if (comptime @import("builtin").os.tag.isDarwin()) {
+            std.c.arc4random_buf(std.mem.asBytes(&nonce), @sizeOf(u64));
+        }
+        const s = std.fmt.bufPrint(&seed, "{d}:{x}:{x}:{s}", .{ t0, @intFromPtr(h), nonce, h.project_name.slice() }) catch &seed;
         h.meta.id = meta.makeId(s);
     }
 
