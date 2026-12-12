@@ -13,7 +13,7 @@
 const std = @import("std");
 const core = @import("core");
 
-pub const Kind = enum { none, eq8, utility, compressor, glue, delay, reverb, limiter, saturator, midi_pitch, midi_note_length, cabinet };
+pub const Kind = enum { none, eq8, utility, compressor, glue, delay, reverb, limiter, saturator, midi_pitch, midi_note_length, cabinet, auto_filter };
 
 pub fn kindOf(tag: []const u8) Kind {
     if (std.mem.eql(u8, tag, "Eq8")) return .eq8;
@@ -27,6 +27,7 @@ pub fn kindOf(tag: []const u8) Kind {
     if (std.mem.eql(u8, tag, "Limiter")) return .limiter;
     if (std.mem.eql(u8, tag, "Saturator")) return .saturator;
     if (std.mem.eql(u8, tag, "Cabinet")) return .cabinet; // D100 live-devices
+    if (std.mem.eql(u8, tag, "AutoFilter")) return .auto_filter; // D100 round 6
     // D100: Live MIDI effects kept as placeholders that the engine also plays
     if (std.mem.eql(u8, tag, "MidiPitcher")) return .midi_pitch;
     if (std.mem.eql(u8, tag, "MidiNoteLength")) return .midi_note_length;
@@ -49,6 +50,8 @@ pub const Builtin = struct {
     gain: f64 = 1,
     legacy_gain: f64 = 0,
     legacy_mode: bool = false,
+    /// Auto Filter: its LFO's switch (`Lfo/IsOn`).
+    lfo_on: bool = false,
     balance: f64 = 0,
     mute: bool = false,
     phase: bool = false,
@@ -104,7 +107,9 @@ pub fn field(b: *Builtin, rel: []const []const u8, value: ?[]const u8) void {
                 if (eq(f, "IsOn")) bd.on = yes(value) else if (eq(f, "Mode")) bd.mode = @intFromFloat(num(value)) else if (eq(f, "Freq")) bd.freq = num(value) else if (eq(f, "Gain")) bd.gain = num(value) else if (eq(f, "Q")) bd.q = num(value);
             }
         },
-        .compressor, .glue, .delay, .reverb, .limiter, .saturator, .midi_pitch, .midi_note_length, .cabinet => {
+        .compressor, .glue, .delay, .reverb, .limiter, .saturator, .midi_pitch, .midi_note_length, .cabinet, .auto_filter => {
+            if (b.kind == .auto_filter and R == 1 and eq(rel[0], "LegacyMode")) b.legacy_mode = yes(value);
+            if (b.kind == .auto_filter and R == 3 and eq(rel[0], "Lfo") and eq(rel[1], "IsOn") and eq(rel[2], "Manual")) b.lfo_on = yes(value);
             if ((b.kind == .compressor or b.kind == .glue) and R >= 3 and eq(rel[0], "SideChain")) {
                 if (R == 3 and eq(rel[1], "OnOff") and eq(rel[2], "Manual")) b.sc_on = yes(value);
                 if (R == 3 and eq(rel[1], "DryWet") and eq(rel[2], "Manual")) b.sc_mix = num(value);
@@ -490,6 +495,50 @@ pub fn deviceKind(k: Kind) ?core.project.DeviceKind {
     };
 }
 
+/// D100 round 6: Live 12's Auto Filter (Clean circuit) as 3DAW EQ bands, measured on Live 12.2.7
+/// (docs/tests/render-parity/report.md §3h, R5lab A02–A13). Each 12 dB/oct stage is a 2-pole state
+/// variable filter at f = 440·2^((Cutoff − 69)/12) Hz with Q = 0.5 at Resonance 0 (1.45 at 0.5:
+/// Q = 0.5·e^(2.128·Res)); 24 dB/oct is two identical stages. Low/high pass and notch are the
+/// standard sections (EQ high cut / low cut at 12 dB/oct, notch, with that Q); band pass peaks at Q
+/// (−6.02 dB at Resonance 0), so its stages are EQ band passes (0 dB peak) plus 20·log10(Q) dB each
+/// of output gain. Live's sections are prewarped bilinear (TPT) state-variable filters: at
+/// Resonance 0 they match it within 0.3 dB (median 0.005 dB) wherever Live is above −60 dB, 30 Hz
+/// to 16 kHz; at Resonance 0.5 the resonant peak is 1.3 dB off. Morph, the other circuits, Drive,
+/// the LFO and the envelope follower are not modelled.
+pub const AutoFilterFit = struct {
+    bands: [2]core.project.EqBand = @splat(.{}),
+    n: u8 = 0,
+    out_gain_db: f32 = 0,
+    /// The setting is one the fit does not follow (reported; the device still maps statically).
+    loss: ?[]const u8 = null,
+};
+
+pub fn autoFilterFit(b: *const Builtin) ?AutoFilterFit {
+    if (b.legacy_mode) return null;
+    const ty: i64 = @intFromFloat(b.get("FilterType") orelse 0);
+    if (ty < 0 or ty > 3) return null; // Morph: not measured
+    const steep = (b.get("Slope") orelse 0) >= 0.5;
+    const cut = b.get("Cutoff") orelse 69;
+    const res = std.math.clamp(b.get("Resonance") orelse 0, 0, 1.25);
+    const f: f32 = @floatCast(std.math.clamp(440 * std.math.pow(f64, 2, (cut - 69) / 12), 10, 22_000));
+    const q: f32 = @floatCast(0.5 * @exp(2.128 * res));
+    var o: AutoFilterFit = .{ .n = if (steep) 2 else 1 };
+    const kind: core.project.EqBandKind = switch (ty) {
+        0 => .high_cut,
+        1 => .low_cut,
+        2 => .band_pass,
+        else => .notch,
+    };
+    for (o.bands[0..o.n]) |*bd| bd.* = .{ .on = true, .kind = kind, .freq_hz = f, .q = q, .slope_db = 12 };
+    if (ty == 2) o.out_gain_db = @as(f32, @floatFromInt(o.n)) * 20 * std.math.log10(q);
+    const circuit = if (ty <= 1) b.get("CircuitLpHp") orelse 0 else b.get("CircuitBpNoMo") orelse 0;
+    if (circuit != 0) o.loss = "a non-Clean circuit (played as Clean)";
+    if ((b.get("Drive") orelse 0) > 0) o.loss = "Drive";
+    if (b.lfo_on and (b.get("LfoAmount") orelse 0) != 0) o.loss = "its LFO (the cutoff stays at its knob value)";
+    if ((b.get("EnvelopeAmount") orelse 0) != 0) o.loss = "its envelope follower";
+    return o;
+}
+
 /// Utility's level in dB (−150 = silence).
 pub fn utilityDb(b: *const Builtin) f32 {
     if (b.legacy_mode) return @floatCast(std.math.clamp(b.legacy_gain, -150, 35));
@@ -634,4 +683,37 @@ test "D100: sidechain sources" {
     try testing.expectEqualStrings("PostFxOut", a[1]);
     try testing.expect(sidechainSource("AudioIn/External/S0") == null);
     try testing.expect(sidechainSource("AudioIn/None") == null);
+}
+
+test "D100 round 6: Auto Filter settings become Live's measured filter as EQ bands" {
+    // P5's Auto Filter: band pass 24 dB/oct at Cutoff 75.35, Resonance 0, LFO on
+    var a: Builtin = .{ .kind = kindOf("AutoFilter") };
+    for ([_][]const []const u8{ &.{ "FilterType", "Manual" }, &.{ "Slope", "Manual" }, &.{ "Cutoff", "Manual" }, &.{ "Resonance", "Manual" }, &.{ "LfoAmount", "Manual" }, &.{ "Lfo", "IsOn", "Manual" } }, [_][]const u8{ "2", "true", "75.3475952", "0", "12.86", "true" }) |rel, v| field(&a, rel, v);
+    const f = autoFilterFit(&a).?;
+    try testing.expectEqual(@as(u8, 2), f.n);
+    for (f.bands[0..2]) |b| {
+        try testing.expectEqual(core.project.EqBandKind.band_pass, b.kind);
+        try testing.expectApproxEqAbs(@as(f32, 634.4), b.freq_hz, 0.5);
+        try testing.expectApproxEqAbs(@as(f32, 0.5), b.q, 1e-6);
+    }
+    // two band passes peaking at Q = 0.5: Live's −12.04 dB at the cutoff
+    try testing.expectApproxEqAbs(@as(f32, -12.04), f.out_gain_db, 0.01);
+    try testing.expect(f.loss != null); // the LFO is reported, not followed
+    // low pass 12 dB/oct at Resonance 0.5: one high cut, Q 1.45
+    var l: Builtin = .{ .kind = kindOf("AutoFilter") };
+    for ([_][]const []const u8{ &.{ "FilterType", "Manual" }, &.{ "Slope", "Manual" }, &.{ "Resonance", "Manual" } }, [_][]const u8{ "0", "false", "0.5" }) |rel, v| field(&l, rel, v);
+    const g = autoFilterFit(&l).?;
+    try testing.expectEqual(@as(u8, 1), g.n);
+    try testing.expectEqual(core.project.EqBandKind.high_cut, g.bands[0].kind);
+    try testing.expectEqual(@as(u8, 12), g.bands[0].slope_db);
+    try testing.expectApproxEqAbs(@as(f32, 1.449), g.bands[0].q, 0.005);
+    try testing.expectEqual(@as(f32, 0), g.out_gain_db);
+    try testing.expect(g.loss == null);
+    // Morph and the legacy device stay placeholders
+    var m: Builtin = .{ .kind = kindOf("AutoFilter") };
+    field(&m, &.{ "FilterType", "Manual" }, "4");
+    try testing.expect(autoFilterFit(&m) == null);
+    var o: Builtin = .{ .kind = kindOf("AutoFilter") };
+    field(&o, &.{"LegacyMode"}, "true");
+    try testing.expect(autoFilterFit(&o) == null);
 }

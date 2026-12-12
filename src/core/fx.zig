@@ -403,7 +403,8 @@ const width_specs = [_]Spec{
 
 // ---- Native instruments (docs/instruments.md)
 
-pub const filter_types = [_][]const u8{ "Off", "LP 12", "LP 24 Ladder", "HP 12", "BP 12" };
+/// 5–7 (D100 round 6): Live Simpler's 24 dB/oct modes, two identical 12 dB state-variable stages.
+pub const filter_types = [_][]const u8{ "Off", "LP 12", "LP 24 Ladder", "HP 12", "BP 12", "LP 24", "HP 24", "BP 24" };
 
 pub const sampler = struct {
     pub const volume = 0;
@@ -455,7 +456,7 @@ const sampler_specs = [_]Spec{
     .{ .name = "Sustain", .unit = "%", .min = 0, .max = 1, .def = 1 },
     .{ .name = "Release", .unit = "ms", .min = 1, .max = 20000, .def = 120, .scale = .log },
     .{ .name = "Vel > Amp", .unit = "%", .min = 0, .max = 1, .def = 0.7 },
-    .{ .name = "Filter", .min = 0, .max = 4, .def = 0, .scale = .choice, .choices = &filter_types },
+    .{ .name = "Filter", .min = 0, .max = filter_types.len - 1, .def = 0, .scale = .choice, .choices = &filter_types },
     .{ .name = "Cutoff", .unit = "Hz", .min = 20, .max = 20000, .def = 8000, .scale = .log },
     .{ .name = "Resonance", .unit = "%", .min = 0, .max = 1, .def = 0.15 },
     .{ .name = "Filter Env", .unit = "oct", .min = -8, .max = 8, .def = 0 },

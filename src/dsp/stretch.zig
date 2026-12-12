@@ -387,6 +387,33 @@ pub fn onsetIndex(on: []const f64, y: f64) usize {
 /// high-frequency (first-difference) energy over 256-frame blocks, ≥ ~50 ms apart, refined to the
 /// first sample of the rise. Caller frees.
 pub fn detectOnsets(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate: f64) ![]f64 {
+    return detectImpl(gpa, l, r, rate, 0.0005, null);
+}
+
+/// Beats-mode onsets, calibrated on Live 12.2.7 (D100 round 6, docs/tests/render-parity §3h):
+/// the same rise detector, but (a) a candidate needs its broadband level to rise by at least
+/// `live_rise_db` from the 30 ms before to the 10 ms after it: Live slices no sustained tone
+/// (an 808's cycles, a piano's beating decay) where the first-difference energy alone pulses
+/// with every period; (b) the slice starts 1 ms before the attack (Live: 35–48 samples at
+/// 48 kHz on noise bursts), or at the last silent sample when the attack rises out of digital
+/// silence (Live puts such a click exactly on its warped time). Caller frees.
+pub fn detectOnsetsLive(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate: f64) ![]f64 {
+    return detectImpl(gpa, l, r, rate, 0.001, live_rise_db);
+}
+
+/// `detectOnsetsLive`: least broadband level rise (dB, 10 ms after vs 30 ms before) of an onset.
+pub const live_rise_db: f64 = 3;
+
+fn levelDb(l: []const f32, r: []const f32, a: usize, b: usize) f64 {
+    var e: f64 = 0;
+    for (a..b) |i| {
+        const x = 0.5 * (l[i] + r[i]);
+        e += x * x;
+    }
+    return 10 * std.math.log10(e / @as(f64, @floatFromInt(@max(1, b - a))) + 1e-12);
+}
+
+fn detectImpl(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate: f64, pre_s: f64, rise_db: ?f64) ![]f64 {
     const block = 256;
     const nb = l.len / block;
     var out: std.ArrayList(f64) = .empty;
@@ -425,9 +452,25 @@ pub fn detectOnsets(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate
             at = i - 1;
             break;
         };
+        if (rise_db) |rd| {
+            const w_pre: usize = @intFromFloat(0.03 * rate);
+            const w_post: usize = @intFromFloat(0.01 * rate);
+            const post_end = @min(l.len, at + w_post);
+            if (post_end > at) {
+                const rise = levelDb(l, r, at, post_end) - levelDb(l, r, at -| w_pre, @max(at, 1));
+                if (rise < rd) continue;
+            }
+        }
         // a short pre-roll so the segment owns the very first sample of the attack
-        const pre: usize = @intFromFloat(@round(0.0005 * rate));
-        const at_pre: f64 = @floatFromInt(at -| pre);
+        const pre: usize = @intFromFloat(@round(pre_s * rate));
+        var at_pre: f64 = @floatFromInt(at -| pre);
+        if (rise_db != null) {
+            // Live: an attack out of digital silence starts its slice at the last silent sample
+            // (round 3: clicks land exactly on their warped time); otherwise 1 ms before it
+            var j = at;
+            while (j > 0 and at - j < pre and @abs(0.5 * (l[j] + r[j])) > 1e-7) j -= 1;
+            if (@abs(0.5 * (l[j] + r[j])) <= 1e-7) at_pre = @floatFromInt(j);
+        }
         if (at_pre <= out.items[out.items.len - 1]) continue;
         try out.append(gpa, at_pre);
         last = b;

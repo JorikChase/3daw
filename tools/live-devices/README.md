@@ -22,6 +22,7 @@ zig build-exe -O ReleaseFast --dep eq --dep wav -Mroot=tools/live-devices/eqfit.
 | `eqfit` | fits 3DAW EQ bands to a measured response; `eqfit apply` runs them over a file |
 | `r5lab.py` | round 5 test set (report §3f): Simpler key/slope/Time < Key/Vol < Vel/filter tests, Operator routing (weak modulation), Tone, Time and slopes, Auto Filter types/cutoffs/LFO, Corpus one control at a time; one `.als` read by both Live and 3DAW |
 | `r5live.py` | the Live side of that pass as `live_eval_python` snippets, each guarded by the set-path and Main = −inf checks |
+| `r6beats.py` | round 6 Beats probe set (report §3h): noise bursts with known attacks at ×0.5/0.85/1.4 in every Transient Loop Mode, and parity media with a quiet 18.5–21 kHz "HF marker" band so sustained tones can be tracked; run its Live side with `r5live.py`'s guards (scratch set path, Main −inf, Post Mixer stems) |
 
 ## Rendering in Live, safely
 
