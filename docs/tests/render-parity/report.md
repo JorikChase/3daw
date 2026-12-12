@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet** (still true after rounds 2–5, the device round and round 5's Live pass, §3b–§3g; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after rounds 2–6, the device round and round 5's Live pass, §3b–§3h; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -589,6 +589,129 @@ known. It is not a 3DAW engine difference.
 - **Lag:** P4 T01 −4.1 samples, P3 T01/P4 Main −1.0 sample (3DAW early). Not traced yet. The
   Simpler and Operator tests line up within 0.3 samples, so it is not the MIDI note onset.
 
+## 3h. Round 6 (branch `claude/render-parity-6-0c9f15`): Beats, Auto Filter, Simpler filter and slopes, Operator Time
+
+Most of this round was offline: round 5's Live stems for P1–P5 and R5lab (§3g) were compared again,
+and the laws were fitted on them. Live was driven once, for Beats. Before = main at `2be719c`,
+after = this branch. All numbers are `parity cmp` (aligned, clipped to 24 bit); "lag 0" means the
+null without alignment (the aligner picks a whole period off on pure sines).
+
+**Live pass (2026-12-12, 22:55–22:57).** One thread, Live in the background (`open -g`). Live
+had round 5's own P5 scratch copy open, stopped, nothing to undo. Opening the probe set raised
+"Save changes to "P5"?"; it was answered Don't Save (button 0). The probe set was then read back
+as loaded, and Main was set to −inf and read back before anything else. Then 14 stems were
+recorded at Post Mixer, monitoring Off, metronome off (18 beats). The set keeps its two return
+tracks and every track's two sends. The recordings went into the scratch project's own
+`Samples/Recorded`, so no Live Recordings temp folder was created. Live was left stopped on the
+scratch set, Main −inf, no dialog.
+
+- **R6beats** (`tools/live-devices/r6beats.py`): one warped Beats clip per track (Transients),
+  tempo 120.
+  - **Noise bursts** (attacks at exactly 0, 0.7 and 1.5 s, τ = 0.25 s), at ×0.5 in all three
+    loop modes, ×0.85, ×1.4, and with Envelope 50. Noise makes the played source position
+    trackable sample by sample (forward and reversed reads, crossfade gains by least squares).
+  - **"HF-marked" notes**: P2's slowed piano notes and P5's 808, with a quiet 18.5–21 kHz noise
+    band added. The band carries no transients and makes sustained tones trackable. It does not
+    change Live's slicing: the marked D#5 note matches P2's own Live render to −56…−70 dB for
+    the first 6 s.
+
+### What the measurements showed, and the fixes (in order of impact)
+
+| finding | measured in Live | 3DAW now |
+|---|---|---|
+| **Beats: no slices in sustained tones** (P5 T19, P2) | Live puts no transient inside an 808's sustain or a piano's beating decay. Our first-difference detector fired on every 808 cycle (every ~2 000 samples) and on piano decays (E0 p at 6 s). | `stretch.detectOnsetsLive` (Beats only): a candidate also needs a ≥ 3 dB broadband level rise (10 ms after vs 30 ms before). The pv/hq modes keep `detectOnsets`. |
+| **Beats: slice placement and joins** | A slice's onset plays at its own warped time. The onset sits 35–48 samples before the attack on the noise bursts. The next slice fades in **linearly over the 12 ms before** that time, reading the source just ahead of its onset, while the current slice fades out (equal gain). | Placement = warped time of the onset (the round 3 transient anchoring is gone); join 12 ms before. The detector's pre-roll is 1 ms, or 0 when the attack rises out of digital silence: round 3's clicks still land exactly on their warped time (`tests.zig` D100 Beats test, updated). |
+| **Beats: loop turns** | Back-and-forth and Loop Forward share two turn points per slice. The upper one sits ~23 ms before the slice end (838–1 374 samples on the bursts, 3 645 on a piano note). The lower one sits ~15 ms below the slice midpoint (−3…−1 131 samples). Each turn is a **16 ms linear crossfade that starts at the turn**: the outgoing read runs on past it. Loop Forward jumps from the upper to the lower point. Reversed reads are not a clean sample reversal (−9 dB on noise at the best sub-sample offset). | Ping-pong/jump between `turn_hi` 23 ms and `turn_lo` 15 ms, 16 ms linear turn fades. The exact turn points are not content-symmetric and not energy minima, so their rule is still open (±30 %). |
+| **Auto Filter** (P5 T08, R5lab A02–A13) | Live 12's Auto Filter (Clean) is a prewarped 2-pole state-variable filter. Cutoff = 440·2^((c − 69)/12) Hz; Q = 0.5 at Resonance 0 and 1.45 at 0.5 (Q = 0.5·e^(2.128·Res)). 24 dB/oct is two identical stages; band pass peaks at Q (−6.02 dB per stage at Res 0). Fits within 0.3 dB at Res 0 (median 0.005 dB); 1.3 dB off at the Res 0.5 peak. | Imported as a 3DAW EQ: high/low cut at 12 dB/oct, notch or band pass per stage, with that Q, plus 20·log10(Q) dB per band-pass stage as output gain (`als_devices.autoFilterFit`). Morph and the legacy device stay placeholders. Drive, other circuits, the LFO and the envelope follower are reported, not modelled. |
+| **Simpler filter resonance** (R5lab S13–S25) | TPT SVF with k = 1/Q = 2 − 2.03·Res^0.393: Q 0.5 / 1.357 / ≈18 at Res 0 / 0.3 / 0.9. The 24 dB modes are two identical stages, k = 2 − 1.605·Res^0.393 (Q 1.0 at 0.3), not a ladder. | `inst.liveSvfK` on Live-mode voices. New sampler filter types LP/HP/BP 24 (two SVF stages); Simpler imports use them. |
+| **Simpler slopes ±0.5** (S03/S05) | An intermediate slope s is the mix (1 − \|s\|)·straight + \|s\|·the full ±1 curve, within 0.02 at every point of attack, decay and release. | `Adsr.bend` |
+| **Operator Time** (O30–O32; P4's Operator has 4 %) | Every envelope time × 2^(0.03·Time %): ×0.352 at −50 %, ×2.83 at +50 % (attack and decay alike, both keys). | imported into the FM synth's Time |
+
+R5lab, Live vs 3DAW null (dB), before → after:
+- S03 / S05 (slopes ∓0.5): −15.7 / −15.7 → **−42.3 / −42.5**.
+- S13 LP12 −8.2 → **−55.9**; S14 LP24 −10.2 → −28.6; S15 HP12 −16.1 → −50.0; S16 HP24 −12.3 →
+  −34.6; S17 BP12 −8.0 → −53.9; S18 BP24 −1.8 → −28.6.
+- S21 / S22 (LP12 at 250 Hz / 4 kHz) −8.3 → −56.1 / −54.3; S24 (Res 0.9) −3.1 → −32.7; S25
+  (key tracking) −8.2 → −52.6.
+- O30 / O32 (Time −50 / +50 %, lag 0): +3.9 / −0.7 → **−29.6 / −29.9**.
+- Auto Filter:
+  - A02 LP24 +18.9 → **−35.4**; A03 HP24 −6.3 → −48.9; A04 BP24 (P5's type) +25.7 → −23.5;
+    A05 notch −6.9 → −45.1.
+  - A07 BP12 +16.6 → −14.7; A08 LP12 +16.8 → −32.8; A09 BP24 at cutoff 50 +32.5 → −33.4;
+    A10 at 100 +19.7 → −12.2; A11 at 120 +16.3 → −2.6 (near Nyquist our EQ's matched design
+    leaves the bilinear curve).
+  - A12 / A13 (Res 0.5) +12.6 / +10.9 → −17.9 / −18.8.
+  - A01 / A14 (LFO on) +25 → −2.9 / −1.2; their level is right now (ΔLUFS +27 → −1.1).
+
+R6beats, null (corr), before → after:
+- Noise bursts: ×0.85 +1.0 (0.36) → −2.0 (**0.68**); ×1.4 +1.1 (0.34) → −1.5 (**0.64**).
+- At ×0.5 (all loop modes) no change (corr 0.31–0.34). On noise, the turn points, the reversed
+  read and the joins all have to be sample-exact.
+- Marked notes: unchanged (−21…−35 dB) except the 808 (−20.5 → −22.3). Their residual is the
+  attack onset, below.
+
+### Effect on the parity sets (round 5's Live stems; before = `2be719c`, after = this branch)
+
+| | stem | before | after |
+|---|---|---|---|
+| P1 | Main | −61.82 dB, corr 1.0000 | unchanged |
+| P2 | T11 (Beats, looped) | −46.09 | −46.90 |
+| P2 | T12 / T13 / T15 | corr 0.657 / 0.399 / 0.107 | corr 0.687 / 0.495 / 0.174 |
+| P2 | T17 / T18 | corr 0.507 / 0.806 | corr **0.376 / 0.767** (worse, see below) |
+| P2 | Main | null +1.82, corr 0.2467, ΔLUFS +0.14 | null +1.88, corr 0.2350, ΔLUFS +0.00 |
+| P3 | Main | −17.47, corr 0.9911 | unchanged |
+| P4 | T03 Operator | −16.29, corr 0.9894 | **−18.64**, corr 0.9946 |
+| P4 | Main | −9.14, corr 0.9394, ΔLUFS +0.24 | **−9.39**, corr 0.9432, ΔLUFS +0.31 |
+| P5 | T19 (808, Beats) | null +3.27, corr 0.0036 | null **−12.34**, corr **0.9709** |
+| P5 | T08 (Auto Filter, LFO on) | +18.07, ΔLUFS +18.59 | +2.81, ΔLUFS **−0.33** |
+| P5 | T01 group | +8.42, ΔLUFS +9.27 | +6.65, ΔLUFS +6.85 |
+| P5 | Main | null +3.55, **corr 0.0204**, ΔLUFS +1.44 | null **−7.08**, **corr 0.9093**, ΔLUFS +1.08 |
+
+**P2 is about flat, and the reason is now clear.** Of P2's Beats residual, 75–100 % per track sits
+in a few low piano notes (E0, F#1, F#4) played off natural speed. Each of those clips nulls at
++2…+5 dB: a single misplaced attack onset shifts the whole rest of the note. Live's onsets, read
+from the d offsets of its forward-playing slices:
+
+| note (44.1 kHz frames) | E0 p | F#1 f | F#1 ff | E0 f | C2 p |
+|---|---|---|---|---|---|
+| Live | 446 | 480 | 1 028 | 870 | 596 |
+| 3DAW | 746 | 750 | none | none | none |
+
+Live also finds a few onsets inside the decays of the higher notes (F#4 p, D6, G#5 ff) that we
+don't. No simple rule fits Live's positions from these points: not "quietest point before the
+transient", not the largest level jump in 32-sample blocks. T17 got worse because the new joins
+expose our wrong F#4 p onset more than the old 0.4 ms join did.
+
+### Not done (in order of impact)
+
+1. **Beats attack onsets on piano notes** (P2 Main).
+   - Next: a Live probe with all ~60 Core Library piano samples at ×1.5 (no loops, so every
+     slice start reads off directly), to fit a detector on many points.
+   - Then the exact turn-point rule, and Live's reversed-read interpolation.
+2. **Operator Tone** (O20–O24 still +1.4…+3 dB).
+   - Not an output filter: at low Tone the carrier keeps its level while the sidebands fall
+     with the key.
+   - Not a one-pole on the modulation either: tried and reverted, because it brightened key
+     36 and cost O31 6 dB.
+3. **Reverb wet level**: P5 T03 (Reverb only, 93 % wet) is 16–19 dB louder in 3DAW all the way
+   through. This drives P5 T01's +6.9 LU. It is outside this round's list, but it is the next
+   biggest P5 term.
+4. **Auto Filter LFO** (P5 T08 now has the right level, but its LFO is Type 5 with sync; the
+   static cutoff gives corr 0.04). Morph is not measured.
+5. **Corpus and Collision**: not modelled. P4 T04 (Collision, −41 dBFS rms) is ~5 % of P4 Main's
+   energy, and P5's Corpus tracks are 15–30 dB under P5 Main. Both are physical models that need
+   their own probe set (C01–C37 are recorded for Corpus).
+6. **Operator routings** 0, 2, 3, 6 and 10: O00–O06 null at −17…−19 dB, about the same as the
+   known routings (O01), so the routing is not the main residual there.
+7. **The 1–4 sample lead.** `parity cmp` aligns before it nulls, so it costs the stems nothing;
+   it only matters in sums.
+   - P2's plain audio is at lag 0. The lead shows on MP3/M4A media (P5 T06 −1.3, P3 T01 −1.0)
+     and on P4's device chains (T01 −4.1).
+   - That points at the MP3/AAC decoder padding and at a device in P4's rack (EQ Eight / Glue
+     / Reverb), not at the note onset. Not traced further.
+8. **Simpler**: notch (imported open), Morph and the velocity → cutoff law (S26 still +0.2 dB,
+   ΔLUFS −11).
+
 ## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
 
 1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
@@ -736,6 +859,7 @@ In order of how much of Jorik's material each item blocks:
 - **Round 5 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 996/1011 passed, 15 skipped, 0 failed.
 - **Round 5 Live pass suite (capped, `zig build test`, deps symlinked, main a0d124a merged):** 107/107 steps, 1047/1063 passed, 16 skipped, 0 failed.
 - **Round 5 Live pass (§3g):** Live's own recordings of this pass are in `~/Music/Ableton/Live Recordings/2026-12-12 …` (temp projects of the scratch sets). They were not moved or deleted: Jorik decides about his Music folder. Live was left on the P5 scratch copy, stopped, with nothing to undo (unmodified).
+- **Round 6 suite (capped, `zig build test`, `src/ui/deps` symlinked):** 103/105 steps, 1040/1065 passed, 24 skipped, 1 failed: `installed: .als plug-ins load with the settings saved in Live` (the JUCE host returns `FormatUnavailable` loading Jorik's installed VST3/AU, as in rounds 1–2; no changed code involved). The Beats onset test (`tests.zig`) was updated to round 6's placement and passes.
 - **Round 5, Live:** nothing played or recorded. Every contact was a read (set path, transport, dialog, Main) except opening the scratch R5lab set in the background; Live then stopped answering while the disk was full. Later Jorik's own set was open again and was left alone.
 
 ## 7. Reproduce

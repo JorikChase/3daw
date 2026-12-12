@@ -395,7 +395,8 @@ pub fn detectOnsets(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate
 /// `live_rise_db` from the 30 ms before to the 10 ms after it: Live slices no sustained tone
 /// (an 808's cycles, a piano's beating decay) where the first-difference energy alone pulses
 /// with every period; (b) the slice starts 1 ms before the attack (Live: 35–48 samples at
-/// 48 kHz on noise bursts). Caller frees.
+/// 48 kHz on noise bursts), or at the last silent sample when the attack rises out of digital
+/// silence (Live puts such a click exactly on its warped time). Caller frees.
 pub fn detectOnsetsLive(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate: f64) ![]f64 {
     return detectImpl(gpa, l, r, rate, 0.001, live_rise_db);
 }
@@ -462,7 +463,14 @@ fn detectImpl(gpa: std.mem.Allocator, l: []const f32, r: []const f32, rate: f64,
         }
         // a short pre-roll so the segment owns the very first sample of the attack
         const pre: usize = @intFromFloat(@round(pre_s * rate));
-        const at_pre: f64 = @floatFromInt(at -| pre);
+        var at_pre: f64 = @floatFromInt(at -| pre);
+        if (rise_db != null) {
+            // Live: an attack out of digital silence starts its slice at the last silent sample
+            // (round 3: clicks land exactly on their warped time); otherwise 1 ms before it
+            var j = at;
+            while (j > 0 and at - j < pre and @abs(0.5 * (l[j] + r[j])) > 1e-7) j -= 1;
+            if (@abs(0.5 * (l[j] + r[j])) <= 1e-7) at_pre = @floatFromInt(j);
+        }
         if (at_pre <= out.items[out.items.len - 1]) continue;
         try out.append(gpa, at_pre);
         last = b;

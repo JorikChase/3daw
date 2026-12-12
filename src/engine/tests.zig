@@ -3348,8 +3348,8 @@ test "D100 Beats: a sped-up clip starting inside a slice opens on its own first 
 
 test "D100 Beats: a detected transient lands on its warped time, its pre-roll before it (Live)" {
     // Measured on Live 12.2.7 (docs/tests/render-parity/report.md §3c): with clicks warped at
-    // 1.33×, Live's slices put each click exactly on its warped time; anchoring the onset (the
-    // click minus the detector's 0.5 ms pre-roll) instead put them 6 samples late.
+    // 1.33×, Live's slices put each click exactly on its warped time. Round 6 (§3h): a slice's
+    // onset plays at its warped time, and a click out of silence has its onset on the click.
     var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
     defer p.deinit(gpa);
     var store = io.MediaStore.init(gpa, testing.io);
