@@ -133,10 +133,16 @@ pub const Adsr = struct {
     /// the level by `d0` (linear, > 0): 0 = straight; s > 0 moves fast first, s < 0 slow first.
     /// Slope 1 is Live's measured law: geometric from `d0` to the fixed floor `live_floor` over
     /// the segment (`liveBendK`).
+    /// Between, Live mixes: (1 − |s|)·straight + |s|·the full curve of the same sign (D100 round
+    /// 6, R5lab S03/S05: slopes ±0.5 are the average of slope 0 and ±1 within 0.02 at every point
+    /// of attack, decay and release).
     pub fn bend(x: f32, s: f32, d0: f32) f32 {
-        const k = s * liveBendK(d0);
+        const a = @min(@abs(s), 1);
+        if (a < 1e-3) return x;
+        const k = std.math.sign(s) * liveBendK(d0);
         if (@abs(k) < 1e-3) return x;
-        return (1 - @exp(-k * x)) / (1 - @exp(-k));
+        const full = (1 - @exp(-k * x)) / (1 - @exp(-k));
+        return (1 - a) * x + a * full;
     }
     pub fn on(e: *Adsr) void {
         e.stage = .att;
@@ -242,8 +248,11 @@ pub const Svf = struct {
     pub const Mode = enum { lp, hp, bp };
     pub const Coef = struct { a1: f32, a2: f32, a3: f32, k: f32 };
     pub fn coef(fc: f32, res: f32, fs: f32) Coef {
+        return coefK(fc, 2 - 1.96 * std.math.clamp(res, 0, 1), fs);
+    }
+    /// With the damping k = 1/Q given directly.
+    pub fn coefK(fc: f32, k: f32, fs: f32) Coef {
         const g = @tan(std.math.pi * std.math.clamp(fc, 10, fs * 0.45) / fs);
-        const k = 2 - 1.96 * std.math.clamp(res, 0, 1);
         const a1 = 1 / (1 + g * (g + k));
         return .{ .a1 = a1, .a2 = g * a1, .a3 = g * g * a1, .k = k };
     }
@@ -286,15 +295,33 @@ pub const Ladder = struct {
     }
 };
 
+/// D100 round 6: Live Simpler's resonance → the SVF damping k = 1/Q of one 12 dB stage, measured
+/// on Live 12.2.7 (R5lab S13–S24, noise through every type at 250 Hz–4 kHz; docs/tests/
+/// render-parity §3h): Q 0.5 / 1.357 / ≈18 at Res 0 / 0.3 / 0.9, k = 2 − 2.03·Res^0.393. The
+/// 24 dB modes are two identical stages, each damped less: k = 2 − 1.605·Res^0.393 (Q 1.0 at 0.3).
+/// Both fit Live's response within 0.3 dB rms at Res 0.3.
+pub fn liveSvfK(res: f32, steep: bool) f32 {
+    const r = std.math.clamp(res, 0, 1.25);
+    const c: f32 = if (steep) 1.605 else 2.03;
+    return std.math.clamp(2 - c * std.math.pow(f32, r, 0.393), 0.02, 2);
+}
+
 /// The filter a sampler voice runs (choice index of `fx.filter_types`).
 const VoiceFilter = struct {
     svf: [2]Svf = @splat(.{}),
+    svf2: [2]Svf = @splat(.{}),
     lad: [2]Ladder = @splat(.{}),
     sc: Svf.Coef = undefined,
     lc: Ladder.Coef = undefined,
 
-    fn set(f: *VoiceFilter, kind: u8, fc: f32, res: f32, fs: f32) void {
-        if (kind == 2) f.lc = Ladder.coef(fc, res, fs) else f.sc = Svf.coef(fc, res, fs);
+    /// `live`: Live Simpler's resonance law (`liveSvfK`).
+    fn set(f: *VoiceFilter, kind: u8, fc: f32, res: f32, fs: f32, live: bool) void {
+        if (kind == 2) {
+            f.lc = Ladder.coef(fc, res, fs);
+            return;
+        }
+        f.sc = Svf.coef(fc, res, fs);
+        if (live) f.sc = Svf.coefK(fc, liveSvfK(res, kind >= 5), fs);
     }
     fn run(f: *VoiceFilter, kind: u8, ch: usize, x: f32) f32 {
         return switch (kind) {
@@ -302,6 +329,9 @@ const VoiceFilter = struct {
             2 => f.lad[ch].tick(&f.lc, x),
             3 => f.svf[ch].tick(&f.sc, .hp, x),
             4 => f.svf[ch].tick(&f.sc, .bp, x),
+            5 => f.svf2[ch].tick(&f.sc, .lp, f.svf[ch].tick(&f.sc, .lp, x)),
+            6 => f.svf2[ch].tick(&f.sc, .hp, f.svf[ch].tick(&f.sc, .hp, x)),
+            7 => f.svf2[ch].tick(&f.sc, .bp, f.svf[ch].tick(&f.sc, .bp, x)),
             else => x,
         };
     }
@@ -643,7 +673,7 @@ pub const Sampler = struct {
                     const kt = p[F.sampler.keytrack] * (@as(f32, @floatFromInt(v.key)) - 60) / 12;
                     const vo = if (live) liveVelOct(v.vel, p[F.sampler.vel_flt]) else p[F.sampler.vel_flt] * v.vel;
                     const oct = kt + vo + p[F.sampler.fenv] * v.flt.v + p[F.sampler.slide_flt] * (v.slide - 0.5) * 2;
-                    v.filt.set(ftype, p[F.sampler.cutoff] * std.math.exp2(oct), p[F.sampler.reso], fs);
+                    v.filt.set(ftype, p[F.sampler.cutoff] * std.math.exp2(oct), p[F.sampler.reso], fs, live);
                 }
             }
             const step = v.step;
@@ -1899,4 +1929,11 @@ test "D142: branches, Atonality, stars and DNA change the sound, deterministical
         outs[oi] = bl;
     }
     try testing.expectEqualSlices(f32, &outs[0], &outs[1]);
+}
+
+test "D100 round 6: Live Simpler resonance law (Q at Res 0, 0.3, 0.9; 24 dB stages)" {
+    try testing.expectApproxEqAbs(@as(f32, 0.5), 1 / liveSvfK(0, false), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 1.357), 1 / liveSvfK(0.3, false), 0.01);
+    try testing.expect(1 / liveSvfK(0.9, false) > 15);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), 1 / liveSvfK(0.3, true), 0.01);
 }

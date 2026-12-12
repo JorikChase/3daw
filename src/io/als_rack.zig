@@ -431,7 +431,7 @@ pub const Simpler = struct {
             r.fenv_amount = fl.manual("Envelope/Amount", 0);
             if (fl.manual("ModByLfo", 0) != 0) try r.lost.append(ar, "filter LFO");
         if (r.filter_on and r.ftype == 4) try r.lost.append(ar, "Morph filter (imported open)");
-        if (r.filter_on and r.ftype != 4) try r.lost.append(ar, "exact filter response (3DAW's filter, Live's cutoff and resonance)");
+        if (r.filter_on and r.ftype == 3) try r.lost.append(ar, "notch filter (imported open)");
         }
         if (s.manual("Lfo/IsOn", 0) >= 0.5) try r.lost.append(ar, "LFO");
         if (s.manual("AuxEnv/IsOn", 0) >= 0.5) try r.lost.append(ar, "aux envelope");
@@ -579,10 +579,11 @@ pub fn samplerParams(s: *const Simpler, out: *[32][2]f32) []const [2]f32 {
     // differs by 0.08 LU, §3e), so Morph imports open until its law is measured
     var ft: f64 = 0;
     if (s.filter_on and s.ftype != 4) {
+        // 24 dB/oct: Live's two-stage modes (5–7), not our ladder (D100 round 6)
         ft = switch (s.ftype) {
-            0 => if (s.slope24) 2 else 1,
-            1 => 3,
-            2 => 4,
+            0 => if (s.slope24) 5 else 1,
+            1 => if (s.slope24) 6 else 3,
+            2 => if (s.slope24) 7 else 4,
             else => 0, // notch: no counterpart
         };
     }
@@ -657,6 +658,11 @@ pub fn operatorParams(ar: std.mem.Allocator, op: *const Node, out: *[64][2]f32, 
     put(out, &n, F.transpose, g.manual("Transpose", 0));
     put(out, &n, F.retrigger, g.manual("RetriggerMode", 0));
     put(out, &n, F.voices, std.math.clamp(g.manual("NumVoices", 16), 1, 16));
+    // D100 round 6: Time scales every envelope time by 2^(0.03·Time%) (Live 12.2.7, R5lab
+    // O30–O32: ×0.352 at −50 %, ×2.83 at +50 %, attack and decay alike, any key)
+    const et = op.manual("EnvScale/EnvTime", 0);
+    if (et != 0) put(out, &n, F.time, std.math.clamp(std.math.exp2(0.03 * et), 0.01, 100));
+    if (op.manual("EnvScale/EnvTimeKeyScale", 0) != 0) try lost.append(ar, "envelope Time < Key");
     var mask: f64 = 0;
     for (0..4) |i| {
         const nm = try std.fmt.bufPrint(&names[i], "Operator.{d}", .{i});
@@ -788,4 +794,22 @@ test "D100 render parity R5: Simplers that differ only in their envelopes, Time 
     try testing.expectApproxEqAbs(@as(f32, 1424.6), e.r_ms, 0.01);
     try testing.expectEqual(@as(f32, 0), e.r_slope);
     try testing.expectEqual(@as(f32, 30), a.zoneEnv().time_key);
+}
+
+test "D100 round 6: Operator's Time scales envelope times by 2^(0.03·Time)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var ops: [4][]const u8 = undefined;
+    for (&ops, 0..) |*o, i| o.* = try std.fmt.allocPrint(ar, "<Operator.{d}><IsOn><Manual Value=\"true\" /></IsOn></Operator.{d}>", .{ i, i });
+    const xml = try std.mem.concat(ar, u8, &.{ "<Operator>", ops[0], ops[1], ops[2], ops[3], "<Globals><Algorithm><Manual Value=\"1\" /></Algorithm></Globals><EnvScale><EnvTime><Manual Value=\"50\" /></EnvTime></EnvScale></Operator>" });
+    const root = try parse(ar, xml);
+    var lost: std.ArrayList([]const u8) = .empty;
+    var buf: [64][2]f32 = undefined;
+    const ps = try operatorParams(ar, &root, &buf, &lost);
+    const F = @import("core").fx.fm;
+    const t = for (ps) |pv| {
+        if (@as(u32, @intFromFloat(pv[0])) == F.time) break pv[1];
+    } else return error.TestUnexpectedResult;
+    try testing.expectApproxEqAbs(@as(f32, 2.828), t, 0.01); // Live: ×2.83 at +50 %
 }
