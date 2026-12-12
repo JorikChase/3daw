@@ -3248,6 +3248,7 @@ test "app D142 Specimen Lab: Export / Import through the file dialogs (one undo 
     try app_mod.file_dialog.answer(&.{try std.fmt.allocPrint(arena, "{s}/mine.specimen.json", .{base})});
     try app.applyUiRequest(.{ .specimen_file = .{ .device = d, .op = .open } });
     try testing.expectEqual(depth + 1, app.history.undo_stack.items.len);
+    try testing.expectEqualStrings("import_specimen", app.history.tree.?.nodes.items[app.history.tree.?.head].labelSlice());
     try testing.expectEqualSlices(f32, &saved, &dev(app, d).fx);
     try testing.expect(dev(app, d).slots[3].used and !dev(app, d).slots[5].used);
     try testing.expectEqual(@as(f32, 0.5), dev(app, d).slots[3].fx[S.atonality]);
