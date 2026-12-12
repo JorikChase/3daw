@@ -76,6 +76,14 @@ fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const 
         std.mem.writeInt(u32, buf[8..12], p.param, .little);
         return out.append(a, .{ .key = key, .val = .{ .bytes = buf } });
     }
+    if (F == P.SpecimenSlot) {
+        // D142: one fixed-size value per slot (used flag, then the params), so a recall never
+        // half-merges and the collab rules can check its length
+        const buf = try a.alloc(u8, slot_bytes);
+        std.mem.writeInt(u32, buf[0..4], @intFromBool(p.used), .little);
+        for (p.fx, 0..) |x, i| std.mem.writeInt(u32, buf[4 + i * 4 ..][0..4], @bitCast(if (p.used) x else 0), .little);
+        return out.append(a, .{ .key = key, .val = .{ .bytes = buf } });
+    }
     if (F == P.ExprCurve) {
         // MIDI depth: one immutable value per curve (n, then 8 × (t u16, v u16)), like shape.pts
         const buf = try a.alloc(u8, curve_bytes);
@@ -133,7 +141,22 @@ pub fn decode(comptime T: type, out: *T, comptime prefix: []const u8, comptime s
 
 const curve_bytes = 1 + P.max_curve_points * 4;
 
+const slot_bytes = 4 + P.fx.max_params * 4;
+
 fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Lookup) void {
+    if (F == P.SpecimenSlot) {
+        if (get.get(key)) |v| if (v == .bytes) {
+            if (v.bytes.len == slot_bytes and std.mem.readInt(u32, v.bytes[0..4], .little) != 0) {
+                var sl: P.SpecimenSlot = .{ .used = true };
+                for (&sl.fx, 0..) |*x, i| {
+                    const f: f32 = @bitCast(std.mem.readInt(u32, v.bytes[4 + i * 4 ..][0..4], .little));
+                    x.* = if (std.math.isFinite(f)) f else 0;
+                }
+                p.* = sl;
+            } else p.* = .{};
+        };
+        return;
+    }
     if (F == P.ExprCurve) {
         if (get.get(key)) |v| if (v == .bytes and v.bytes.len == curve_bytes) {
             var c: P.ExprCurve = .{ .n = @min(v.bytes[0], P.max_curve_points) };
@@ -1363,6 +1386,10 @@ fn ruleOne(w: *RuleWriter, comptime kind: []const u8, comptime F: type, comptime
         return w.int(u32, @sizeOf(@FieldType(P.Name, "buf")));
     }
     if (F == P.ParamAddr) return w.key(k, 8);
+    if (F == P.SpecimenSlot) {
+        try w.key(k, 9);
+        return w.int(u32, slot_bytes);
+    }
     if (F == P.ExprCurve) {
         try w.key(k, 9);
         return w.int(u32, curve_bytes);

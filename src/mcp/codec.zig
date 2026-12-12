@@ -107,6 +107,7 @@ const name_overrides = .{
     .{ "remove_pad", "pad_remove" },
     .{ "swap_pads", "pads_swap" },
     .{ "clear_pad", "pad_clear" },
+    .{ "specimen_slot", "specimen_slot" }, // D142 Specimen Lab snapshot slots
     // ---- Tune graph notes (D82)
     .{ "add_tune_note", "tune_note_add" },
     .{ "set_tune_note", "tune_note_set" },

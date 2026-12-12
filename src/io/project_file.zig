@@ -120,6 +120,8 @@ const DeviceJ = struct {
     // ---- M5 FX: the kind's own params (real units, `core.fx` order) and the compressor key
     fx: []const f32 = &.{},
     sidechain: core.Id = P.none,
+    /// D142 Specimen Lab snapshot slots (null = empty); absent when none is used.
+    slots: ?[P.n_slots]?[]const f32 = null,
 };
 const ModJ = struct {
     id: core.Id,
@@ -231,6 +233,16 @@ fn deviceJ(d: *const core.Device) DeviceJ {
         .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox, .origin = d.plugin.origin.slice() } else null,
         .fx = if (P.deviceSpecs(d)) |ss| d.fx[0..ss.len] else &.{},
         .sidechain = d.sidechain,
+        .slots = slots: {
+            if (d.kind != .specimen) break :slots null;
+            var o: [P.n_slots]?[]const f32 = @splat(null);
+            var any = false;
+            for (&d.slots, &o) |*sl, *x| if (sl.used) {
+                x.* = sl.fx[0..core.fx.specs(.specimen).len];
+                any = true;
+            };
+            break :slots if (any) o else null;
+        },
     };
 }
 
@@ -247,6 +259,11 @@ fn deviceCore(d: DeviceJ) core.Device {
         nd.fx = core.fx.defaults(k);
         for (d.fx[0..@min(d.fx.len, ss.len)], 0..) |x, i| nd.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
         if (d.kind == .compressor) nd.sidechain = d.sidechain;
+        // D142: snapshot slots, clamped like the params (missing params take their defaults)
+        if (d.kind == .specimen) if (d.slots) |sls| for (sls, &nd.slots) |sj, *sl| if (sj) |vals| {
+            sl.* = .{ .used = true, .fx = core.fx.defaults(k) };
+            for (vals[0..@min(vals.len, ss.len)], 0..) |x, i| sl.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
+        };
     } else if (P.deviceSpecs(&nd)) |ss| { // D100: a Live MIDI effect the engine plays
         for (ss, 0..) |sp, i| nd.fx[i] = if (i < d.fx.len and std.math.isFinite(d.fx[i])) core.fx.clampReal(sp, d.fx[i]) else sp.def;
     }
@@ -1064,6 +1081,9 @@ test "json round trip: native instruments (sampler zones, drum pads, specimen pa
     _ = try p.apply(gpa, .{ .add_zone = .{ .device = d, .media = 1, .pad = 3 } });
     const sp = (try p.apply(gpa, .{ .set_instrument = .{ .track = t3, .kind = .specimen } })).created;
     _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = sp, .param = core.fx.specimen.morph, .value = 0.4 } });
+    // D142: a stored snapshot slot and a Lab param survive the file
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = sp, .param = core.fx.specimen.atonality, .value = 0.6 } });
+    _ = try p.apply(gpa, .{ .specimen_slot = .{ .device = sp, .slot = 4, .op = .store } });
     const text = try toJson(gpa, &p);
     defer gpa.free(text);
     var r = try fromJson(gpa, text);
@@ -1081,8 +1101,11 @@ test "json round trip: native instruments (sampler zones, drum pads, specimen pa
             try testing.expectEqual(u.kind, v.kind);
             try testing.expectEqual(u.instrument, v.instrument);
             try testing.expectEqualDeep(u.fx, v.fx);
+            try testing.expectEqualDeep(u.slots, v.slots);
         }
     }
+    try testing.expect(r.tracks.items[2].devices.items[0].slots[4].used and !r.tracks.items[2].devices.items[0].slots[3].used);
+    try testing.expectEqual(@as(f32, 0.6), r.tracks.items[2].devices.items[0].slots[4].fx[core.fx.specimen.atonality]);
     try testing.expectEqual(@as(usize, 16), r.tracks.items[1].pads.items.len);
     try testing.expectEqual(@as(f32, 0.4), r.tracks.items[2].devices.items[0].fx[core.fx.specimen.morph]);
 }

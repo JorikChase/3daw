@@ -2926,7 +2926,7 @@ test "UX audit F2: a crowded rack scrolls instead of cutting an FX device's para
         if (k == .reverb) continue;
         const c = devices_ui.column(&f.v, L, &f.p, id).?;
         // every parameter bar lies fully inside its device column, at its full width
-        for (0..core.fx.visibleCount(fk)) |pi| {
+        for (0..core.fx.panelCount(fk)) |pi| {
             const n = f.v.findNode(.{ .fx_param = .{ .dev = id, .param = @intCast(pi) } }) orelse return error.MissingParam;
             try testing.expect(n.rect.x >= c.x - 0.01 and n.rect.x + n.rect.w <= c.x + c.w + 0.01);
             try testing.expect(n.rect.w >= 40);

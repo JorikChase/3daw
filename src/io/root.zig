@@ -11,6 +11,7 @@ pub const als = @import("als.zig");
 pub const smf = @import("smf.zig");
 pub const patterns = @import("patterns"); // D94: its own module (shared with ui), tests in test-patterns
 pub const inst_preset = @import("inst_preset.zig");
+pub const specimen_file = @import("specimen_file.zig");
 pub const als_write = @import("als_write.zig");
 pub const cfb = @import("cfb.zig");
 pub const aaf_store = @import("aaf_store.zig");
@@ -35,6 +36,7 @@ test {
     _ = als.plug.builtin;
     _ = smf;
     _ = inst_preset;
+    _ = specimen_file;
     _ = als_write;
     _ = cfb;
     _ = aaf_store;

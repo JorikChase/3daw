@@ -68,6 +68,7 @@ pub const session_ui = @import("session_ui.zig");
 pub const autoedit = @import("autoedit_ui.zig");
 pub const aero = @import("aero_ui.zig");
 pub const magic = @import("magic_ui.zig");
+pub const lab = @import("lab_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -399,6 +400,8 @@ pub const Target = union(enum) {
     // D107/D108 3MAGIC (magic_ui.zig)
     magic_tool: u8, // toolbar: tools index, 100 = module type, 101 = flip
     magic_map: u8,
+    // D142 Specimen Lab (lab_ui.zig): `lab.code(hit, index)`
+    lab: u16,
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -885,6 +888,8 @@ const Drag = union(enum) {
     browser_item: struct { idx: u32, x0: f32, y0: f32, dragging: bool },
     /// D78 organism morph slider.
     orb_morph,
+    /// D142 Specimen Lab: a star, range ring, slider or held branch audition.
+    lab_drag,
     /// D108 3MAGIC: routing a waterway / cable.
     magic_route,
     /// D110 step editor: painting step velocities.
@@ -1134,6 +1139,8 @@ pub const View = struct {
     aero: aero.State = .{},
     /// D107/D108 3MAGIC grid workspace state (tile map, tool, flip, balls).
     magic: magic.State = .{},
+    /// D142 Specimen Lab.
+    lab: lab.State = .{},
     /// Last organism morph slider rect (pointer mapping).
     aero_morph_rect: Rect = .{},
     /// D76 Console FX displays: per-device gain-reduction history (UI state).
@@ -2134,6 +2141,7 @@ pub const View = struct {
             .track_move => trackorg.pointerUp(v, p),
             .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
+            .lab_drag => lab.pointerUp(v),
             .magic_route => magic.pointerUp(v, x, y),
             .live => live_ui.pointerUp(v),
             else => {},
@@ -2292,6 +2300,7 @@ pub const View = struct {
             .ae_draw, .ae_box, .ae_group, .ae_stretch => autoedit.pointerDrag(v, L, p, x, y, mods),
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
+            .lab_drag => lab.pointerDrag(v, x, y),
             .magic_route => magic.pointerDrag(v, x, y, mods),
             .magic_vel => magic.velDrag(v, x, y),
         }

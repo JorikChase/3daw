@@ -49,4 +49,5 @@ test {
     _ = render_opts;
     _ = schema;
     _ = history;
+    _ = genome;
 }

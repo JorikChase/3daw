@@ -57,6 +57,8 @@ test {
     _ = anim;
     _ = aero;
     _ = @import("magic_ui.zig");
+    _ = @import("lab_ui.zig"); // D142 Specimen Lab
+    _ = @import("lab_test.zig");
     _ = @import("magic/tilemap.zig");
     _ = @import("magic/flow.zig"); // D110 sound pipeline
     _ = @import("magic/patch.zig"); // D110 cauldron patch contract

@@ -6,7 +6,7 @@
     .schema = "3daw.workspace/1",
     .id = "alien_studio",
     .label = "Alien Studio",
-    .provenance = "Ours (D65/D78): organism editor (grow a synth sound from its instrument plug-in), sample orbs, Tune as a tool area; arrangement and devices stay available.",
+    .provenance = "Ours (D65/D78/D142): organism editor (grow a synth sound from its instrument plug-in) or the Specimen Lab (⌘⌥Y), sample orbs, Tune as a tool area; arrangement and devices stay available.",
     .reference_window = .{ 1440, 900 },
     .look = "alien-studio",
     .root = .{ .id = "window", .kind = .column, .children = .{
@@ -17,7 +17,7 @@
                 .{ .id = "orbs", .kind = .area, .size = 330, .min = 120, .editor = "orbs", .source = "ours" },
             } },
             .{ .id = "centre", .kind = .column, .children = .{
-                .{ .id = "organism", .kind = .area, .ratio = 0.56, .min = 200, .editor = "organism", .source = "ours" },
+                .{ .id = "organism", .kind = .area, .ratio = 0.56, .min = 200, .editor = "organism", .alt_editors = .{ "organism", "specimen_lab" }, .toggle = "view.synth.swap", .source = "ours" },
                 .{ .id = "main", .kind = .area, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
                 .{ .id = "detail", .kind = .area, .size = 194, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "ours" },
             } },
@@ -29,6 +29,8 @@
     } },
     .toggles = .{
         .{ .action = "view.main.swap", .mac = "Tab", .win = "Tab", .kind = .swap, .target = "main" },
+        // D142: the Specimen Lab (branches, stars, DNA bands, slots, breeding) in the synth area
+        .{ .action = "view.synth.swap", .mac = "Cmd+Opt+Y", .win = "Ctrl+Alt+Y", .kind = .swap, .target = "organism" },
         .{ .action = "view.detail.swap", .mac = "Shift+Tab", .win = "Shift+Tab", .kind = .swap, .target = "detail" },
         .{ .action = "view.browser", .mac = "Cmd+Opt+B", .win = "Ctrl+Alt+B", .target = "left" },
         .{ .action = "view.right", .mac = "Cmd+Opt+T", .win = "Ctrl+Alt+T", .target = "right" },

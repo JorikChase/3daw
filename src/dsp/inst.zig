@@ -939,6 +939,18 @@ const SynVoice = struct {
     index: f32 = 0,
     sc: Svf.Coef = undefined,
     gr: f32 = 0,
+    // ---- D142: a voice with a sound of its own (a branch, Atonality or a star reaching it)
+    /// Branch the note grew on (null = the seed).
+    branch: ?u8 = null,
+    /// The voice's own genome and envelope this cell (valid when `own`).
+    own: bool = false,
+    g: Genome = undefined,
+    ac: Adsr.Coef = undefined,
+    /// Atonality: the note's detune (cents) and its swoop (semitones, decaying to 0).
+    det: f32 = 0,
+    swoop: f32 = 0,
+    /// Layered branches share the note's level.
+    gain: f32 = 1,
 };
 
 /// Live values the orbs read (the engine copies them into the device box after each chunk).
@@ -959,14 +971,38 @@ pub const Specimen = struct {
     prev: f32 = 0,
     /// Per grid cell: the genome and LFO-derived values (see SVoice.fresh).
     cell: ?Cell = null,
+    /// D142: the branch directions of `dirs_seed` (Seed A), cached.
+    dirs: core.genome.Dirs = undefined,
+    dirs_seed: ?u32 = null,
 
-    const Cell = struct { g: Genome, wave: f32, fm_amt: f32, cut_oct: f32, vib: f32, ac: Adsr.Coef };
+    const Cell = struct {
+        g: Genome,
+        wave: f32,
+        fm_amt: f32,
+        cut_oct: f32,
+        vib: f32,
+        ac: Adsr.Coef,
+        // D142
+        aton: f32 = 0,
+        stars: bool = false,
+        grow_all: f32 = 0,
+        locks: u32 = 0,
+    };
 
     pub fn init(fs: f64) Specimen {
         return .{ .fs = @floatCast(fs) };
     }
     pub fn reset(s: *Specimen) void {
         s.* = .{ .fs = s.fs, .dev = s.dev };
+    }
+    /// D142: the branch directions of Seed A (worked out once per seed).
+    fn dirsFor(s: *Specimen, p: *const [F.max_params]f32) *const core.genome.Dirs {
+        const sa: u32 = @intFromFloat(@round(p[F.specimen.seed_a]));
+        if (s.dirs_seed != sa) {
+            s.dirs = core.genome.branchDirs(sa);
+            s.dirs_seed = sa;
+        }
+        return &s.dirs;
     }
 
     /// The LFO at song sample x: −1..1, sine to triangle by the genome's lfo shape.
@@ -978,6 +1014,16 @@ pub const Specimen = struct {
     }
 
     fn noteOn(s: *Specimen, p: *const [F.max_params]f32, e: Ev, x: i64) void {
+        // D142: the note grows on one branch (or four, layered), picked by key or velocity
+        const mode: core.genome.BranchMode = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[F.specimen.branch_mode]), 0, 4))));
+        var bs: [4]u8 = undefined;
+        const nb = core.genome.pickBranches(mode, e.key, e.value, &bs);
+        if (nb == 0) return s.startVoice(p, e, x, null, 0, 1);
+        const gain: f32 = if (nb > 1) 0.5 else 1;
+        for (bs[0..nb], 0..) |b, j| s.startVoice(p, e, x, b, j, gain);
+    }
+
+    fn startVoice(s: *Specimen, p: *const [F.max_params]f32, e: Ev, x: i64, branch: ?u8, layer: usize, gain: f32) void {
         const limit: usize = @intFromFloat(std.math.clamp(@round(p[F.specimen.voices]), 1, 16));
         var active: usize = 0;
         for (&s.voices) |*v| active += @intFromBool(v.on);
@@ -995,8 +1041,14 @@ pub const Specimen = struct {
         s.clock += 1;
         const k: f32 = @floatFromInt(e.key);
         const from = if (p[F.specimen.glide] > 0) (s.last_pitch orelse k) else k;
-        const h = noteSeed(s.dev, e, x);
-        v.* = .{ .on = true, .gate = true, .key = e.key, .note_id = e.note_id, .vel = e.value, .pitch = from, .target = k, .age = s.clock, .noise = h | 1 };
+        const h = if (layer == 0) noteSeed(s.dev, e, x) else hash(noteSeed(s.dev, e, x) +% layer);
+        v.* = .{ .on = true, .gate = true, .key = e.key, .note_id = e.note_id, .vel = e.value, .pitch = from, .target = k, .age = s.clock, .noise = h | 1, .branch = branch, .gain = gain };
+        // Atonality: each note's own detune and swoop, seeded like everything else (D125)
+        const aton = std.math.clamp(p[F.specimen.atonality], 0, 1);
+        if (aton > 0) {
+            v.det = core.genome.detuneCents(aton, unit(hash(h ^ 0xDE7)));
+            v.swoop = core.genome.swoopSemis(aton, unit(hash(h ^ 0x5300)));
+        }
         // unison voices start at spread phases (deterministic)
         for (&v.ph, &v.mph, 0..) |*a, *b, i| {
             a.* = unit(hash(h +% i));
@@ -1069,8 +1121,16 @@ pub const Specimen = struct {
             const lfo_v = lfoAt(p, g0.lfo_shape, xc, fs) * p[F.specimen.lfo_depth];
             const tgt: u8 = @intFromFloat(p[F.specimen.lfo_target]);
             const gg = if (tgt == 4) genomeOf(p, lfo_v * 0.5) else g0;
+            // D142: the guardrail on the FM ratio (lattice ratios are left exactly as they are)
+            var gr = gg;
+            const aton = std.math.clamp(p[F.specimen.atonality], 0, 1);
+            gr.fm_ratio = core.genome.ratioAt(gg.fm_ratio, aton);
             s.cell = .{
-                .g = gg,
+                .aton = aton,
+                .stars = core.genome.anyStar(p),
+                .grow_all = std.math.clamp(p[F.specimen.branch_grow], 0, 1),
+                .locks = core.genome.locksOf(p),
+                .g = gr,
                 .wave = std.math.clamp(p[F.specimen.wave] + (if (tgt == 0) lfo_v * 0.5 else 0), 0, 1),
                 .fm_amt = std.math.clamp(p[F.specimen.fm] + (if (tgt == 1) lfo_v * 0.5 else 0), 0, 1) * 2,
                 .cut_oct = if (tgt == 2) lfo_v * 3 else 0,
@@ -1079,20 +1139,18 @@ pub const Specimen = struct {
             };
         }
         const cell = &s.cell.?;
-        const g = &cell.g;
+        const gc = &cell.g;
         const wave = cell.wave;
         const fm_amt = cell.fm_amt;
         const cut_oct = cell.cut_oct;
         const vib = cell.vib;
-        const ac = cell.ac;
         const vol = dbLin(p[F.specimen.volume]);
         const grow = p[F.specimen.grow];
         const glide_k: f32 = if (p[F.specimen.glide] > 0) 1 - @exp(-@as(f32, sub) / (p[F.specimen.glide] * 0.001 * fs)) else 1;
         const uni: usize = @intFromFloat(std.math.clamp(@round(p[F.specimen.unison]), 1, n_unison));
         const det = p[F.specimen.detune] / 100;
         const width = p[F.specimen.width];
-        const noise_amt = g.noise * p[F.specimen.noise] * 2;
-        const ncol = 0.02 + 0.95 * g.noise_color;
+        const t_song = @as(f64, @floatFromInt(x - @mod(x, sub))) / fs;
         var newest: ?*SynVoice = null;
         for (&s.voices) |*v| {
             if (!v.on) continue;
@@ -1100,13 +1158,38 @@ pub const Specimen = struct {
             if (grid or v.fresh) {
                 if (!v.fresh) v.pitch += (v.target - v.pitch) * glide_k;
                 v.fresh = false;
+                // D142: the branch the note grew on, and the stars whose range ring reaches it
+                var sm: core.genome.StarMod = .{};
+                var bdist: f32 = 0;
+                var at: [2]f32 = .{ 0, 0 };
+                if (v.branch) |b| {
+                    bdist = core.genome.branchDist(cell.grow_all, b);
+                    at = core.genome.branchPos(b, bdist);
+                }
+                if (cell.stars) sm = core.genome.starMod(p, at, t_song);
+                v.own = false;
+                if (v.branch) |b| {
+                    const off = core.genome.branchOffset(s.dirsFor(p), b, bdist + sm.grow, cell.locks);
+                    v.g = gc.*;
+                    core.genome.applyOffset(&v.g, &off);
+                    v.g.fm_ratio = core.genome.ratioAt(v.g.fm_ratio, cell.aton);
+                    v.ac = Adsr.coef(p[F.specimen.amp_a] * v.g.att_mul, p[F.specimen.amp_d] * v.g.dec_mul, p[F.specimen.amp_s], p[F.specimen.amp_r], fs);
+                    v.own = true;
+                }
+                const g = if (v.own) &v.g else gc;
+                if (v.swoop != 0) {
+                    const tau_s = @max(0.025, 0.35 * p[F.specimen.amp_d] * g.dec_mul * 0.001);
+                    v.swoop *= @exp(-@as(f32, sub) / (tau_s * fs));
+                    if (@abs(v.swoop) < 1e-4) v.swoop = 0;
+                }
+                const grow_v = if (v.branch == null and sm.grow != 0) std.math.clamp(grow + sm.grow, 0, 1) else grow;
                 const tsec: f32 = @floatCast(@as(f64, @floatFromInt(v.t)) / fs);
                 // growth 0 → 1 over the note's life; Grow = how much the sound starts small
                 v.gr = 1 - @exp(-tsec * g.grow_rate * 2);
-                const life = (1 - grow) + grow * v.gr;
+                const life = (1 - grow_v) + grow_v * v.gr;
                 const nh = 1 + (n_harm - 1) * life;
                 const drift = g.drift * @sin(tsec * 0.7 + @as(f32, @floatFromInt(v.key)));
-                v.f0 = 440 * semis(v.pitch - 69 + p[F.specimen.transpose] + v.bend + vib + drift);
+                v.f0 = 440 * semis(v.pitch - 69 + p[F.specimen.transpose] + v.bend + vib + drift + v.det / 100 + v.swoop);
                 // harmonic amplitudes for this cell (band-limited, grown, normalised)
                 var norm: f32 = 0;
                 for (&v.amps, 0..) |*a, k| {
@@ -1119,10 +1202,14 @@ pub const Specimen = struct {
                 if (norm > 0) for (&v.amps) |*a| {
                     a.* /= norm;
                 };
-                v.index = g.fm_index * fm_amt * (0.3 + 0.7 * life) * (0.6 + 0.4 * v.vel + 0.5 * v.press);
-                const fc = p[F.specimen.cutoff] * g.cut_mul * std.math.exp2(cut_oct + (v.slide - 0.5) * 2 + v.vel);
+                v.index = g.fm_index * fm_amt * (0.3 + 0.7 * life) * (0.6 + 0.4 * v.vel + 0.5 * v.press) * sm.fm;
+                const fc = p[F.specimen.cutoff] * g.cut_mul * std.math.exp2(cut_oct + sm.cut_oct + (v.slide - 0.5) * 2 + v.vel);
                 v.sc = Svf.coef(fc, std.math.clamp(p[F.specimen.reso] + g.res_add, 0, 0.98), fs);
             }
+            const g = if (v.own) &v.g else gc;
+            const ac = if (v.own) &v.ac else &cell.ac;
+            const noise_amt = g.noise * p[F.specimen.noise] * 2;
+            const ncol = 0.02 + 0.95 * g.noise_color;
             const gr = v.gr;
             const f0 = v.f0;
             const amps = &v.amps;
@@ -1131,7 +1218,7 @@ pub const Specimen = struct {
             const pan = panGains(v.pan);
             const velg = 0.4 + 0.6 * v.vel;
             for (ol, or_) |*l, *r| {
-                const a = v.amp.next(&ac);
+                const a = v.amp.next(ac);
                 if (v.amp.stage == .idle) {
                     v.on = false;
                     break;
@@ -1176,7 +1263,7 @@ pub const Specimen = struct {
                 var sr = yr * inv + nz;
                 sl = v.svf[0].tick(&sc, .lp, sl);
                 sr = v.svf[1].tick(&sc, .lp, sr);
-                const gg = a * vol * velg;
+                const gg = a * vol * velg * v.gain;
                 l.* += sl * gg * pan[0];
                 r.* += sr * gg * pan[1];
                 v.t += 1;
@@ -1192,7 +1279,7 @@ pub const Specimen = struct {
         }
         if (newest) |v| {
             const tsec: f32 = @floatCast(@as(f64, @floatFromInt(v.t)) / fs);
-            return 1 - @exp(-tsec * g.grow_rate * 2);
+            return 1 - @exp(-tsec * gc.grow_rate * 2);
         }
         return 0;
     }
@@ -1324,11 +1411,11 @@ test "sampler: pitch follows the key from the root, release ends the voice, bloc
     var p = defaultsOf(.sampler);
     p[F.sampler.amp_r] = 5;
     // render the same notes with two block sizes
-    var outs: [2][24_000]f32 = undefined;
+    var outs: [2][24_064]f32 = undefined;
     for ([_]usize{ 64, 997 }, 0..) |bs, oi| {
         var s = Sampler.init(fs);
-        var l: [24_000]f32 = @splat(0);
-        var r: [24_000]f32 = @splat(0);
+        var l: [24_064]f32 = @splat(0);
+        var r: [24_064]f32 = @splat(0);
         var x: usize = 0;
         while (x < l.len) {
             const n = @min(bs, l.len - x);
@@ -1421,7 +1508,7 @@ test "drums: pads trigger their zones, choke groups cut, sends carry the pad's s
 
 test "sampler rack: 4 pads render offline, non-silent, at the right pitch after transpose and fine" {
     const fs: f32 = 48_000;
-    var sines: [4][24_000]f32 = undefined;
+    var sines: [4][24_064]f32 = undefined;
     const hz = [4]f32{ 220, 330, 440, 550 };
     for (&sines, hz) |*b, h| sineSample(b, h, fs);
     var zones: [4]Zone = undefined;
@@ -1666,4 +1753,103 @@ test "D100 render parity R5: a zone's own Live envelope (Grand Piano Upper vs Lo
     // device: straight in dB over 100 ms → −35 dB at 50 ms; zone: 1 − 50/1424 → −0.31 dB
     try testing.expectApproxEqAbs(@as(f32, -35), 20 * std.math.log10(lvl[0]), 0.5);
     try testing.expectApproxEqAbs(@as(f32, 20 * std.math.log10(1 - 50.0 / 1424.0)), 20 * std.math.log10(lvl[1]), 0.05);
+}
+
+/// FNV-1a over the bits of a Specimen render: a fingerprint of the sound (D142 compatibility).
+fn specimenPrint(p: *const [F.max_params]f32) u64 {
+    const fs: f32 = 48_000;
+    var s = Specimen.init(fs);
+    s.dev = 42;
+    var l: [24_064]f32 = @splat(0);
+    var r: [24_064]f32 = @splat(0);
+    const evs = [_]Ev{
+        .{ .offset = 0, .kind = .on, .key = 48, .value = 0.9, .note_id = 1 },
+        .{ .offset = 3000, .kind = .on, .key = 64, .value = 0.5, .note_id = 2 },
+        .{ .offset = 9000, .kind = .on, .key = 71, .value = 0.2, .note_id = 3 },
+        .{ .offset = 14_000, .kind = .off, .key = 48, .note_id = 1 },
+        .{ .offset = 18_000, .kind = .off, .key = 64, .note_id = 2 },
+    };
+    var x: usize = 0;
+    var ei: usize = 0;
+    while (x < l.len) : (x += 512) {
+        const e0 = ei;
+        while (ei < evs.len and evs[ei].offset < x + 512) ei += 1;
+        var local: [evs.len]Ev = undefined;
+        for (evs[e0..ei], 0..) |e, i| {
+            local[i] = e;
+            local[i].offset = e.offset - @as(u32, @intCast(x));
+        }
+        s.process(p, local[0 .. ei - e0], @intCast(x), l[x..][0..512], r[x..][0..512]);
+    }
+    var h: u64 = 0xcbf29ce484222325;
+    for (l, r) |a, b| {
+        h = (h ^ @as(u32, @bitCast(a))) *% 0x100000001b3;
+        h = (h ^ @as(u32, @bitCast(b))) *% 0x100000001b3;
+    }
+    return h;
+}
+
+test "D142: a Specimen with the new controls at their defaults sounds exactly as before" {
+    // fingerprints taken from the Specimen before D142 (default patch, and a busy one)
+    var p = defaultsOf(.specimen);
+    try testing.expectEqual(@as(u64, 0x774f109c5da24d45), specimenPrint(&p));
+    p[F.specimen.morph] = 0.4;
+    p[F.specimen.mutate] = 0.6;
+    p[F.specimen.unison] = 3;
+    p[F.specimen.glide] = 40;
+    p[F.specimen.lfo_target] = 4;
+    p[F.specimen.lfo_depth] = 0.5;
+    p[F.specimen.seed_a] = 77;
+    try testing.expectEqual(@as(u64, 0x10dbdec2b17d4ff3), specimenPrint(&p));
+    // what a project saved before D142 holds for the new params (0) sounds the same too
+    for (F.specimen.atonality..F.max_params) |i| p[i] = 0;
+    try testing.expectEqual(@as(u64, 0x10dbdec2b17d4ff3), specimenPrint(&p));
+}
+
+test "D142: branches, Atonality, stars and DNA change the sound, deterministically, at any block size" {
+    const S = F.specimen;
+    const base = defaultsOf(.specimen);
+    const plain = specimenPrint(&base);
+    var p = base;
+    p[S.branch_mode] = 1; // Key
+    p[S.branch_grow] = 0.8;
+    const branched = specimenPrint(&p);
+    try testing.expect(branched != plain);
+    try testing.expectEqual(branched, specimenPrint(&p));
+    p[S.atonality] = 0.7;
+    const aton = specimenPrint(&p);
+    try testing.expect(aton != branched);
+    p[S.star(0, S.star_on)] = 1;
+    p[S.star(0, S.star_dist)] = 0;
+    p[S.star(0, S.star_range)] = 3.2;
+    const starred = specimenPrint(&p);
+    try testing.expect(starred != aton);
+    p[S.dna0 + 10] = 0.3; // cutoff gene
+    try testing.expect(specimenPrint(&p) != starred);
+    // layered: four voices per note
+    var q = base;
+    q[S.branch_mode] = 4;
+    var sp = Specimen.init(48_000);
+    var l: [256]f32 = @splat(0);
+    var r: [256]f32 = @splat(0);
+    sp.process(&q, &.{.{ .offset = 0, .kind = .on, .key = 60, .value = 0.8 }}, 0, &l, &r);
+    var on: usize = 0;
+    for (sp.voices) |v| on += @intFromBool(v.on);
+    try testing.expectEqual(@as(usize, 4), on);
+    // block size does not matter with everything on
+    var outs: [2][9000]f32 = undefined;
+    for ([_]usize{ 128, 333 }, 0..) |bs, oi| {
+        var s = Specimen.init(48_000);
+        var bl: [9000]f32 = @splat(0);
+        var br: [9000]f32 = @splat(0);
+        var x: usize = 0;
+        while (x < bl.len) {
+            const n = @min(bs, bl.len - x);
+            const ev = [_]Ev{.{ .offset = 0, .kind = .on, .key = 62, .value = 0.9, .note_id = 3 }};
+            s.process(&p, if (x == 0) &ev else &.{}, @intCast(x), bl[x..][0..n], br[x..][0..n]);
+            x += n;
+        }
+        outs[oi] = bl;
+    }
+    try testing.expectEqualSlices(f32, &outs[0], &outs[1]);
 }
