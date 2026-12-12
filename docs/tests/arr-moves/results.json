@@ -1,0 +1,376 @@
+{
+ "part": "arr-moves",
+ "date": "2026-12-13",
+ "passed": 45,
+ "total": 45,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "peak 1.171, 16..24 beats silent"
+  },
+  {
+   "step": "range →",
+   "id": "selection.three_tracks",
+   "pass": true,
+   "detail": "5..7 beats on [2, 3, 4], grid 1 beat"
+  },
+  {
+   "step": "range →",
+   "id": "selection.follows",
+   "pass": true,
+   "detail": "selection 8..10 beats after 3 × →"
+  },
+  {
+   "step": "range →",
+   "id": "cut.drums",
+   "pass": true,
+   "detail": "Drums pieces (start, length in beats, offset in frames): [(0.0, 5.0, 0), (8.0, 2.0, 120000), (10.0, 6.0, 240000)]; expected [(0.0, 5.0, 0), (8.0, 2.0, 120000), (10.0, 6.0, 240000)]"
+  },
+  {
+   "step": "range →",
+   "id": "cut.bass",
+   "pass": true,
+   "detail": "Bass pieces (start, length in beats, offset in frames): [(0.0, 5.0, 0), (8.0, 2.0, 120000), (10.0, 6.0, 240000)]; expected [(0.0, 5.0, 0), (8.0, 2.0, 120000), (10.0, 6.0, 240000)]"
+  },
+  {
+   "step": "range →",
+   "id": "midi.notes_where_they_play",
+   "pass": true,
+   "detail": "MIDI pieces [(0.0, 5.0, 0.0), (8.0, 2.0, 5.0), (10.0, 6.0, 10.0)]; note → beat {48: 0.25, 49: 1.25, 50: 2.25, 51: 3.25, 52: 4.25, 53: 8.25, 54: 9.25, 58: 10.25, 59: 11.25, 60: 12.25, 61: 13.25, 62: 14.25, 63: 15.25}"
+  },
+  {
+   "step": "range →",
+   "id": "automation.cut_and_moved",
+   "pass": true,
+   "detail": "volume envelope: outside the range as before, 5..7 beats now at 8..10 (max error 2.38e-08); points [(0.0, 0.6), (5.0, 0.7094), (6.0, 0.7094), (7.0, 0.7094), (8.0, 0.7094), (10.0, 0.7531), (10.0, 0.8188), (16.0, 0.95)]"
+  },
+  {
+   "step": "range →",
+   "id": "render.moved_part_equals_original_shifted",
+   "pass": true,
+   "detail": "render 8..10 beats vs the original 5..7: max |Δ| -141.7 dBFS"
+  },
+  {
+   "step": "range →",
+   "id": "render.outside_unchanged",
+   "pass": true,
+   "detail": "0..5 beats -142.6 dBFS, 10..16 beats -128.2 dBFS vs before"
+  },
+  {
+   "step": "range →",
+   "id": "render.vacated_silent",
+   "pass": true,
+   "detail": "5..8 beats peak 0.00e+00"
+  },
+  {
+   "step": "range →",
+   "id": "undo.one_step_per_press",
+   "pass": true,
+   "detail": "3 × ⌘Z, each back to the state before its press"
+  },
+  {
+   "step": "range →",
+   "id": "undo.render_identical",
+   "pass": true,
+   "detail": "render after undo vs before: -inf dBFS"
+  },
+  {
+   "step": "range →",
+   "id": "redo.exact",
+   "pass": true,
+   "detail": "3 × redo, each equal to the state after its press"
+  },
+  {
+   "step": "range →",
+   "id": "redo.render_identical",
+   "pass": true,
+   "detail": "render after redo vs after the move: -inf dBFS"
+  },
+  {
+   "step": "range ↓",
+   "id": "selection.on_bass",
+   "pass": true,
+   "detail": "selection on [3]"
+  },
+  {
+   "step": "range ↓",
+   "id": "automation.lane_on_bass",
+   "pass": true,
+   "detail": "Bass lanes: [{'owner': 3, 'param': 0}], points (beat, value): [(2.0, 0.9091), (2.0, 0.6438), (4.0, 0.6875), (4.0, 0.9091)]"
+  },
+  {
+   "step": "range ↓",
+   "id": "render.bass_plays_drums_at_drums_volume",
+   "pass": true,
+   "detail": "Bass track 2..4 beats vs the Drums track's 2..4 before (audio and volume automation): -145.1 dBFS"
+  },
+  {
+   "step": "range ↓",
+   "id": "render.bass_rest_unchanged",
+   "pass": true,
+   "detail": "Bass 0..2 and 4..16 beats vs before (its own volume outside the range): -inf dBFS"
+  },
+  {
+   "step": "range ↓",
+   "id": "undo.one_step",
+   "pass": true,
+   "detail": "one ⌘Z: back to the song as it was (the lane it made goes too)"
+  },
+  {
+   "step": "overlap",
+   "id": "drag.partly_over",
+   "pass": true,
+   "detail": "Perc after dragging 0..4 to 6: [(6.0, 4.0, 0), (10.0, 6.0, 48000)]; expected [(6.0, 4.0, 0), (10.0, 6.0, 48000)] (8..10 of the other clip deleted, 10..16 stays with its own audio)"
+  },
+  {
+   "step": "overlap",
+   "id": "render.cover_plays_dragged_clip",
+   "pass": true,
+   "detail": "Perc 6..10 = its 0..4 before (-inf dBFS); 10..16 unchanged (-inf dBFS)"
+  },
+  {
+   "step": "overlap",
+   "id": "drag.away_no_restore",
+   "pass": true,
+   "detail": "Perc after dragging it back to 0: [(0.0, 4.0, 0), (10.0, 6.0, 48000)] (8..10 stays empty)"
+  },
+  {
+   "step": "overlap",
+   "id": "undo.restores_cover_state",
+   "pass": true,
+   "detail": "⌘Z: the second drag undone in one step"
+  },
+  {
+   "step": "overlap",
+   "id": "undo.restores_covered_part",
+   "pass": true,
+   "detail": "⌘Z again: the first drag and its cut undone in one step; the covered 8..10 is back"
+  },
+  {
+   "step": "overlap",
+   "id": "drag.fully_inside",
+   "pass": true,
+   "detail": "Perc: [(8.0, 2.0, 0), (10.0, 4.0, 0), (14.0, 2.0, 144000)]; expected [(8.0, 2.0, 0), (10.0, 4.0, 0), (14.0, 2.0, 144000)] (the two uncovered sides as separate clips)"
+  },
+  {
+   "step": "overlap",
+   "id": "drag.fully_covering",
+   "pass": true,
+   "detail": "Perc after dropping 8..16 at 0: [(0.0, 8.0, 0)] (0..4 deleted)"
+  },
+  {
+   "step": "overlap",
+   "id": "undo.back",
+   "pass": true,
+   "detail": "⌘Z: back"
+  },
+  {
+   "step": "overlap",
+   "id": "arrows.partly_over",
+   "pass": true,
+   "detail": "Perc after 6 × → on the 0..4 clip: [(6.0, 4.0, 0), (10.0, 6.0, 48000)]"
+  },
+  {
+   "step": "overlap",
+   "id": "arrows.back_no_restore",
+   "pass": true,
+   "detail": "after 6 × ←: [(0.0, 4.0, 0), (10.0, 6.0, 48000)] (8..10 not restored)"
+  },
+  {
+   "step": "overlap",
+   "id": "arrows.undo",
+   "pass": true,
+   "detail": "12 × ⌘Z: back"
+  },
+  {
+   "step": "overlap",
+   "id": "alt_copy.wins",
+   "pass": true,
+   "detail": "Perc after ⌥-dragging a copy onto 10: [(0.0, 4.0, 0), (8.0, 2.0, 0), (10.0, 4.0, 0), (14.0, 2.0, 144000)]; expected [(0.0, 4.0, 0), (8.0, 2.0, 0), (10.0, 4.0, 0), (14.0, 2.0, 144000)]"
+  },
+  {
+   "step": "overlap",
+   "id": "alt_copy.undo",
+   "pass": true,
+   "detail": "⌘Z: back in one step"
+  },
+  {
+   "step": "empty space",
+   "id": "keys.only_material_replaces",
+   "pass": true,
+   "detail": "Perc after → on 3..8 (3..4 material, 4..8 empty): [(0.0, 3.0, 0), (4.0, 1.0, 72000), (8.0, 8.0, 0)]; the 8..16 clip stays whole"
+  },
+  {
+   "step": "empty space",
+   "id": "render.clip_under_empty_part_plays",
+   "pass": true,
+   "detail": "Perc 8..16 vs before: -inf dBFS"
+  },
+  {
+   "step": "empty space",
+   "id": "drag.only_material_replaces",
+   "pass": true,
+   "detail": "Perc after dragging the range 2..6 to 6..10: [(0.0, 2.0, 0), (6.0, 2.0, 48000), (8.0, 8.0, 0)]"
+  },
+  {
+   "step": "empty space",
+   "id": "undo.back",
+   "pass": true,
+   "detail": "⌘Z: back"
+  },
+  {
+   "step": "persist",
+   "id": "moved_again",
+   "pass": true,
+   "detail": "the → move of section 1 again"
+  },
+  {
+   "step": "persist",
+   "id": "reopen.same_project",
+   "pass": true,
+   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-fe2qo5vb/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
+  },
+  {
+   "step": "persist",
+   "id": "reopen.render_identical",
+   "pass": true,
+   "detail": "render after reopening vs right after the move: -inf dBFS"
+  },
+  {
+   "step": "persist",
+   "id": "reopen.undo_history",
+   "pass": true,
+   "detail": "⌘Z after reopening: {\"undone\": true} (R27: the history is saved with the project)"
+  },
+  {
+   "step": "persist",
+   "id": "backup.current",
+   "pass": true,
+   "detail": "backup written 1.2 s after the move"
+  },
+  {
+   "step": "persist",
+   "id": "crash.offer",
+   "pass": true,
+   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797116555060, \"undo_steps\": 17, \"undo_dropped\": 0}"
+  },
+  {
+   "step": "persist",
+   "id": "crash.recovered_same",
+   "pass": true,
+   "detail": "recovered project equals the state right before the kill (5 tracks)"
+  },
+  {
+   "step": "persist",
+   "id": "crash.undo_the_move",
+   "pass": true,
+   "detail": "⌘Z after recovering undoes the last move in one step ({\"undone\": true}; diff [])"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-song.png",
+  "02-range-selected.png",
+  "03-range-moved.png",
+  "04-range-down.png",
+  "05-overlap-dragged.png",
+  "06-overlap-moved-away.png",
+  "07-overlap-inside.png",
+  "08-overlap-alt-copy.png",
+  "09-empty-space-moved.png"
+ ],
+ "data": {
+  "geo": {
+   "per_q": 27.21875,
+   "x0": 261.0,
+   "h": 99.0,
+   "2": 112.0,
+   "3": 213.0,
+   "4": 314.0,
+   "5": 415.0
+  },
+  "range_moved": {
+   "drums": [
+    [
+     0.0,
+     5.0,
+     0
+    ],
+    [
+     8.0,
+     2.0,
+     120000
+    ],
+    [
+     10.0,
+     6.0,
+     240000
+    ]
+   ],
+   "bass": [
+    [
+     0.0,
+     5.0,
+     0
+    ],
+    [
+     8.0,
+     2.0,
+     120000
+    ],
+    [
+     10.0,
+     6.0,
+     240000
+    ]
+   ],
+   "auto": [
+    [
+     0.0,
+     0.6000000238418579
+    ],
+    [
+     16.0,
+     0.949999988079071
+    ],
+    [
+     5.0,
+     0.7093750238418579
+    ],
+    [
+     6.0,
+     0.7093750238418579
+    ],
+    [
+     7.0,
+     0.7093750238418579
+    ],
+    [
+     8.0,
+     0.7093750238418579
+    ],
+    [
+     10.0,
+     0.753125011920929
+    ],
+    [
+     10.0,
+     0.8187500238418579
+    ]
+   ]
+  },
+  "reopen_diff": [],
+  "crash_undo_diff": [],
+  "wall_seconds": 27.9,
+  "app_log_tail": "t /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-fe2qo5vb/Moves.3daw\n3DAW: MCP server at http://127.0.0.1:50787/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered 05-reopened.wav\n\n----- launch --offscreen --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-ptz31fd6/prefs\ninfo: 3DAW f1d07eb-20261212 starting; macOS 26.6.2; pid 60061\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.653 (build 653); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Moves\" from 2026-12-13 00:02 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-ptz31fd6/prefs/recovery/60055, 17 undo steps)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-60061/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:50828/mcp  (Ctrl-C to quit)\ninfo: recovery: recovered \"Moves\" from 2026-12-13 00:02 into /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-fe2qo5vb/Moves.3daw: 17 undo step(s), 0 media missing\ninfo: Recovered Moves (unsaved, from 2026-12-13 00:02). Save to keep it.\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}
