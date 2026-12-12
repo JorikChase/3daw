@@ -334,16 +334,22 @@ pub fn parts(v: *const View, row: Rect, hw: f32, role: M.TrackRole) vw.HeaderPar
         .arm = .{ .x = m.x + 60, .y = row.y + 4, .w = 17, .h = 14 },
         .gain = if (main) .{ .x = m.x + 3, .y = row.y + 4, .w = 36, .h = 14 } else .{ .x = m.x + 3, .y = row.y + 21, .w = 36, .h = 14 },
         .pan = .{ .x = m.x + 41, .y = row.y + 21, .w = 36, .h = 14 },
+        // D155: Width in the empty slot right under Pan (third line, right column)
+        .width = .{ .x = m.x + 41, .y = row.y + 38, .w = 36, .h = 14 },
         .meter = .{ .x = c.meter.x + 3, .y = row.y + 3, .w = 4, .h = @max(4, row.h - 6) },
     };
 }
 
-/// Send `k` of `n` returns in the mixer column's third line.
+/// Send `k` of `n` returns. D155: the third line's right column is Width (under Pan), so the
+/// sends sit under the volume field; with two or more returns and room for a fourth line they
+/// get that whole line instead.
 pub fn sendRect(v: *const View, row: Rect, hw: f32, k: usize, n: usize) Rect {
     const m = cols(v, row, hw).mix;
     const nn: f32 = @floatFromInt(@max(n, 1));
-    const w = @min(36, (m.w - 6 - (nn - 1) * 2) / nn);
-    return .{ .x = m.x + 3 + @as(f32, @floatFromInt(k)) * (w + 2), .y = row.y + 38, .w = w, .h = 14 };
+    const line4 = n > 1 and row.h >= 71;
+    const span: f32 = if (line4) m.w - 6 else 36;
+    const w = @min(36, (span - (nn - 1) * 2) / nn);
+    return .{ .x = m.x + 3 + @as(f32, @floatFromInt(k)) * (w + 2), .y = row.y + if (line4) @as(f32, 55) else 38, .w = w, .h = 14 };
 }
 
 fn dbText(buf: []u8, db: f32, floor: f32) []const u8 {
@@ -437,6 +443,8 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
         e.text(.micro, ps, H.pan.x + (H.pan.w - pw) / 2, H.pan.y + 10.5, t.text_primary, H.pan.intersect(clip));
         v.node(.{ .pan = tr.id }, H.pan, clip);
     }
+    // D155: Width right under Pan (a number field like Pan)
+    if (row.h >= 54 and shown(v, .mixer)) vw.emitWidthBox(v, e, H.width, tr.id, tr.width, t.surface_inset, null, t.text_primary, true, clip);
     // sends (one per return), Live's third line
     if (tr.role != .ret and tr.role != .main and row.h >= 54 and shown(v, .sends)) {
         var n: usize = 0;
@@ -446,7 +454,7 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
             if (rt.role != .ret) continue;
             defer k += 1;
             const r = sendRect(v, row, hw, k, n);
-            if (r.w < 10) break;
+            if (r.w < 8) break;
             var sd_db: ?f32 = null;
             for (tr.sends) |sd| if (sd.target == rt.id) {
                 sd_db = sd.gain_db;

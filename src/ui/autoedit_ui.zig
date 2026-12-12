@@ -76,6 +76,7 @@ pub fn params(v: *const View, p: *const core.Project, track: Id, out: []Pick) []
     put(out, &n, .{ .owner = track, .param = 0 }, "Mixer", true);
     put(out, &n, .{ .owner = track, .param = M.params.track_gain }, "Volume", false);
     put(out, &n, .{ .owner = track, .param = M.params.track_pan }, "Pan", false);
+    put(out, &n, .{ .owner = track, .param = M.params.track_width }, "Width", false); // D155
     for (tr.devices.items) |*d| {
         var nb: [48]u8 = undefined;
         put(out, &n, .{ .owner = d.id, .param = 0 }, @import("devices_ui.zig").deviceName(d), true);

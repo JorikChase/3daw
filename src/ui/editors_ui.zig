@@ -548,6 +548,8 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         const px = pc + tr.pan * pr.w / 2;
         e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1, @abs(px - pc)), .h = pr.h - 2 }, t.accent, 1, col);
         v.node(.{ .pan = tr.id }, pr, col);
+        // D155: Width right under Pan
+        vw.emitWidthBox(v, e, .{ .x = x + 6, .y = col.y + 57, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.surface_inset, t.accent, t.text_secondary, false, col);
         // gain: value + bar; meter
         var gb: [16]u8 = undefined;
         e.text(.micro, std.fmt.bufPrint(&gb, "{d:.1} dB", .{tr.gain_db}) catch "", x + 6, col.y + 70, t.text_secondary, col);
@@ -588,6 +590,7 @@ fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usiz
     e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1.5, @abs(px - pc)), .h = pr.h - 2 }, c, 0, col);
     e.rect(.{ .x = pc - 0.5, .y = pr.y - 1, .w = 1, .h = pr.h + 2 }, t.text_dim, 0, col);
     v.node(.{ .pan = tr.id }, pr, col);
+    vw.emitWidthBox(v, e, .{ .x = col.x + 6, .y = col.y + 57, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.look.display_well, c, t.text_secondary, false, col); // D155
     var gb: [16]u8 = undefined;
     _ = skin.readout(e, t, col.x + 6, col.y + 60, 8, std.fmt.bufPrint(&gb, "{d:.1}", .{tr.gain_db}) catch "", t.text_primary, col);
     const gr = Rect{ .x = col.x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
@@ -927,7 +930,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 if (@import("mixer_ui.zig").hidden(v, p, ti)) continue; // D121
                 if (x + sw > r.x + r.w) break;
                 var vb: [64]u8 = undefined;
-                try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2},\"xfade\":\"{s}\"}}", .{ tr.gain_db, tr.pan, @tagName(tr.xfade) }) });
+                var b2w: [96]u8 = undefined;
+                try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2},\"width\":{d:.2},\"xfade\":\"{s}\"}}", .{ tr.gain_db, tr.pan, tr.width, @tagName(tr.xfade) }) });
+                try put(w, first, filter, .{ .id = try F(&vb, "mixer.track.{d}.width", .{tr.id}), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "slider", .name = "Width", .rect = .{ .x = x + 6, .y = r.y + av.header_h + 4 + 55, .w = sw - 12, .h = 12 }, .visible = true, .value = try F(&b2w, "{{\"current\":{d:.2},\"min\":0,\"max\":2}}", .{tr.width}), .actions = "[\"drag\",\"double_click\"]" });
                 for (v.tm.strips[0..v.tm.n_strips]) |st| if (st.id == tr.id and st.src == .mixer) { // D121 drag to reorder
                     var tb: [64]u8 = undefined;
                     try put(w, first, filter, .{ .id = try F(&tb, "mixer.track.{d}.title", .{tr.id}), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "button", .name = tr.name.slice(), .rect = st.r, .visible = true, .actions = "[\"click\",\"drag\"]" });

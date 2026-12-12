@@ -1063,6 +1063,7 @@ pub const Core = struct {
             return switch (addr.param) {
                 P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
                 P.params.track_pan => A.fromReal(.pan, t.pan),
+                P.params.track_width => A.fromReal(.width, t.width),
                 else => null,
             };
         }
@@ -1222,6 +1223,7 @@ pub const Core = struct {
         if (c.project.trackIndex(addr.owner) != null) return switch (addr.param) {
             P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
             P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
+            P.params.track_width => .{ .name = "Width", .unit = "%", .default = 0.5 },
             else => null,
         };
         const loc = c.project.findDevice(addr.owner) orelse return null;
@@ -1256,6 +1258,7 @@ pub const Core = struct {
         if (c.project.trackIndex(addr.owner) != null) {
             return switch (addr.param) {
                 P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
+                P.params.track_width => std.fmt.bufPrint(buf, "{d:.0} %", .{A.toReal(.width, value) * 100}) catch "",
                 else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
             };
         }

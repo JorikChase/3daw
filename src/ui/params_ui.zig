@@ -14,13 +14,14 @@ const Id = core.Id;
 const ParamAddr = core.project.ParamAddr;
 const P = core.project.params;
 
-pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, fx };
+pub const Field = enum { gain_db, pan, width, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, fx };
 
 pub fn toReal(f: Field, v_in: f32) f32 {
     const v = std.math.clamp(v_in, 0, 1);
     return switch (f) {
         .gain_db => if (v <= 0) -150 else -60 + 66 * v,
         .pan => -1 + 2 * v,
+        .width => 2 * v, // D155
         .eq_on => if (v >= 0.5) 1 else 0,
         .eq_freq => 10 * std.math.pow(f32, 3000, v),
         .eq_gain => -30 + 60 * v,
@@ -35,6 +36,7 @@ pub fn fromReal(f: Field, x: f32) f32 {
     const v: f32 = switch (f) {
         .gain_db => if (x <= -60) 0 else (x + 60) / 66,
         .pan => (x + 1) / 2,
+        .width => x / 2,
         .eq_on => if (x >= 0.5) 1 else 0,
         .eq_freq => @log(@max(x, 10) / 10) / @log(@as(f32, 3000)),
         .eq_gain => (x + 30) / 60,
@@ -49,6 +51,7 @@ pub fn field(p: *const core.Project, addr: ParamAddr) ?Field {
     if (p.trackIndex(addr.owner) != null) return switch (addr.param) {
         P.track_gain => .gain_db,
         P.track_pan => .pan,
+        P.track_width => .width,
         else => null,
     };
     const loc = p.findDevice(addr.owner) orelse return null;
@@ -81,7 +84,11 @@ pub fn trackOf(p: *const core.Project, addr: ParamAddr) ?Id {
 /// Current project value (normalised). Plugin params come from the `PluginParams` provider.
 pub fn current(v: *const View, p: *const core.Project, addr: ParamAddr) ?f32 {
     const f = field(p, addr) orelse return null;
-    if (p.trackIndex(addr.owner)) |ti| return fromReal(f, if (f == .gain_db) p.tracks.items[ti].gain_db else p.tracks.items[ti].pan);
+    if (p.trackIndex(addr.owner)) |ti| return fromReal(f, switch (f) {
+        .gain_db => p.tracks.items[ti].gain_db,
+        .width => p.tracks.items[ti].width,
+        else => p.tracks.items[ti].pan,
+    });
     const loc = p.findDevice(addr.owner).?;
     const d = &p.tracks.items[loc.track].devices.items[loc.device];
     return switch (d.kind) {
@@ -111,7 +118,7 @@ const eq_field_names = [_][]const u8{ "On", "Freq", "Gain", "Q" };
 /// Name of the parameter, written into `buf` when composed ("EQ 3 Gain").
 pub fn name(v: *const View, p: *const core.Project, addr: ParamAddr, buf: []u8) []const u8 {
     if (v.param_info) |pi| if (pi.describe(pi.ctx, addr)) |d| return d.name;
-    if (p.trackIndex(addr.owner)) |_| return if (addr.param == P.track_gain) "Gain" else if (addr.param == P.track_pan) "Pan" else "?";
+    if (p.trackIndex(addr.owner)) |_| return if (addr.param == P.track_gain) "Gain" else if (addr.param == P.track_pan) "Pan" else if (addr.param == P.track_width) "Width" else "?";
     const loc = p.findDevice(addr.owner) orelse return "?";
     const d = &p.tracks.items[loc.track].devices.items[loc.device];
     return switch (d.kind) {
@@ -140,6 +147,7 @@ pub fn format(v: *const View, p: *const core.Project, addr: ParamAddr, value: f3
     return switch (f) {
         .gain_db => if (x <= -150) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{x}) catch "",
         .pan => if (@abs(x) < 0.005) "C" else std.fmt.bufPrint(buf, "{d:.0}{s}", .{ @abs(x) * 50, if (x < 0) "L" else "R" }) catch "",
+        .width => std.fmt.bufPrint(buf, "{d:.0}%", .{x * 100}) catch "",
         .eq_on => if (x >= 0.5) "On" else "Off",
         .eq_freq => if (x >= 1000) std.fmt.bufPrint(buf, "{d:.2} kHz", .{x / 1000}) catch "" else std.fmt.bufPrint(buf, "{d:.0} Hz", .{x}) catch "",
         .eq_gain => std.fmt.bufPrint(buf, "{d:.1} dB", .{x}) catch "",
@@ -162,6 +170,7 @@ pub fn ofTarget(v: *const View, p: *const core.Project, t: vw.Target) ?ParamAddr
     return switch (t) {
         .gain => |id| .{ .owner = id, .param = P.track_gain },
         .pan => |id| .{ .owner = id, .param = P.track_pan },
+        .width => |id| .{ .owner = id, .param = P.track_width },
         .eq_band => |b| .{ .owner = b.dev, .param = P.eq(b.band, P.eq_gain) },
         .eq_band_toggle => |b| .{ .owner = b.dev, .param = P.eq(b.band, P.eq_on) },
         .shape_depth => |id| if (p.findDevice(id) != null) ParamAddr{ .owner = id, .param = P.shaper_depth } else null,

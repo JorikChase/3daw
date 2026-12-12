@@ -167,6 +167,11 @@ pub fn header(v: *View, e: *draw.Emitter, L: Layout, tr: *const core.Track, i: u
         const ps = if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
         e.text(.micro, ps, H.pan.x + 3, H.pan.y + 10.5, t.text_secondary, H.pan.intersect(clip));
         v.node(.{ .pan = tr.id }, H.pan, clip);
+        // D155: Width under Pan (same well)
+        if (row.h >= 54) {
+            prim.shape(e, H.width, l.display_well, .{}, clip);
+            vw.emitWidthBox(v, e, H.width, tr.id, tr.width, tk.withAlpha(col, 0), col, t.text_secondary, false, clip);
+        }
     }
     if (tr.view_mode) |m| {
         const chip = Rect{ .x = H.mute.x - 16, .y = H.mute.y + 1, .w = 13, .h = 13 };

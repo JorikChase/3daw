@@ -159,6 +159,15 @@ test "D117 headers on the right: name strip, I/O and mixer columns; returns then
     try testing.expect(io.x + io.w <= act.x and act.x + act.w <= meter.x);
     for ([_]view.Target{ F.live(.in_ch, t0, 0), F.live(.monitor, t0, 0), F.live(.monitor, t0, 1), F.live(.monitor, t0, 2), F.live(.out, t0, 0), .{ .solo = t0 }, .{ .arm = t0 }, .{ .gain = t0 }, .{ .pan = t0 }, .{ .send = .{ .track = t0, .ret = f.ret } } }) |tg|
         try testing.expect(f.v.findNode(tg) != null);
+    // D155: Width right under Pan (same column and size), clear of the sends
+    if (f.v.findNode(.{ .width = t0 })) |wn| {
+        const pr = try f.rect(.{ .pan = t0 });
+        try testing.expectEqual(pr.x, wn.rect.x);
+        try testing.expectEqual(pr.w, wn.rect.w);
+        try testing.expect(wn.rect.y >= pr.y + pr.h);
+        const sr = try f.rect(.{ .send = .{ .track = t0, .ret = f.ret } });
+        try testing.expect(sr.x + sr.w <= wn.rect.x or sr.y >= wn.rect.y + wn.rect.h);
+    }
     // the return: letter, S, Post / Pre, no arm; Main: cue and main outputs, volume, pan only
     try testing.expect(f.v.findNode(.{ .arm = f.ret }) == null);
     try testing.expect(f.v.findNode(F.live(.ret_prepost, f.ret, 0)) != null);

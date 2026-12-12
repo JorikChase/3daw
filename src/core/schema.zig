@@ -1278,6 +1278,7 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "project", "crossfader", Limit{ .float = .{ -1, 1, 0 } } }, // Live's crossfader (docs/live-gaps.md)
         .{ "track", "gain_db", Limit{ .float = .{ -150, 24, 0 } } },
         .{ "track", "pan", Limit{ .float = .{ -1, 1, 0 } } },
+        .{ "track", "width", Limit{ .float = .{ 0, 2, 0 } } }, // D155
         .{ "track", "midi_in_channel", Limit{ .int = .{ 0, 16 } } }, // M5 MIDI
         // M4 mixer
         .{ "track", "parent", Limit{ .ref = .{ true, &.{"track"} } } },

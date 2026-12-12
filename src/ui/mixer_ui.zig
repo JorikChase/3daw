@@ -78,7 +78,8 @@ pub fn sendRectL(v: *const View, L: Layout, p: *const core.Project, row: Rect, k
 pub fn sendRect(p: *const core.Project, row: Rect, k: usize, hw: f32) Rect {
     var n: usize = 0;
     for (p.tracks.items) |t| n += @intFromBool(t.role == .ret);
-    const avail = hw - 30;
+    // D155: the sends share the line with Width (under Pan): they take the gain column
+    const avail = @round(@max(0, hw - 40) * 116 / 180) + 3;
     const w = @min(44, avail / @as(f32, @floatFromInt(@max(n, 1))) - 3);
     return .{ .x = row.x + 12 + @as(f32, @floatFromInt(k)) * (w + 3), .y = row.y + 43, .w = w, .h = 10 };
 }

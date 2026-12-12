@@ -28,6 +28,10 @@ pub fn touches(p: *const P.Project, cmd: P.Command, out: *[8]Touch) []const Touc
             out[0] = .{ .addr = .{ .owner = a.track, .param = P.params.track_pan }, .value = A.fromReal(.pan, a.pan) };
             n = 1;
         },
+        .set_track_width => |a| {
+            out[0] = .{ .addr = .{ .owner = a.track, .param = P.params.track_width }, .value = A.fromReal(.width, a.width) };
+            n = 1;
+        },
         .set_eq_band => |a| {
             const loc = p.findDevice(a.device) orelse return out[0..0];
             const old = p.tracks.items[loc.track].devices.items[loc.device].eq[a.band];

@@ -29,7 +29,7 @@ pub const grid = 32;
 
 // ---------------------------------------------------------------- normalised ↔ real
 
-pub const Field = enum { gain_db, pan, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, shaper_param };
+pub const Field = enum { gain_db, pan, width, eq_on, eq_freq, eq_gain, eq_q, shaper_depth, shaper_phase, plugin, shaper_param };
 
 /// Track gain: v = 0 → silence (−150 dB), else −60 + 66·v dB (0 dB at v = 10/11, +6 dB at 1).
 pub fn toReal(f: Field, v_in: f32) f32 {
@@ -37,6 +37,7 @@ pub fn toReal(f: Field, v_in: f32) f32 {
     return switch (f) {
         .gain_db => if (v <= 0) -150 else -60 + 66 * v,
         .pan => -1 + 2 * v,
+        .width => 2 * v, // D155: 0 (mono) .. 1 (100 %) .. 2 (200 %)
         .eq_on => if (v >= 0.5) 1 else 0,
         .eq_freq => 10 * fastm.pow(f32, 3000, v),
         .eq_gain => -30 + 60 * v,
@@ -52,6 +53,7 @@ pub fn fromReal(f: Field, x: f32) f32 {
     const v: f32 = switch (f) {
         .gain_db => if (x <= -60) 0 else (x + 60) / 66,
         .pan => (x + 1) / 2,
+        .width => x / 2,
         .eq_on => if (x >= 0.5) 1 else 0,
         .eq_freq => @log(@max(x, 10) / 10) / @log(@as(f32, 3000)),
         .eq_gain => (x + 30) / 60,
@@ -86,6 +88,8 @@ pub const RouteC = struct { mod: u16, depth: f32, bipolar: bool };
 pub const Kind = union(enum) {
     track_gain,
     track_pan,
+    /// D155: the track's stereo width (at the fader, with pan).
+    track_width,
     /// `eq` index into Track.eqs, band 0..7, field.
     eq: struct { eq: u8, band: u8, field: Field },
     /// `idx` into Track.shapers (device first modules and D62 hosted modules); `p`/`spec` for
@@ -317,7 +321,7 @@ test "normalised mapping round trips and anchors" {
     try testing.expectApproxEqAbs(@as(f32, 6), toReal(.gain_db, 1), 1e-5);
     try testing.expectApproxEqAbs(@as(f32, 30_000), toReal(.eq_freq, 1), 0.5);
     try testing.expectApproxEqAbs(@as(f32, 40), toReal(.eq_q, 1), 1e-3);
-    for ([_]Field{ .gain_db, .pan, .eq_freq, .eq_gain, .eq_q, .shaper_depth }) |f| {
+    for ([_]Field{ .gain_db, .pan, .width, .eq_freq, .eq_gain, .eq_q, .shaper_depth }) |f| {
         var v: f32 = 0.05;
         while (v < 1) : (v += 0.1) try testing.expectApproxEqAbs(v, fromReal(f, toReal(f, v)), 1e-4);
     }

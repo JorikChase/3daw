@@ -454,6 +454,8 @@ pub const Track = struct {
     audible: f32 = 1,
     gain_db: f32 = 0,
     pan: f32 = 0,
+    /// D155: stereo width at the fader (0 mono .. 1 unchanged .. 2), applied before gain/pan.
+    width: f32 = 1,
     /// M4: notes of the MIDI clips (sorted) and the instrument (index into `plugins`) they go to.
     notes: []const midi.NoteC = &.{},
     instrument: ?u16 = null,
@@ -1363,6 +1365,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             .audible = if (audible) xf else 0,
             .gain_db = t.gain_db,
             .pan = t.pan,
+            .width = t.width,
             .notes = if (t.kind == .midi) try midi.compileNotes(a, p, t, p.tempo_bpm, sample_rate) else &.{},
             .instrument = instrument,
             .inst_fx = inst_fx,
@@ -1726,6 +1729,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 return switch (addr.param) {
                     core.project.params.track_gain => .{ ti, .track_gain, A.fromReal(.gain_db, t.gain_db) },
                     core.project.params.track_pan => .{ ti, .track_pan, A.fromReal(.pan, t.pan) },
+                    core.project.params.track_width => .{ ti, .track_width, A.fromReal(.width, t.width) },
                     else => if (core.project.params.isMidiCc(addr.param)) |cc| .{ ti, .{ .midi_cc = cc }, 0 } else null,
                 };
             }
