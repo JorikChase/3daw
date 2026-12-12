@@ -124,21 +124,33 @@ def main():
     a = ap.parse_args()
     prefs_root = tempfile.mkdtemp(prefix="3daw-ut-arr-moves-prefs-")
     prefs = os.path.join(prefs_root, "prefs")
-    findings = []
+    findings = [
+        "**Fixed (D153):** a range moved by the arrows or by a drag cleared its whole destination on every track, also where the range was empty, so a partly empty range erased clips it only passed over with empty space. Now only what the moved clip parts cover is replaced (core `moveRange`), and the same for ⌥-drag copies of a range (`copyRangeTo`).",
+        "**Fixed (D151):** automation inside a moved range moved as bare points: the envelope was not cut at the range edges, so the outside parts changed shape (a ramp through an edge was bent), the moved part lost the values at its edges, and what it landed on lost its own points over a wider span. Now every envelope is cut exactly at the range edges and where it lands (new `core/arrange_auto.zig`): breakpoints with the envelope's own values, re-tensioned curves; the moved part equals the original part, shifted, and the outside reads exactly as before (renders identical to the sample). ↑/↓ used to leave the automation behind; it now goes to the same parameter on the target track (Notes).",
+        "**Fixed (D152):** a plain clip drag (audio or MIDI) left the clip overlapping the one it was dropped on. Now the dropped clip wins on release: the covered part goes, the uncovered sides stay as separate clips with their own audio; moving it away does not bring it back; ⌘Z does. The drop, the cut, the automation Follow (D31) and a Shuffle butt are one undo step (Follow and the butt used to be extra steps). Arrow moves and ⌥-drag copies already replaced what they covered.",
+        "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways; double-clicking an empty MIDI lane makes a clip of one grid step. MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
+        "Engine tests: core `arrange_auto` (envelope cut and move exact to 1e-4 incl. curves and steps, one undo step; ↑/↓ lanes onto the target's volume, a missing device parameter stays), core `arrange` (D118 move and ⌥-copy tests updated to the cut envelopes); UI `live_workflow_test` (→×3 over audio/MIDI/automation sticking out both sides with undo/redo fingerprints, ↓ with automation, drag/arrow/⌥-drag overlaps partly/inside/covering, partly empty ranges by keys and by drag, drop below the last track, wheel/Shift/⌘/pinch, trim vs ⌘ vs Shift-stretch).",
+    ]
     try:
         with Session("arr-moves", a.out, a.bin, args=("--offscreen", "--prefs", prefs)) as S:
             run(S, prefs, findings)
     finally:
         shutil.rmtree(prefs_root, ignore_errors=True)
     return S.write_report(
-        "D151–D153 moving material (Live)",
+        "D151–D154 moving material and mouse gestures (Live)",
         "Song at 120 BPM: Drums and Bass (16 beats of audio each, one sine burst per beat at its own pitch, so every sample is traceable to its source position), Keys (a MIDI clip 0..16 with one note per beat), Perc (two clips: 0..4 and 8..16), Drums with a volume ramp. The Arrange + Session layout zoomed to the song. Every input goes through the OS event queue (ui_drag / ui_click / ui_key). Behaviour per D118, D144, D151–D153; Live 12 manual only (clean-room). The full write-up with what could not be verified against Live is `report.md`'s Notes section.",
         findings,
         notes=NOTES)
 
 
 NOTES = [
-    "Stepping a range with the arrow keys moves its material one grid step per press, and each press is an edit of its own: the moved part covers the next grid step of whatever lies there, including the part of its own clip that stuck out of the range (D152). Three → presses on 5..7 therefore leave the right-hand rest of each clip from 10 beats on, not from 7. Live does the same as far as the manual describes (every nudge is an edit; there is no floating selection), but this was not compared with Live in this pass.",
+    "**Not verified against Live (no Live in this pass; clean-room).** (1) Stepping a range with the arrow keys is one edit per press, so each step's moved part covers the next grid step of whatever lies there, including the part of its own clip that stuck out of the range (D152): three → on 5..7 leave the right-hand rest of each clip from 10 beats on. The manual describes nudging as repeated edits with no floating selection, so this should match, but it was not compared. (2) The span a moved range leaves behind has no automation of its own; 3DAW draws a straight line between the envelope's values at its two edges (with a breakpoint kept at each edge, the automation outside the range is unchanged to the sample). Live might leave a step or hold a value there instead. (3) Exponential curve segments cut at a range edge keep their exact shape (the tension is rescaled to the cut part); S-curve and stair-step segments keep their shape type and are exact only at the breakpoints. (4) A MIDI note that starts before a cut and runs across it stays in the left part (cut off at the clip end); the right part does not play it, as with ⌘E. Live may shorten or split such a note instead.",
+    "**↑/↓ and automation (D151):** each automated parameter goes to the same parameter on the target track: the track's own volume, pan or MIDI CC, or a device parameter when the target has the same device (same kind; for a plug-in, the same plug-in) at the same position in the chain. On the target, the parameter keeps its own value outside the range: its envelope if it has one, otherwise its current setting (a lane is created with breakpoints at the range edges). **When the target lacks the parameter** (no such device there), that lane is not moved: it stays on the source track untouched, so nothing is invented or lost, and the clips move without it. The same happens when the target has the parameter but neither an envelope nor a value core can read (an unautomated EQ band, plug-in parameter or MIDI CC on the target): core cannot place the target's own value outside the range, so the lane stays put. Live itself may simply never carry automation between tracks; this was not checked.",
+    "**Moving clips (not ranges) and automation:** dragging a single clip carries the automation under it on its own track (D31 Follow, now in the same undo step as the drag). Moving selected clips with the arrow keys or as a multi-clip drag does not carry automation. With Lock Envelopes off, Live probably moves the envelopes in both cases; this is outside D151 (which is about ranges) and is left for the timeline/clip spec.",
+    "**⌘D on a time selection** still clears the whole destination (empty space included) and copies automation points without the edge cuts. That is a duplicate, not a move, so D153/D151 were not applied to it here; the spec should say whether they should be.",
+    "**Draft `docs/arrangement-ux-draft.md` §B (moving), today:** B.10 drag by the title bar, grid snap, ⌘ held during the drag bypasses it: works (a ⌘ press on a clip is Live's ⌘-click, add to the selection). B.11 dragging a range's body moves only the range, cut at the edges: works. B.12 ←/→ one grid step: works. B.13 (?) ↑/↓ move to the track above/below: what 3DAW does (D118), unchanged; in the Clip View note editor ↑/↓ transpose. B.14 D152/D153: fixed here. B.15 clips move only onto tracks of their kind: works (a drag over the wrong kind keeps the last valid track). B.16 drop below the last track = a new track: **added here** (audio or MIDI to match, before the returns, one undo step, for single clips, selected clips and ranges, ⌥ copies too).",
+    "**Draft §H (mouse, wheel, shortcuts), today:** H.47 wheel scrolls up/down, Shift+wheel sideways: **Shift+wheel added here** for the arrangement (the note editor already had it; the sample editor scrolls sideways with any wheel). H.48 (?) ⌘+wheel / pinch zoom around the pointer: already so (also ⌥+wheel over the lanes zooms); unchanged. H.49 (?) ⌥+wheel over a track changes its height: today ⌥+wheel over the track headers scales all tracks' heights, over the lanes it zooms; unchanged. H.50 (?) wheel over knobs/sliders: effect, drum-pad, reverb, EQ and plug-in panel controls take the wheel (Shift fine); the track header's volume/pan number boxes do not; unchanged. H.51 (?) drag up/down with Shift fine: volume/pan/knobs do (Shift = ×0.1); ⌘ fine is not there; unchanged. H.52 click + Delete resets, double-click a number box types a value: **not there today** (double-click on volume/pan resets it to 0 dB / centre instead of opening a text field; Delete does not reset a clicked control). Not changed in this pass: it touches every control and is left as a follow-up. H.53 double-click an empty MIDI lane = an empty clip of one grid step: **changed here** (was one bar at the bar start; now the grid cell under the pointer). H.54 context menus: right-click menus exist for clips, lanes, selections and panels; the Report item is another thread's. H.55 hint line + shortcuts in menus: the Info view shows each control's name and actions on hover, and the arrangement context menu shows shortcuts (Cut ⌘X … Consolidate ⌘J); tooltips do not list modifier gestures (⌥-drag, ⌘ no-snap, Shift-stretch) yet.",
+    "**Clip View gestures, today:** note editor: ⌥-drag duplicates notes, ⌘ bypasses snapping (View.snap), the wheel over a note sets its velocity (Shift fine, D93), ⌘/⌥+wheel zooms around the pointer, Shift+wheel scrolls sideways, plain wheel scrolls the keys; edge drags trim notes. Sample editor: wheel scrolls in time, ⌘/⌥+wheel zooms around the pointer. These are covered by the existing view tests (piano roll D93, M5 zoom) and were not changed.",
 ]
 
 
@@ -533,6 +545,149 @@ def run(S, prefs, findings):
         S.data["crash_undo_diff"] = diffs(moved_state, strip(m.call("project_get")))[:20]
         S.check("persist", "crash.undo_the_move", bool(u.get("undone")) and back, f"⌘Z after recovering undoes the last move in one step ({json.dumps(u)[:80]}; diff {S.data['crash_undo_diff'][:4]})")
     S.m = m
+    gestures(S, tD, tB, tK, tP, p1)
+
+
+def gestures(S, tD, tB, tK, tP, p1):
+    """D154 (draft B, H): the mouse, wheel and modifier gestures in the arrangement."""
+    m = S.m
+    m.call("workspace_switch", name="arrange_session")
+    time.sleep(0.3)
+
+    def proj():
+        return m.call("project_get")
+
+    def clips(t, pj=None):
+        tr = next(x for x in (pj or proj())["tracks"] if x["id"] == t)
+        return sorted(tr.get("clips", []), key=lambda c: c["start"])
+
+    def settle():
+        last, same, t0 = None, 0, time.time()
+        while time.time() - t0 < 3:
+            r = m.call("project_get").get("revision")
+            same = same + 1 if r == last else 0
+            if same >= 2:
+                return
+            last = r
+            time.sleep(0.08)
+
+    def tree():
+        return {n["id"]: n for n in m.call("ui_get_tree")["nodes"]}
+
+    def clip_node(cid, t=None):
+        t = t or tree()
+        return next((n for i, n in t.items() if i.endswith(f".clip.{cid}")), None)
+
+    def undo(n=1):
+        for _ in range(n):
+            m.call("project_undo")
+        settle()
+
+    m.call("ui_click", x=200, y=860)
+    m.call("ui_key", key="w")
+    time.sleep(0.3)
+    b = clip_node(p1)["bounds"]
+    per_q = b[2] / 4.0
+    x0 = b[0]
+    yt = b[1] + 5
+    s0 = strip(proj())
+
+    # ⌘ while dragging bypasses the grid (draft B.10)
+    m.call("ui_drag", **{"from": {"x": x0 + per_q * 0.5, "y": yt}, "to": {"x": x0 + per_q * 1.8, "y": yt}})
+    settle()
+    st = clips(tP)[0]["start"] / Q
+    m.call("project_undo")
+    settle()
+    # ⌘ goes down after the press (a ⌘-press on a clip is Live's ⌘-click: add to the selection)
+    m.call("ui_drag", **{"from": {"x": x0 + per_q * 0.5, "y": yt}, "to": {"x": x0 + per_q * 1.8, "y": yt}, "end_modifiers": {"cmd": True}})
+    settle()
+    sf = clips(tP)[0]["start"] / Q
+    S.check("D154 gestures", "drag.snaps_cmd_bypasses", st == 1.0 and 1.1 < sf < 1.5, f"a 1.3-beat drag lands at beat {st:g} (grid); with ⌘ held at beat {sf:.3f} (off the grid)")
+    undo()
+
+    # edge drag trims; Shift at the edge stretches (warps)
+    b = clip_node(p1)["bounds"]
+    edge = (b[0] + b[2] - 1, b[1] + b[3] * 0.6)
+    m.call("ui_drag", **{"from": {"x": edge[0], "y": edge[1]}, "to": {"x": edge[0] - per_q * 1.3, "y": edge[1]}})
+    settle()
+    c = clips(tP)[0]
+    trim_ok = c["length"] == 3 * Q and c["offset"] == 0 and not c.get("warp", {}).get("on")
+    S.check("D154 gestures", "edge.trim", trim_ok, f"right edge dragged 1.3 beats left: length {c['length'] / Q:g} beats (grid), offset {c['offset']}, warp {c.get('warp', {}).get('on')}")
+    undo()
+    m.call("ui_drag", **{"from": {"x": edge[0], "y": edge[1]}, "to": {"x": edge[0] + per_q * 2, "y": edge[1]}, "modifiers": {"shift": True}})
+    settle()
+    c = clips(tP)[0]
+    S.check("D154 gestures", "edge.shift_stretches", c.get("warp", {}).get("on") and c["length"] > 5 * Q, f"Shift + right edge 2 beats right: length {c['length'] / Q:.2f} beats, warp {c.get('warp', {}).get('on')} (stretched, not trimmed)")
+    S.shot("gesture-shift-stretch")
+    undo()
+
+    # ⌥-drag copies (D144) — section 3 covers it over other clips; here onto empty time
+    m.call("ui_drag", **{"from": {"x": x0 + per_q * 0.5, "y": yt}, "to": {"x": x0 + per_q * 20.5, "y": yt}, "modifiers": {"alt": True}})
+    settle()
+    cs = [(c["start"] / Q, c["length"] / Q) for c in clips(tP)]
+    S.check("D154 gestures", "alt_drag.copies", (0.0, 4.0) in cs and (20.0, 4.0) in cs, f"Perc clips after ⌥-drag to beat 20: {cs}")
+    undo()
+
+    # dropped below the last track: a new track (draft B.16)
+    t = tree()
+    rows = sorted((n["bounds"][1] + n["bounds"][3], i) for i, n in t.items() if i.startswith("arrangement.track.") and i.endswith(".header"))
+    perc_h = t[f"arrangement.track.{tP}.header"]["bounds"]
+    main_h = t.get("arrangement.track.1.header", {}).get("bounds")
+    below = perc_h[1] + perc_h[3] + (min(30, (main_h[1] - perc_h[1] - perc_h[3]) / 2) if main_h and main_h[1] > perc_h[1] else 30)
+    S.data["drop_below_y"] = {"perc_bottom": perc_h[1] + perc_h[3], "main_top": main_h and main_h[1], "y": below}
+    n0 = len(proj()["tracks"])
+    m.call("ui_drag", **{"from": {"x": x0 + per_q * 0.5, "y": yt}, "to": {"x": x0 + per_q * 2.5, "y": below}})
+    settle()
+    pj = proj()
+    new = [x for x in pj["tracks"] if x["id"] not in (1, tD, tB, tK, tP) and any(c["id"] == p1 for c in x.get("clips", []))]
+    S.check("D154 gestures", "drop_below.new_track", len(pj["tracks"]) == n0 + 1 and len(new) == 1 and new[0]["kind"] == "audio" and new[0]["clips"][0]["start"] == 2 * Q, f"tracks {n0} → {len(pj['tracks'])}; p1 on {[(x['name'], x['kind']) for x in new]}")
+    S.shot("gesture-drop-below")
+    undo()
+    S.check("D154 gestures", "drop_below.one_undo_step", strip(proj()) == s0, "⌘Z: the new track and the move undone together")
+
+    # double-click an empty MIDI lane: a clip of one grid step (draft H.53)
+    kh = tree()[f"arrangement.track.{tK}.header"]["bounds"]
+    m.call("ui_double_click", x=x0 + per_q * 18.5, y=kh[1] + kh[3] * 0.6)
+    settle()
+    kc = sorted(next(x for x in proj()["tracks"] if x["id"] == tK).get("midi_clips", []), key=lambda c: c["start"])
+    g = (tree().get("arrangement.selection") or {}).get("value", {}).get("grid_ticks") or Q
+    S.check("D154 gestures", "dblclick.midi_clip_one_grid_step", any(c["start"] == (18 * Q // g) * g and c["length"] == g for c in kc), f"Keys clips (start, length in beats): {[(c['start'] / Q, c['length'] / Q) for c in kc]}; grid {g / Q:g} beat")
+    undo()
+
+    # wheel: vertical; Shift: sideways; ⌘ and pinch: zoom around the pointer (draft H.47, H.48)
+    for i in range(10):
+        m.call("track_add", name=f"Extra {i + 1}")
+    settle()
+    m.call("ui_key", key="w")
+    time.sleep(0.2)
+    p2 = clips(tP)[1]["id"]  # 8..16: not cut off by the lanes' left edge (tree bounds are clipped)
+    b0 = clip_node(p2)["bounds"]
+    px, py = b0[0] + b0[2] * 0.5, b0[1] + b0[3] * 0.5
+    m.call("ui_scroll", x=px, y=py, dy=60)
+    b1 = clip_node(p2)["bounds"]
+    S.check("D154 gestures", "wheel.vertical", b1[1] < b0[1] - 20 and abs(b1[0] - b0[0]) < 0.5, f"wheel down 60 pt: the clip moved {b0[1] - b1[1]:.0f} pt up, {b1[0] - b0[0]:.1f} pt sideways")
+    m.call("ui_scroll", x=px, y=py, dy=-60)
+    m.call("ui_scroll", x=px, y=py, dy=30, shift=True)
+    b2 = clip_node(p2)["bounds"]
+    S.check("D154 gestures", "shift_wheel.horizontal", abs(b0[0] - b2[0] - 30) < 0.5 and abs(b2[1] - b0[1]) < 0.5, f"Shift+wheel 30: the clip moved {b0[0] - b2[0]:.1f} pt left, {b2[1] - b0[1]:.1f} pt down")
+    m.call("ui_key", key="w")
+    time.sleep(0.2)
+    b0 = clip_node(p2)["bounds"]
+    px = b0[0] + b0[2] * 0.5  # beat 12 under the pointer
+    m.call("ui_scroll", x=px, y=py, dy=-80, cmd=True)
+    b3 = clip_node(p2)["bounds"]
+    k = b3[2] / b0[2]
+    stay = b3[0] + b3[2] * 0.5 - px
+    S.check("D154 gestures", "cmd_wheel.zoom_at_pointer", k > 1.5 and abs(stay) < 2, f"⌘+wheel: {k:.2f}× wider; beat 12 (under the pointer) moved {stay:.2f} pt")
+    S.shot("gesture-cmd-wheel-zoom")
+    m.call("ui_scroll", x=px, y=py, magnify=-0.3)
+    b4 = clip_node(p2)["bounds"]
+    stay = b4[0] + b4[2] * 0.5 - px
+    S.check("D154 gestures", "pinch.zoom_at_pointer", b4[2] < b3[2] * 0.9 and abs(stay) < 2, f"pinch out: {b4[2] / b3[2]:.2f}× the width; beat 12 moved {stay:.2f} pt")
+    alt0 = clip_node(p2)["bounds"]
+    m.call("ui_scroll", x=px, y=py, dy=-40, alt=True)
+    alt1 = clip_node(p2)["bounds"]
+    S.data["alt_wheel_over_lanes"] = {"width_before": alt0[2], "width_after": alt1[2], "height_before": alt0[3], "height_after": alt1[3]}
 
 
 if __name__ == "__main__":

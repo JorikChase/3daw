@@ -1025,6 +1025,22 @@ const hand_tools = [_]Hand{
             return .{ .double_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
         }
     }.f),
+    hand("ui_scroll", "Scroll wheel / pinch", "D154: a scroll-wheel or trackpad scroll at x/y (dy > 0 = down, dx > 0 = right, in points) with modifiers held (Shift = sideways, ⌘/⌥ = zoom around the pointer in the arrangement), or with `magnify` ≠ 0 a trackpad pinch (> 0 zooms in). Same input path as the mouse.", struct {
+        x: f32,
+        y: f32,
+        dx: f32 = 0,
+        dy: f32 = 0,
+        magnify: f32 = 0,
+        shift: bool = false,
+        ctrl: bool = false,
+        alt: bool = false,
+        cmd: bool = false,
+        pub const docs = .{ .x = "Window x in logical px.", .y = "Window y in logical px.", .dx = "Horizontal scroll (points).", .dy = "Vertical scroll (points).", .magnify = "Pinch amount (0 = a scroll).", .shift = "Shift held.", .ctrl = "Control held.", .alt = "Option held.", .cmd = "Command held." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .wheel = .{ .x = a.x, .y = a.y, .dx = a.dx, .dy = a.dy, .magnify = a.magnify, .mods = .{ .shift = a.shift, .ctrl = a.ctrl, .alt = a.alt, .cmd = a.cmd } } };
+        }
+    }.f),
     hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree (a nested item prefixes its ancestors, e.g. ctx_menu.item.3.5), clicked with ui_click. Target a node id or x/y.", struct {
         id: ?[]const u8 = null,
         x: ?f32 = null,

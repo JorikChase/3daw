@@ -2826,6 +2826,18 @@ pub const App = struct {
         return res;
     }
 
+    /// ui_scroll (D154): one wheel / trackpad scroll, or a pinch, at a window point.
+    pub fn wheel(app: *App, e: mcp.WheelEvent) !void {
+        const w = app.win orelse return error.Unsupported;
+        app.uiStep();
+        if (e.magnify != 0) {
+            try w.inject(.{ .magnify = .{ .x = e.x, .y = e.y, .amount = e.magnify } });
+        } else {
+            try w.inject(.{ .scroll = .{ .x = e.x, .y = e.y, .dx = e.dx, .dy = e.dy, .mods = .{ .shift = e.mods.shift, .alt = e.mods.alt, .ctrl = e.mods.ctrl, .cmd = e.mods.cmd } } });
+        }
+        app.uiStep();
+    }
+
     /// ui_double_click (M4): the second press carries clicks = 2.
     pub fn doubleClick(app: *App, t: mcp.ClickTarget) !mcp.ClickResult {
         const w = app.win orelse return error.Unsupported;
