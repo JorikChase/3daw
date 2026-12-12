@@ -1327,6 +1327,9 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
     const P = parts(L);
     switch (v.drag) {
         .midi_move => |*d| {
+            // ⌥ during the drag: copy instead (Live); take-lane clips keep ⌥-drag = move (takes_ui)
+            if (mods.alt) if (core.project.findMidiClip(p, d.clip)) |l| if (p.tracks.items[l.track].midi_clips.items[l.index].lane == core.project.none)
+                return @import("seldrag_ui.zig").fromLive(v, L, p, d.clip, true, d.x0, d.start0, d.track0, d.last_start, d.last_track, v.dragKey(50, d.clip), x, y, mods);
             const start = @max(0, v.snap(d.start0 + v.dxToTicks(x - d.x0), mods));
             const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
             if (start != d.last_start or track != d.last_track) {

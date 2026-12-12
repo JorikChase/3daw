@@ -2801,15 +2801,18 @@ pub const App = struct {
         }
         pts[np] = .{ b.x, b.y };
         np += 1;
-        for (pts[0 .. np - 1], pts[1..np]) |p0, p1| {
+        const em = d.end_mods orelse d.mods;
+        const end_mods: ui.Mods = .{ .shift = em.shift, .alt = em.alt, .ctrl = em.ctrl, .cmd = em.cmd };
+        for (pts[0 .. np - 1], pts[1..np], 0..) |p0, p1, leg| {
+            const m = if (leg + 2 == np) end_mods else mods; // the last leg: `end_mods`
             for (1..@as(usize, @max(d.steps, 1)) + 1) |i| {
                 const f = @as(f32, @floatFromInt(i)) / steps;
-                try w.inject(.{ .pointer_move = .{ .x = p0[0] + (p1[0] - p0[0]) * f, .y = p0[1] + (p1[1] - p0[1]) * f, .mods = mods } });
+                try w.inject(.{ .pointer_move = .{ .x = p0[0] + (p1[0] - p0[0]) * f, .y = p0[1] + (p1[1] - p0[1]) * f, .mods = m } });
                 app.uiStep();
             }
         }
         if (d.hold) return .{ .from = a, .to = b }; // the gesture stays in progress
-        try w.inject(.{ .pointer_up = .{ .x = b.x, .y = b.y, .mods = mods } });
+        try w.inject(.{ .pointer_up = .{ .x = b.x, .y = b.y, .mods = end_mods } });
         app.uiStep();
         return .{ .from = a, .to = b };
     }

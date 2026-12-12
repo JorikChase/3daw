@@ -320,8 +320,11 @@ pub const Client = struct {
         }
         st(&h.has_tr, @intFromBool(tr != null));
         st(&h.frames, frames);
-        st(&h.req_seq, seq +% 1);
-        if (@atomicRmw(u32, &h.child_waiting, .Xchg, 0, .acq_rel) == 1) _ = sys.sem_post(self.sem);
+        // seq_cst on both sides of the sleep handshake (childWait): with acquire / release only,
+        // the child's load of `req_seq` may pass its store of `child_waiting` (Apple silicon's
+        // LDAPR), both sides miss each other, nobody posts and the child sleeps for good.
+        @atomicStore(u32, &h.req_seq, seq +% 1, .seq_cst);
+        if (@atomicRmw(u32, &h.child_waiting, .Xchg, 0, .seq_cst) == 1) _ = sys.sem_post(self.sem);
 
         const t0 = sys.nowNs();
         const budget: u64 = if (self.offline)
@@ -378,6 +381,15 @@ pub const Client = struct {
 };
 
 // ------------------------------------------------------------------ child side (3daw-plughost --sandbox)
+/// Where the child's audio thread starts counting: the last block done, not the last one asked
+/// for. Under load the thread can start after the parent posted its first request (no one was
+/// waiting, so no sem_post); counting from `req_seq` would take that request as handled and
+/// sleep until a next one that never comes, while the parent waits for this one (silence for
+/// good: the full-suite flake of "sandbox: a crashing plugin …").
+pub fn startSeq(h: *const Header) u32 {
+    return @atomicLoad(u32, &h.done_seq, .acquire);
+}
+
 /// Waits for the next request (bounded spin, then the semaphore). Returns false on quit.
 pub fn childWait(h: *Header, sem: *sys.sem_t, last: u32) bool {
     var i: u32 = 0;
@@ -389,10 +401,12 @@ pub fn childWait(h: *Header, sem: *sys.sem_t, last: u32) bool {
             std.atomic.spinLoopHint();
             continue;
         }
-        st(&h.child_waiting, 1);
-        if (ld(&h.req_seq) != last or ld(&h.quit) != 0) {
+        // Dekker handshake with Client.run: announce the sleep, then look again. Both must be
+        // seq_cst (a release store then an acquire load may be reordered: a lost wakeup).
+        @atomicStore(u32, &h.child_waiting, 1, .seq_cst);
+        if (@atomicLoad(u32, &h.req_seq, .seq_cst) != last or ld(&h.quit) != 0) {
             // Parent may already have consumed the flag and posted: eat that post.
-            if (@atomicRmw(u32, &h.child_waiting, .Xchg, 0, .acq_rel) == 0) _ = sys.sem_wait(sem);
+            if (@atomicRmw(u32, &h.child_waiting, .Xchg, 0, .seq_cst) == 0) _ = sys.sem_wait(sem);
             continue;
         }
         _ = sys.sem_wait(sem);

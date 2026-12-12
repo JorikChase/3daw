@@ -845,6 +845,7 @@ pub fn pointerDrag(v: *View, x: f32, y: f32, shift: bool) void {
             v.edit(.{ .set_pad_param = .{ .pad = d.pad, .param = d.param, .value = F.fromNorm(s, u) } }, d.key);
         },
         .rack_pad => |*d| {
+            d.copy = v.held.alt; // ⌥ switches swap ⇄ copy during the drag (Live)
             if (!d.moved and @abs(x - d.x0) + @abs(y - d.y0) > 5) {
                 d.moved = true;
                 if (v.inst_audition) |a| { // a drag is not a hit: stop the audition now
@@ -879,7 +880,7 @@ pub fn pointerUp(v: *View, p: *const core.Project, mods: @import("types.zig").Mo
     }
     switch (v.drag) {
         .rack_pad => |d| if (d.moved) if (d.over) |to| if (to != d.note) {
-            v.edit(.{ .swap_pads = .{ .device = d.dev, .a = d.note, .b = to, .copy = d.copy or mods.alt } }, 0);
+            v.edit(.{ .swap_pads = .{ .device = d.dev, .a = d.note, .b = to, .copy = mods.alt } }, 0); // Live: ⌥ held at the release copies (switchable mid-drag)
         },
         else => {},
     }

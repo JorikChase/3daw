@@ -153,6 +153,15 @@ pub const History = struct {
         return p;
     }
 
+    /// A step's name: its command's, except copies made by an ⌥-drag (Live: Alt/Option copies).
+    fn cmdLabel(cmd: P.Command) []const u8 {
+        return switch (cmd) {
+            .set_clip_slot => |a| if (a.copy) "duplicate_clip" else "set_clip_slot",
+            .swap_pads => |a| if (a.copy) "copy_pad" else "swap_pads",
+            else => @tagName(cmd),
+        };
+    }
+
     /// `coalesce` = 0 always makes a new undo step.
     pub fn do(h: *History, gpa: Allocator, p: *P.Project, cmd: P.Command, coalesce: u64) P.ApplyError!P.Applied {
         const t = h.attach(gpa, p) catch |e| return mapErr(h, e);
@@ -163,7 +172,7 @@ pub const History = struct {
         } else {
             const before = t.head;
             h.undo_stack.ensureUnusedCapacity(gpa, 1) catch return error.OutOfMemory;
-            const id = t.record(p, @tagName(cmd), h.now(), false) catch |e| return mapErr(h, e);
+            const id = t.record(p, cmdLabel(cmd), h.now(), false) catch |e| return mapErr(h, e);
             h.undo_stack.appendAssumeCapacity(before);
             h.recorded(gpa, before, id) catch return error.OutOfMemory;
         }
@@ -172,6 +181,15 @@ pub const History = struct {
         h.redo_stack.clearRetainingCapacity();
         h.last_key = coalesce;
         return r;
+    }
+
+    /// The newest step was made under `key` (an op of several commands, e.g. an ⌥-drag copy):
+    /// name it `label` instead of after its first command. Nothing when another step came since.
+    pub fn labelLast(h: *History, key: u64, label: []const u8) void {
+        if (key == 0 or key != h.last_key or h.undo_stack.items.len == 0) return;
+        const t = h.tree orelse return;
+        t.relabelHead(label);
+        h.gen +%= 1;
     }
 
     fn mapErr(h: *History, e: anyerror) P.ApplyError {

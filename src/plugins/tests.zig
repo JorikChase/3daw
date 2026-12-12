@@ -197,22 +197,26 @@ test "sandbox: a crashing plugin is reported, outputs silence, host survives" {
     var outr: [BLOCK]f32 = undefined;
     const ins = [_][]const f32{ &inb, &inb };
     const outs = [_][]f32{ &outl, &outr };
-    // warm up (realtime deadline: retry a few blocks while the child's thread wakes)
+    // Both waits below are on a condition with a wall-clock deadline, never a count of sleeps:
+    // under a full parallel `zig build test` the child is scheduled late (its audio thread can
+    // even start after the first block was posted: plughost.audioMain starts from `done_seq`
+    // for that), and the crash is noticed only once the monitor thread has reaped the child.
+    const deadline_ns: u64 = 30 * std.time.ns_per_s;
+    // warm up (realtime deadline: retry blocks until one comes back while the child's thread wakes)
+    const w0 = sys.nowNs();
     var got = false;
-    for (0..50) |_| {
+    while (!got and sys.nowNs() - w0 < deadline_ns) {
         sb.process(&ins, &outs, BLOCK);
-        if (outl[BLOCK - 1] == 0.5) {
-            got = true;
-            break;
-        }
-        _ = sys.usleep(2000);
+        got = outl[BLOCK - 1] == 0.5;
+        if (!got) _ = sys.usleep(2000);
     }
     try testing.expect(got);
 
     _ = sb.setParam(2, 1); // crash param: the plugin segfaults inside process()
     const t0 = sys.nowNs();
-    var waited: u32 = 0;
-    while (!sb.crashed() and waited < 2000) : (waited += 1) {
+    // keep feeding blocks (the param reaches the child with the next block it takes) until the
+    // monitor thread has reaped the child
+    while (!sb.crashed() and sys.nowNs() - t0 < deadline_ns) {
         sb.process(&ins, &outs, BLOCK);
         _ = sys.usleep(1000);
     }
@@ -221,7 +225,26 @@ test "sandbox: a crashing plugin is reported, outputs silence, host survives" {
     sb.process(&ins, &outs, BLOCK);
     for (outl) |s| try testing.expectEqual(@as(f32, 0), s);
     try testing.expectError(error.Crashed, sb.getState(gpa));
-    std.debug.print("  sandbox crash detected after {d:.1} ms\n", .{@as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6});
+    std.debug.print("  sandbox warm-up {d:.1} ms, crash detected after {d:.1} ms\n", .{ @as(f64, @floatFromInt(t0 - w0)) / 1e6, @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6 });
+}
+
+test "sandbox: a block posted before the child's audio thread starts is still taken (no lost first request)" {
+    const sandbox = @import("sandbox.zig");
+    const h = try testing.allocator.create(sandbox.Header);
+    defer testing.allocator.destroy(h);
+    h.* = .{ .magic = sandbox.magic, .max_block = BLOCK };
+    // the parent asked for block 1 while no child thread was waiting (so it did not post)
+    @atomicStore(u32, &h.req_seq, 1, .seq_cst);
+    var nb: [32]u8 = undefined;
+    const name = try std.fmt.bufPrintZ(&nb, "/tdaws.t.{d}", .{sys.getpid()});
+    _ = sys.sem_unlink(name.ptr);
+    const raw = sys.sem_open(name.ptr, sys.O_CREAT | sys.O_EXCL, @as(c_uint, 0o600), @as(c_uint, 0));
+    try testing.expect(raw != null and @intFromPtr(raw) != sys.SEM_FAILED);
+    defer _ = sys.sem_close(raw.?);
+    defer _ = sys.sem_unlink(name.ptr);
+    // the thread starts now: it must see block 1 as pending and return at once, not sleep
+    try testing.expect(sandbox.childWait(h, raw.?, sandbox.startSeq(h)));
+    try testing.expectEqual(@as(u32, 0), sandbox.startSeq(h));
 }
 
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;

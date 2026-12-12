@@ -47,7 +47,7 @@ const Server = struct {
         const inst = s.inst.?;
         var ins: [sandbox.max_ch][]const f32 = undefined;
         var outs: [sandbox.max_ch][]f32 = undefined;
-        var last = @atomicLoad(u32, &h.req_seq, .acquire);
+        var last = sandbox.startSeq(h); // a request posted before this thread ran is still taken
         while (sandbox.childWait(h, s.sem, last)) {
             last = @atomicLoad(u32, &h.req_seq, .acquire);
             const frames = @min(@atomicLoad(u32, &h.frames, .acquire), h.max_block);

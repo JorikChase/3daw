@@ -7,7 +7,8 @@
 //!               cut, paste · ⌫ delete · ⌘I insert silence · ⌘⇧⌫ delete time · ⌘⇧X/C/V/D
 //!               cut/copy/paste/duplicate time · ←/→/↑/↓ move the selected material or clips
 //!               (D118; ⌘ off the grid, ⌥ marker to clip edges) · R reverse · ⇧-drag at a clip
-//!               edge stretches (stretch_ui) · ⌘⌥F / ⌘⌥⌫ fades · ⌘A select all
+//!               edge stretches (stretch_ui) · ⌘⌥F / ⌘⌥⌫ fades · ⌘A select all · drag selected
+//!               clips or inside a time selection to move them, ⌥-drag copies (seldrag_ui)
 //!   loop        ⌘L loop the selection (toggle without one) · ⌘⇧L select the loop
 //!   grid        ⌘1 narrow · ⌘2 widen · ⌘3 triplet · ⌘4 snap on/off · ⌘5 fixed / zoom-adaptive
 //!   tracks      S solo · C arm · 0 activator (mute) · U fold · F1–F8 activators · ⌘R rename (D115) · ⌘⇧T MIDI
@@ -28,6 +29,7 @@ const av = @import("areas_view.zig");
 const wsp = @import("workspace.zig");
 const zoom = @import("zoom_ui.zig");
 const mixer = @import("mixer_ui.zig");
+const seldrag = @import("seldrag_ui.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -130,7 +132,7 @@ fn isHidden(v: *const View, p: *const core.Project, i: usize) bool {
     return mixer.hidden(v, p, i);
 }
 
-fn allTracks(v: *const View, p: *const core.Project, out: *std.ArrayList(Id), gpa: std.mem.Allocator) !void {
+pub fn allTracks(v: *const View, p: *const core.Project, out: *std.ArrayList(Id), gpa: std.mem.Allocator) !void {
     for (p.tracks.items, 0..) |t, i| if (t.role != .main and !isHidden(v, p, i)) try out.append(gpa, t.id);
 }
 
@@ -175,7 +177,7 @@ pub fn clearSel(v: *View) void {
     v.arr.clips.clearRetainingCapacity();
 }
 
-fn setRange(v: *View, r: A.Range) void {
+pub fn setRange(v: *View, r: A.Range) void {
     v.arr.on = true;
     v.arr.from_clip = false;
     v.arr.t0 = r.start;
@@ -268,7 +270,19 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 .midi => |l| .{ l.track, p.tracks.items[l.track].midi_clips.items[l.index].start, p.tracks.items[l.track].midi_clips.items[l.index].start + p.tracks.items[l.track].midi_clips.items[l.index].length },
             };
             const tid = p.tracks.items[ti].id;
+            const lane = switch (any) {
+                .audio => |l| p.tracks.items[l.track].clips.items[l.clip].lane,
+                .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].lane,
+            };
             if (!mods.cmd and bodySelects(v) and y > v.trackRow(L, ti).y + 1 + strip_h) { // in the body
+                // Live: a drag inside the time selection moves its material (⌥: copies it); a
+                // click there still sets the insert marker (seldrag_ui)
+                if (!mods.shift and lane == none and !v.arr.from_clip and inSelection(v, p, tid, x)) {
+                    var trs: std.ArrayList(Id) = .empty;
+                    tracks(v, p, &trs, v.batch.allocator()) catch {};
+                    seldrag.beginRange(v, p, trs.items, range(v), tid, x, y, mods.alt);
+                    return true;
+                }
                 startTimeSel(v, L, tid, x, y, mods);
                 return true;
             }
@@ -292,6 +306,22 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 v.arr.t0 = @min(r.start, c0);
                 v.arr.t1 = @max(r.end, c1);
                 v.arr.tr_end = tid;
+                return true;
+            }
+            // a clip of the multi-selection: they all move (⌥: are copied); a click without a
+            // drag selects just this one (seldrag_ui)
+            if (lane == none and !mods.shift and std.mem.indexOfScalar(Id, v.arr.clips.items, id) != null and v.arr.clips.items.len > 1) {
+                var cur: std.ArrayList(Id) = .empty;
+                defer cur.deinit(v.gpa);
+                selectedClips(v, p, &cur, v.gpa) catch {};
+                seldrag.beginClips(v, p, cur.items, tid, x, y, mods.alt, .select_clip, id);
+                return true;
+            }
+            // ⌥-drag on a clip: a copy lands where it is released (Live). On a take lane ⌥-drag
+            // moves the clip instead (takes_ui: a plain drag there swipes a comp).
+            if (mods.alt and lane == none) {
+                selectClip(v, p, id);
+                seldrag.beginClips(v, p, &.{id}, tid, x, y, true, .none, id);
                 return true;
             }
             // plain click: this clip and its span; the normal move drag follows
@@ -863,7 +893,7 @@ fn expectCopies(v: *View, p: *const core.Project, cls: []const Id) void {
     };
 }
 
-fn clipSpan(p: *const core.Project, id: Id) ?struct { track: Id, start: Tick, end: Tick } {
+pub fn clipSpan(p: *const core.Project, id: Id) ?struct { track: Id, start: Tick, end: Tick } {
     const any = core.project.findAnyClip(p, id) orelse return null;
     return switch (any) {
         .audio => |l| blk: {
@@ -875,6 +905,17 @@ fn clipSpan(p: *const core.Project, id: Id) ?struct { track: Id, start: Tick, en
             break :blk .{ .track = p.tracks.items[l.track].id, .start = c.start, .end = c.start + c.length };
         },
     };
+}
+
+/// ⌥-drag: copies of `srcs` will appear at `at` (same order): select them once they exist (as
+/// after ⌘D), and an undo selects the originals again.
+pub fn expectAt(v: *View, srcs: []const Id, where: []const DupAt) void {
+    const n = @min(srcs.len, where.len, v.arr.dup_follow.len);
+    v.arr.dup_wait = 0;
+    v.arr.dup_n = @intCast(n);
+    @memcpy(v.arr.dup_follow[0..n], where[0..n]);
+    v.arr.dup_pend_n = @intCast(n);
+    @memcpy(v.arr.dup_pend[0..n], srcs[0..n]);
 }
 
 /// The copies a clip ⌘D asked for, once the project has them: select them (one: as a title-bar
@@ -1180,7 +1221,7 @@ fn fineTicks(v: *const View) Tick {
 /// The track ids `rows` shown rows above (< 0) / below `src`, keeping each source's kind
 /// (audio onto audio, MIDI onto MIDI; Live moves clips only where they can play). Rows that do
 /// not fit are skipped as one block (the selection keeps its shape). null = nowhere to go.
-fn shiftRows(v: *const View, p: *const core.Project, src: []const Id, rows: i32, gpa: std.mem.Allocator) ?[]Id {
+pub fn shiftRows(v: *const View, p: *const core.Project, src: []const Id, rows: i32, gpa: std.mem.Allocator) ?[]Id {
     var shown: std.ArrayList(Id) = .empty;
     allTracks(v, p, &shown, gpa) catch return null;
     const out = gpa.alloc(Id, src.len) catch return null;

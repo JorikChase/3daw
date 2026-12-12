@@ -31,6 +31,7 @@ const reverb = @import("reverb_ui.zig");
 const tune_ui = @import("tune_ui.zig");
 const warp_ui = @import("warp_ui.zig");
 const stretch_ui = @import("stretch_ui.zig");
+const seldrag = @import("seldrag_ui.zig");
 const trackorg = @import("trackorg_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
@@ -816,6 +817,8 @@ const Drag = union(enum) {
     clip_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id },
     tsel: struct {}, // arrsel_ui: time selection on the lanes
     stretch: struct {}, // stretch_ui (D118): Shift-drag at clip edges; state in View.stretch
+    /// seldrag_ui: selected clips / a time selection dragged (⌥ = copy); state in View.sd.
+    sel_drag,
     /// D121: track titles dragged to reorder / into a group; state in View.tm (trackorg_ui).
     track_move,
     /// warp_ui: a warp marker moved in time (`base` = clip start − its left-edge content tick).
@@ -950,6 +953,8 @@ pub const View = struct {
     warp_sel: ?Id = null,
     /// D118 Shift-drag clip stretch in progress (stretch_ui).
     stretch: stretch_ui.State = .{},
+    /// Selected material dragged (⌥ copies) in progress (seldrag_ui).
+    sd: seldrag.State = .{},
     /// D121 track drag / group state (trackorg_ui).
     tm: trackorg.State = .{},
     /// Modifier keys held at the last pointer / key event (the stretch cursor needs Shift).
@@ -2125,6 +2130,7 @@ pub const View = struct {
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
             .stretch => stretch_ui.pointerUp(v),
+            .sel_drag => seldrag.up(v, L, p, x, y, mods),
             .track_move => trackorg.pointerUp(v, p),
             .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
@@ -2173,8 +2179,12 @@ pub const View = struct {
             },
             .tsel => arrsel.drag(v, L, p, x, y, mods),
             .stretch => stretch_ui.pointerDrag(v, p, x, mods),
+            .sel_drag => seldrag.drag(v, L, p, x, y, mods),
             .track_move => trackorg.pointerDrag(v, L, p, x, y),
             .clip_move => |*d| {
+                // ⌥ during the drag: copy instead (Live); take-lane clips keep ⌥-drag = move (takes_ui)
+                if (mods.alt) if (p.findClip(d.clip)) |l| if (p.tracks.items[l.track].clips.items[l.clip].lane == core.project.none)
+                    return seldrag.fromLive(v, L, p, d.clip, false, d.x0, d.start0, d.track0, d.last_start, d.last_track, v.dragKey(4, d.clip), x, y, mods);
                 const start = @max(0, edit_ui.snapOn(v, d.track0, d.start0 + v.dxToTicks(x - d.x0), mods));
                 const track = if (v.trackAtY(L, p, y)) |i| p.tracks.items[i].id else d.last_track;
                 if (start != d.last_start or track != d.last_track) {
@@ -2273,7 +2283,7 @@ pub const View = struct {
             .area_split, .area_corner, .area_tear, .float_move => av.pointerDrag(v, x, y),
             .pattern_drag, .step_paint => pattern_ui.pointerDrag(v, p, x, y),
             .patlib_drag => @import("patlib_ui.zig").pointerDrag(v, x, y),
-            .sess_clip => session_ui.pointerDrag(v, x, y),
+            .sess_clip => session_ui.pointerDrag(v, x, y, mods),
             .clip_gain, .gain_point, .clip_list_drag => edit_ui.pointerDrag(v, L, p, x, y, mods),
             .clip_gain_bar => live_hdr.gainDrag(v, x, y, mods),
             .live => live_ui.pointerDrag(v, L, p, x, y, mods),
@@ -2516,6 +2526,7 @@ pub const View = struct {
             v.emitArrangement(&e, L, p);
             arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
             stretch_ui.emit(v, &e, L, p); // D118 Shift-drag stretch preview
+            seldrag.emit(v, &e, L, p); // where dragged material lands (⌥: a copy)
             trackorg.emit(v, &e, L, p, true); // D121 drop line / group outline
             arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
@@ -3342,6 +3353,7 @@ pub const View = struct {
         try autoedit.writeTree(v, w, &first, filter); // D31
         try takes.writeTree(v, w, &first, filter); // D69 take lanes
         try arrsel.writeTree(v, w, &first, filter, L);
+        try seldrag.writeTree(v, w, &first, filter, L);
         try put(w, &first, filter, .{ .id = "arrangement", .parent = "app", .role = "panel", .name = "Arrangement", .rect = L.arr, .visible = L.arr.w > 0 and L.arr.h > 0, .extra = try F(&b1, ",\"view_mode\":\"{s}\"", .{modeId(if (live_hdr.on(v)) v.lv.view_mode else p.view_mode)}), .value = try F(&b2, "{{\"tracks\":{d}}}", .{p.tracks.items.len}) });
         try put(w, &first, filter, .{ .id = "arrangement.ruler", .parent = "arrangement", .role = "ruler", .name = "Ruler", .rect = L.ruler, .visible = true, .actions = "[\"click\"]" });
         if (s.loop_end > s.loop_start) {

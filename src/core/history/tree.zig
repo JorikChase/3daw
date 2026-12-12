@@ -358,6 +358,13 @@ pub const Tree = struct {
 
     /// Coalesce: fold the change from the head's state to `p` into the head node (one knob drag
     /// = one step). The old op objects become garbage (dropped when their tier is sealed).
+    /// Rename the head step (written again to nodes.log with the next batch).
+    pub fn relabelHead(t: *Tree, label: []const u8) void {
+        if (t.head == 0) return;
+        t.nodes.items[t.head].setLabel(label);
+        if (t.head < t.written) t.rewrite.put(t.gpa, t.head, {}) catch {};
+    }
+
     pub fn amend(t: *Tree, p: *const P.Project) !void {
         const gpa = t.gpa;
         if (t.head == 0) {

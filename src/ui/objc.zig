@@ -231,6 +231,20 @@ fn onMouseMoved(self: id, _: SEL, ev: id) callconv(.c) void {
     push(.{ .pointer_move = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
 }
 
+/// A modifier pressed or let go (no key event): a pointer move where the pointer is, so a drag
+/// in progress sees it at once (⌥ switches a move into a copy, as in Live).
+fn onFlagsChanged(self: id, _: SEL, ev: id) callconv(.c) void {
+    if (!active) return;
+    const win = msg(id, self, "window", .{});
+    if (win == null) return;
+    const wp = msg(CGPoint, win, "mouseLocationOutsideOfEventStream", .{});
+    const local = msg(CGPoint, self, "convertPoint:fromView:", .{ wp, @as(id, null) });
+    const b = msg(CGRect, self, "bounds", .{});
+    if (local.x < 0 or local.y < 0 or local.x > b.size.width or local.y > b.size.height) return;
+    const o = auxOffset(self);
+    push(.{ .pointer_move = .{ .x = @as(f32, @floatCast(local.x)) + o[0], .y = @as(f32, @floatCast(b.size.height - local.y)) + o[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
+}
+
 fn onMouseUp(self: id, _: SEL, ev: id) callconv(.c) void {
     const p = evPoint(self, ev);
     push(.{ .pointer_up = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})) } });
@@ -265,6 +279,7 @@ pub fn setCursor(c: T.Cursor) void {
         .pointing_hand => "pointingHandCursor",
         .open_hand => "openHandCursor",
         .closed_hand => "closedHandCursor",
+        .copy => "dragCopyCursor",
     };
     msg(void, msg(id, cls("NSCursor"), name, .{}), "set", .{});
 }
@@ -521,6 +536,7 @@ fn registerClasses() void {
     add(v, "magnifyWithEvent:", @ptrCast(&onMagnify), "v@:@");
     add(v, "keyDown:", @ptrCast(&onKeyDown), "v@:@");
     add(v, "keyUp:", @ptrCast(&onKeyUp), "v@:@");
+    add(v, "flagsChanged:", @ptrCast(&onFlagsChanged), "v@:@");
     add(v, "acceptsFirstResponder", @ptrCast(&yes), "c@:");
     add(v, "acceptsFirstMouse:", @ptrCast(&yesWithArg), "c@:@");
     add(v, "draggingEntered:", @ptrCast(&onDragEnter), "Q@:@");

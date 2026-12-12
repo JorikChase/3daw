@@ -1,0 +1,213 @@
+{
+ "part": "alt-drag",
+ "date": "2026-12-12",
+ "passed": 22,
+ "total": 22,
+ "checks": [
+  {
+   "step": "one clip",
+   "id": "drag.copy_cursor",
+   "pass": true,
+   "detail": "cursor while ⌥-dragging: copy"
+  },
+  {
+   "step": "one clip",
+   "id": "drag.state",
+   "pass": true,
+   "detail": "arrangement.drag: {'copy': True, 'moved': True, 'delta': 5644800, 'rows': 2, 'n': 1, 'range': False}"
+  },
+  {
+   "step": "one clip",
+   "id": "drag.nothing_yet",
+   "pass": true,
+   "detail": "nothing changes before the release"
+  },
+  {
+   "step": "one clip",
+   "id": "drag.held_not_applied",
+   "pass": true,
+   "detail": "the held drag (screenshot) changed nothing"
+  },
+  {
+   "step": "one clip",
+   "id": "copy.landed",
+   "pass": true,
+   "detail": "Perc clips (start, length in beats): [(8.0, 8.0)]"
+  },
+  {
+   "step": "one clip",
+   "id": "copy.original_stays",
+   "pass": true,
+   "detail": "Drums clips: [(5, 0.0)]"
+  },
+  {
+   "step": "one clip",
+   "id": "history.step_named",
+   "pass": true,
+   "detail": "history head label 'duplicate_clips' (the History panel shows \"Duplicate clips\")"
+  },
+  {
+   "step": "one clip",
+   "id": "copy.selected",
+   "pass": true,
+   "detail": "selection after the drop: 8..16 beats on [4]"
+  },
+  {
+   "step": "one clip",
+   "id": "render.copy_plays_same",
+   "pass": true,
+   "detail": "render beats 8..16 vs the Drums sample: correlation 1.00000"
+  },
+  {
+   "step": "one clip",
+   "id": "render.original_unchanged",
+   "pass": true,
+   "detail": "beats 0..8 vs before: -inf dBFS"
+  },
+  {
+   "step": "one clip",
+   "id": "undo.one_step",
+   "pass": true,
+   "detail": "one ⌘Z takes the copy away"
+  },
+  {
+   "step": "one clip",
+   "id": "ab.same_render",
+   "pass": true,
+   "detail": "⌘C/⌘V render vs ⌥-drag render: -inf dBFS"
+  },
+  {
+   "step": "switch",
+   "id": "plain_then_alt.copies",
+   "pass": true,
+   "detail": "plain drag, ⌥ pressed on the way: Drums clips [(0.0, 8.0), (12.0, 8.0)]"
+  },
+  {
+   "step": "switch",
+   "id": "plain_then_alt.one_step",
+   "pass": true,
+   "detail": "one ⌘Z restores the song (head was 'duplicate_clips')"
+  },
+  {
+   "step": "switch",
+   "id": "alt_then_plain.moves",
+   "pass": true,
+   "detail": "⌥-drag, ⌥ let go before the release: Drums clips [(12.0, 8.0)]"
+  },
+  {
+   "step": "two clips",
+   "id": "copies.one_row_down",
+   "pass": true,
+   "detail": "Bass [(0.0, 2), (12.0, 1)], Perc [(12.0, 2)] (start beats, media)"
+  },
+  {
+   "step": "two clips",
+   "id": "history.named",
+   "pass": true,
+   "detail": "head 'duplicate_clips'"
+  },
+  {
+   "step": "time selection",
+   "id": "range",
+   "pass": true,
+   "detail": "selection 2..4 beats on [2, 3]"
+  },
+  {
+   "step": "time selection",
+   "id": "copies.parts",
+   "pass": true,
+   "detail": "Drums [(0.0, 8.0), (12.0, 2.0)], Bass [(0.0, 8.0), (12.0, 2.0)] (originals whole, copies 12..14)"
+  },
+  {
+   "step": "time selection",
+   "id": "render.copy_sound",
+   "pass": true,
+   "detail": "beats 12..14 vs the original 2..4: correlation 1.00000"
+  },
+  {
+   "step": "time selection",
+   "id": "undo.one_step",
+   "pass": true,
+   "detail": "one ⌘Z"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [
+  {
+   "name": "Put a copy of the Drums clip on Perc at beat 8",
+   "A": {
+    "label": "A: click Drums, ⌘C, click Perc at beat 8, ⌘V",
+    "steps": [
+     "click the Drums clip",
+     "⌘C",
+     "click Perc at beat 8",
+     "⌘V"
+    ],
+    "seconds": 0.041,
+    "correct": true
+   },
+   "B": {
+    "label": "B: ⌥-drag the Drums clip onto Perc at beat 8",
+    "steps": [
+     "⌥-drag Drums by its title bar onto Perc, beat 8"
+    ],
+    "seconds": 0.652,
+    "correct": true
+   },
+   "verdict": "B: one gesture instead of four (and no clipboard used); the renders are identical.",
+   "metrics": {
+    "render difference": "-inf dBFS"
+   }
+  }
+ ],
+ "findings": [
+  "Live's manual states the rule (⌥ while dragging copies) for clips, time selections, devices and Session slots; it does not say whether ⌥ may change mid-drag. On screen Live switches at once when ⌥ goes down or up during a drag; 3DAW does the same (macOS modifier changes are forwarded as pointer moves, objc.zig flagsChanged:).",
+  "A plain single-clip drag still moves the clip live (as before); when ⌥ goes down during it, the clip goes back to where it started inside the same undo step and the copy is added to that step, so the drag stays one step.",
+  "On a take lane a plain drag swipes a comp, and ⌥-drag moves the clip (takes_ui, unchanged); there ⌥ does not copy.",
+  "The device chain has no drag-to-reorder yet, so there is nothing to ⌥-copy there; Sampler Rack pads (⌥-drag copies a pad) and Session slots now switch move ⇄ copy with ⌥ during the drag too."
+ ],
+ "shots": [
+  "01-song.png",
+  "02-alt-drag-in-progress.png",
+  "03-alt-drag-dropped.png",
+  "04-alt-released-moved.png",
+  "05-two-clips-alt-drag.png",
+  "06-two-clips-dropped.png",
+  "07-range-copied.png"
+ ],
+ "data": {
+  "geo": {
+   "b1": [
+    261.0,
+    113.0,
+    217.8,
+    66.0
+   ],
+   "b2": [
+    261.0,
+    181.0,
+    217.8,
+    66.0
+   ],
+   "per_q": 27.225,
+   "x0": 261.0,
+   "h": 66.0,
+   "y_title": {
+    "2": 118.0,
+    "3": 186.0,
+    "4": 254.0
+   },
+   "y_body": {
+    "2": 159.2,
+    "3": 227.2
+   }
+  },
+  "wall_seconds": 11.3,
+  "app_log_tail": "info: 3DAW 1f383a0-20261212 starting; macOS 26.6.2; pid 8913\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.616 (build 616); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-8913/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered 00-before.wav\ninfo: job render_offline started\ninfo: Rendered 01-alt-drag.wav\ninfo: job render_offline started\ninfo: Rendered 01-copy-paste.wav\ninfo: job render_offline started\ninfo: Rendered 04-range-copy.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

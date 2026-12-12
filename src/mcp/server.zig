@@ -82,7 +82,8 @@ const DragArgs = struct {
     steps: u8 = 8,
     hold: bool = false,
     via: []const Endpoint = &.{},
-    pub const docs = .{ .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64).", .hold = "Keep the button down at `to` (no release): the gesture stays in progress, e.g. for a screenshot; the next pointer event ends it.", .via = "Waypoints {x,y} (at most 8) the pointer passes through between `from` and `to`, `steps` moves per leg: one bent stroke, e.g. a radial menu path (ctrl held = the right button)." };
+    end_modifiers: ?hostmod.Mods = null,
+    pub const docs = .{ .end_modifiers = "Keys held on the last leg and at the release instead of `modifiers` (a modifier pressed or let go mid-drag, e.g. ⌥ to switch a move into a copy).", .from = "Start: a node id string, {id}, or {x,y}.", .to = "End: a node id string, {id}, or {x,y}.", .modifiers = "Keys held during the drag: {shift, ctrl, alt, cmd}.", .steps = "Pointer moves between down and up (1..64).", .hold = "Keep the button down at `to` (no release): the gesture stays in progress, e.g. for a screenshot; the next pointer event ends it.", .via = "Waypoints {x,y} (at most 8) the pointer passes through between `from` and `to`, `steps` moves per leg: one bent stroke, e.g. a radial menu path (ctrl held = the right button)." };
 };
 
 fn endpoint(v: ?std.json.Value, diag: *codec.Diag) ParseError!hostmod.ClickTarget {
@@ -99,7 +100,7 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
     var it = args.object.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
-        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps") or std.mem.eql(u8, k, "hold") or std.mem.eql(u8, k, "via"))) {
+        if (!(std.mem.eql(u8, k, "from") or std.mem.eql(u8, k, "to") or std.mem.eql(u8, k, "modifiers") or std.mem.eql(u8, k, "steps") or std.mem.eql(u8, k, "hold") or std.mem.eql(u8, k, "via") or std.mem.eql(u8, k, "end_modifiers"))) {
             diag.field = k;
             return error.UnknownField;
         }
@@ -128,7 +129,9 @@ fn parseDrag(args: std.json.Value, diag: *codec.Diag) ParseError!Request {
             n_via += 1;
         }
     }
-    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .steps = steps, .hold = hold, .via = via, .n_via = n_via } };
+    diag.field = "end_modifiers";
+    const end_mods = if (args.object.get("end_modifiers")) |m| try codec.decodeValue(hostmod.Mods, m, diag) else mods;
+    return .{ .drag = .{ .from = from, .to = to, .mods = mods, .end_mods = end_mods, .steps = steps, .hold = hold, .via = via, .n_via = n_via } };
 }
 
 const hand_tools = [_]Hand{
@@ -633,7 +636,7 @@ const hand_tools = [_]Hand{
             return .{ .clip_reverse = .{ .clips = a.clips, .wait = a.wait } };
         }
     }.f),
-    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip), deactivate (split at the range edges, then switch its MIDI clips off, or on when all are off; or `clips`), insert_midi_clip (an empty MIDI clip over the range on each MIDI track of `tracks` with none there), move (D118 arrows: the range's material — cut at its edges — or `clips` by `delta` and onto `to`, one destination per track of `tracks`; what it lands on is replaced), stretch (D118 Shift-drag: `clips` spanning start..end are warped to span `at`..`at`+`span`). Returns {count, start, end} (the range to select next).", struct {
+    hand("arrange_edit", "Arrangement edit", "Live-style arrangement edit on the main playlist of `tracks`, one undo step (docs/live-workflow.md). Ops: split (at the range edges, or at `start` when end = start), crop, clear, delete_time, insert_silence, duplicate_time, duplicate (range → copy after it; or `clips` → copies after them), paste_range (copy the range of `tracks` — or `clips` — to `track` at `at`, replacing what is there), nudge (`clips` by `delta`), fades / delete_fades (range or `clips`), consolidate (MIDI clips in the range → one clip), deactivate (split at the range edges, then switch its MIDI clips off, or on when all are off; or `clips`), insert_midi_clip (an empty MIDI clip over the range on each MIDI track of `tracks` with none there), move (D118 arrows: the range's material — cut at its edges — or `clips` by `delta` and onto `to`, one destination per track of `tracks`; what it lands on is replaced), copy (⌥-drag: as move, but copies land there and the originals stay; one step named \"duplicate clips\"), stretch (D118 Shift-drag: `clips` spanning start..end are warped to span `at`..`at`+`span`). Returns {count, start, end} (the range to select next).", struct {
         op: core.arrange.Op,
         tracks: []const core.Id = &.{},
         start: core.Tick = 0,
@@ -644,7 +647,7 @@ const hand_tools = [_]Hand{
         at: core.Tick = 0,
         span: core.Tick = 0,
         to: []const core.Id = &.{},
-        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move: destination track per entry of `tracks` (empty = same tracks)." };
+        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move / copy: destination track per entry of `tracks` (empty = same tracks)." };
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at, .span = a.span, .to = a.to } };
