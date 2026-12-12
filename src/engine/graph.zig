@@ -1426,6 +1426,7 @@ fn compileInst(g: *Graph, a: std.mem.Allocator, t: *const core.Track, d: *const 
             .le = if (loop) @intCast(z.loop_end) else 0,
             .xf = if (loop) @intCast(@min(z.xfade, z.loop_end - z.loop_start, z.loop_start)) else 0,
             .pad = z.pad,
+            .env = z.env,
         });
     }
     var ps: std.ArrayList(dsp.inst.Pad) = .empty;

@@ -1740,9 +1740,11 @@ const Builder = struct {
         if (n_parts == 0) return false;
         const first = try rack.Simpler.of(b.ar, flat.voices.items[0].simpler);
         var differ = false;
+        var env_differ = false;
         for (flat.voices.items[1..]) |v| {
             const s = try rack.Simpler.of(b.ar, v.simpler);
             if (!first.sameSound(&s)) differ = true;
+            if (!first.sameEnv(&s)) env_differ = true;
         }
         const dev = try b.cmd(.{ .set_instrument = .{ .track = tid, .kind = .sampler, .name = Name.from(d.displayName()) } });
         if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
@@ -1793,6 +1795,8 @@ const Builder = struct {
                     .tune = @floatCast(pt.detune),
                     .start = pt.start,
                     .end = if (pt.end > pt.start) pt.end + 1 else 0,
+                    // Simplers with their own envelopes (Grand Piano's Upper/Lower release ranges)
+                    .env = if (env_differ) s.zoneEnv() else .{},
                 } }) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => continue,

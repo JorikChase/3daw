@@ -206,8 +206,21 @@ pub const Adsr = struct {
     }
 };
 
-/// D100 live-devices: how much a slope of 1 bends a Live envelope segment (fitted, §3e).
-pub const live_curve_k: f32 = 5;
+/// D100 render parity: how much a slope of 1 bends a Live envelope segment. Live's segments run
+/// to (or from) its −70 dB floor: slope 0 is a straight line in amplitude, slope 1 a straight
+/// line in dB (an exponential reaching −70 dB at the segment's end), so k = 70·ln 10 / 20.
+/// Measured on Live 12.2.7 releases of the Grand Piano rack (round 5, report §3f): slope 1 straight in
+/// dB within 0.01 dB rms down to −55 dB, slope 0 straight in amplitude within 0.1 dB.
+pub const live_curve_k: f32 = 70.0 * std.math.ln10 / 20.0;
+
+/// D100 render parity: Live Simpler's Time < Key (`pct` as stored, −100 … 100): every envelope
+/// time is multiplied by 2^(−live_tk_oct · pct/100 · (key − live_tk_ref) / 12).
+pub fn liveTimeKey(key: u8, pct: f32) f32 {
+    if (pct == 0) return 1;
+    return std.math.exp2(-live_tk_oct * pct / 100 * (@as(f32, @floatFromInt(key)) - live_tk_ref) / 12);
+}
+pub const live_tk_oct: f32 = 0.5687;
+pub const live_tk_ref: f32 = 51.3;
 
 /// Zavalishin TPT state-variable filter (12 dB/oct), one channel.
 pub const Svf = struct {
@@ -305,6 +318,8 @@ pub const Zone = struct {
     xf: usize = 0,
     /// drum pad index, or `core.project.no_pad`.
     pad: u8 = core.project.no_pad,
+    /// D100: the zone's own Live envelope (`on` false = the device's).
+    env: core.project.ZoneEnv = .{},
 
     fn matches(z: *const Zone, key: u8, vel7: u8) bool {
         return key >= z.lo_key and key <= z.hi_key and vel7 >= z.lo_vel and vel7 <= z.hi_vel;
@@ -577,7 +592,7 @@ pub const Sampler = struct {
     fn run(s: *Sampler, p: *const [F.max_params]f32, zones: []const Zone, x: i64, ol: []f32, or_: []f32) void {
         const fs = s.fs;
         const live = p[F.sampler.live] >= 0.5;
-        const ac = if (live) Adsr.coefLive(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], .{ p[F.sampler.a_slope], p[F.sampler.d_slope], p[F.sampler.r_slope] }, fs) else Adsr.coef(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], fs);
+        const ac0 = if (live) Adsr.coefLive(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], .{ p[F.sampler.a_slope], p[F.sampler.d_slope], p[F.sampler.r_slope] }, fs) else Adsr.coef(p[F.sampler.amp_a], p[F.sampler.amp_d], p[F.sampler.amp_s], p[F.sampler.amp_r], fs);
         const fc = Adsr.coef(p[F.sampler.flt_a], p[F.sampler.flt_d], p[F.sampler.flt_s], p[F.sampler.flt_r], fs);
         const ftype: u8 = @intFromFloat(p[F.sampler.filter]);
         const vol = dbLin(p[F.sampler.volume]);
@@ -592,6 +607,16 @@ pub const Sampler = struct {
                 continue;
             }
             const z = &zones[v.zone];
+            // Live: the zone's own envelope (a rack of Simplers that differ), times scaled by
+            // Time < Key
+            var ac = ac0;
+            if (live) {
+                const e: core.project.ZoneEnv = if (z.env.on) z.env else .{ .a_ms = p[F.sampler.amp_a], .d_ms = p[F.sampler.amp_d], .sus = p[F.sampler.amp_s], .r_ms = p[F.sampler.amp_r], .a_slope = p[F.sampler.a_slope], .d_slope = p[F.sampler.d_slope], .r_slope = p[F.sampler.r_slope], .time_key = p[F.sampler.time_key] };
+                if (z.env.on or e.time_key != 0) {
+                    const tf = liveTimeKey(v.key, e.time_key);
+                    ac = Adsr.coefLive(e.a_ms * tf, e.d_ms * tf, e.sus, e.r_ms * tf, .{ e.a_slope, e.d_slope, e.r_slope }, fs);
+                }
+            }
             if (grid or v.fresh) {
                 if (!v.fresh) {
                     v.pitch += (v.target - v.pitch) * glide_k;
@@ -1582,4 +1607,63 @@ test "D100 live-devices: Live Simpler velocity law (straight in dB, 0 dB at velo
     try testing.expectApproxEqAbs(@as(f32, 17.85), 20 * std.math.log10(liveVelGain(125.8 / 127.0, 0.8)), 0.05);
     try testing.expectApproxEqAbs(@as(f32, -21.76), 20 * std.math.log10(liveVelGain(2.0 / 127.0, 0.8)), 0.05);
     try testing.expectEqual(@as(f32, 1), liveVelGain(0.2, 0));
+}
+
+test "D100 render parity R5: Live envelope slopes and Time < Key (Grand Piano releases, Live 12.2.7)" {
+    const fs: f32 = 48000;
+    // release from full level over 500 ms; level (dB) a quarter and half way through
+    const lvl = struct {
+        fn f(slope: f32, frac: f32) f32 {
+            var e: Adsr = .{};
+            const c = Adsr.coefLive(0.1, 600, 1, 500, .{ 0, 0, slope }, 48000);
+            e.on();
+            for (0..100) |_| _ = e.next(&c);
+            e.off();
+            var v: f32 = 0;
+            for (0..@as(usize, @intFromFloat(frac * 0.5 * 48000))) |_| v = e.next(&c);
+            return 20 * std.math.log10(v);
+        }
+    }.f;
+    _ = fs;
+    // slope 1 (the Lower Simplers): straight in dB to Live's −70 dB floor (measured 0.01 dB rms)
+    try testing.expectApproxEqAbs(@as(f32, -17.5), lvl(1, 0.25), 0.1);
+    try testing.expectApproxEqAbs(@as(f32, -35.0), lvl(1, 0.5), 0.2);
+    // slope 0 (the Upper Simplers): straight in amplitude
+    try testing.expectApproxEqAbs(@as(f32, 20 * std.math.log10(@as(f32, 0.5))), lvl(0, 0.5), 0.01);
+    // Time < Key 30 %: release times to −70 dB measured at keys 21, 61, 86 with a 549.9 ms knob
+    try testing.expectApproxEqRel(@as(f32, 742), 549.9 * liveTimeKey(21, 30), 0.01);
+    try testing.expectApproxEqRel(@as(f32, 501), 549.9 * liveTimeKey(61, 30), 0.01);
+    try testing.expectApproxEqRel(@as(f32, 392), 549.9 * liveTimeKey(86, 30), 0.01);
+    try testing.expectEqual(@as(f32, 1), liveTimeKey(100, 0));
+}
+
+test "D100 render parity R5: a zone's own Live envelope (Grand Piano Upper vs Lower release)" {
+    const gpa = testing.allocator;
+    const n = 48000;
+    const one = try gpa.alloc(f32, n);
+    defer gpa.free(one);
+    @memset(one, 0.5);
+    var p = F.defaults(.sampler);
+    p[F.sampler.live] = 1;
+    p[F.sampler.volume] = 0;
+    p[F.sampler.vel_amp] = 0;
+    p[F.sampler.amp_r] = 100;
+    p[F.sampler.r_slope] = 1;
+    // key 60: the device's 100 ms release; key 72: the zone's own 1424 ms linear release
+    const zones = [_]Zone{
+        .{ .ch = .{ one, one }, .rate = 48000, .root = 60, .lo_key = 0, .hi_key = 63 },
+        .{ .ch = .{ one, one }, .rate = 48000, .root = 72, .lo_key = 64, .hi_key = 127, .env = .{ .on = true, .a_ms = 0.1, .d_ms = 8000, .sus = 1, .r_ms = 1424, .a_slope = 0, .d_slope = -1, .r_slope = 0 } },
+    };
+    var lvl: [2]f32 = undefined;
+    for ([_]u8{ 60, 72 }, 0..) |key, i| {
+        var s = Sampler.init(48000);
+        var l: [4800]f32 = @splat(0);
+        var r: [4800]f32 = @splat(0);
+        const on = [_]Ev{ .{ .offset = 0, .kind = .on, .key = key, .value = 0.8 }, .{ .offset = 2400, .kind = .off, .key = key } };
+        s.process(&p, &zones, &on, 0, &l, &r);
+        lvl[i] = l[4799] / l[2000]; // 50 ms into the release
+    }
+    // device: straight in dB over 100 ms → −35 dB at 50 ms; zone: 1 − 50/1424 → −0.31 dB
+    try testing.expectApproxEqAbs(@as(f32, -35), 20 * std.math.log10(lvl[0]), 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 20 * std.math.log10(1 - 50.0 / 1424.0)), 20 * std.math.log10(lvl[1]), 0.05);
 }

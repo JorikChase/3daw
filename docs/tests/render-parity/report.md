@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet** (still true after rounds 2–4 and the device round, §3b–§3e; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after rounds 2–5 and the device round, §3b–§3f; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -405,6 +405,104 @@ Reverb at 7.7 % wet (our reverb stands in) and the rack's EQ Eight band gains fr
 - **Export:** mapped devices are written back as neutral Utility placeholders, as 3DAW devices
   were before. Keeping the source Live XML for a round trip is the next step.
 
+## 3f. Round 5 (branch `claude/render-parity-5-dfd2f3`): Simpler envelopes; the Live pass is prepared but did not run
+
+**No new Live renders this round.** Nothing played in Live, and Live was only ever read:
+- When the round started, Live had one of Jorik's own sets open (not a scratch copy). I didn't touch it.
+- Once Live was released, it showed its empty default set. I opened the scratch test set (R5lab, Main stored at −inf) in the background. Live then stopped answering LiveBridge while the disk was full.
+- After space was freed, LiveBridge answered again, but Live had one of Jorik's sets open again. I made read-only checks only (path, transport stopped, no dialog) and stayed offline.
+
+Everything below comes from the device round's recordings on disk (§3e: the Grand Piano rack with its effects off and Vol < Vel 0, a key sweep at velocity 100) and from fresh 3DAW renders.
+
+### What the recordings showed
+
+Live minus 3DAW was compared in 10 ms windows after each note-off, at 18 keys (21–106), with the
+sample's own decay cancelled through 3DAW's render of the same zone.
+
+| finding | measured | 3DAW now |
+|---|---|---|
+| **Release, slope 1** (the 24-zone "Lower" Simplers) | a straight line in dB down to Live's −70 dB envelope floor (rms deviation 0.01 dB down to −55 dB). The old bent-linear curve (k = 5) released too slowly: at key 61, 9.5 dB too loud 150 ms into the release. | Live's segment shape keeps its form but bends with k = 70·ln 10/20 = 8.06. Slope 1 becomes the exponential that reaches −70 dB at the segment's end; slope 0 stays a straight line in amplitude. |
+| **Release, slope 0** (the 6-zone "Upper" Simplers, keys 91–108) | a straight line in amplitude over 1424.6 ms (the Upper macro range 50…60000 ms at 60/127); −2.9 dB at 0.4 s | as measured |
+| **Upper vs Lower** (open item from §3e) | the rack's Simplers differ only in their envelopes (Lower: decay 6000 ms slope 0.3, release 549.9 ms slope 1, Time < Key 30 %; Upper: decay 8000 ms slope −1, release 1424.6 ms slope 0, Time < Key 0) | zones carry their own Live envelope (`core.project.ZoneEnv`) when a rack's Simplers differ in it; one sampler still holds the whole rack |
+| **Time < Key** (`Globals/EnvScale/EnvTimeKeyScale`, 30 % on the Lower Simplers) | release time × 1.0505 per 5 keys down, constant across the range: T = T_knob · 2^(−0.1706 · (key − 51.3)/12) at 30 % (742 / 501 / 392 ms to −70 dB at keys 21 / 61 / 86) | new hidden sampler parameter, applied to every envelope time per note. **Fitted at one amount**: whether it is linear in the amount, and the reference key 51.3, still need Live (R5lab S07–S09). |
+| **Key-level slope** (§3e) | a constant gain over each note (not an envelope): +1.69 dB at key 21 falling smoothly to −2.90 dB at 106, zero near key 59, continuous across the Lower/Upper boundary. So it is tied neither to Time < Key nor to the envelopes. | not modelled: whether every Simpler does this or only this rack is what R5lab S01 (one sine sample, keys 24–108) answers |
+
+Release error, Live minus 3DAW, dB, 50 / 150 / 250 ms after note-off:
+
+| key | before (main) | after |
+|---|---|---|
+| 21 (Lower) | −0.9 / −2.3 / −3.4 | 0.0 / 0.0 / +0.1 |
+| 61 (Lower) | −3.5 / −9.5 / −15.2 | 0.0 / +0.1 / +0.2 |
+| 86 (Lower) | −5.8 / −15.6 / −25.2 | 0.0 / +0.2 / +0.7 |
+| 91–106 (Upper) | +4.4 / +11.9 / +19.4 | 0.0 / 0.0 / +0.1 |
+
+The remaining error grows only below about −55 dB, near Live's floor: there Live's line stays straight
+and ours curves down to silence.
+
+### Effect on the parity sets
+
+Before = main (1f383a0) and after = this branch, both rendered now from the same scratch copies, against the
+same Live stems:
+
+| | stem | before | after |
+|---|---|---|---|
+| P4 | T01 Grand Piano rack | corr 0.907, null −6.19 dB, ΔLUFS +1.12 | corr 0.910, null −6.44 dB, ΔLUFS +1.08 |
+| P4 | T02 Grand Piano rack | corr 0.911, null −7.31 dB, ΔLUFS +0.42 | corr 0.913, null −7.47 dB, ΔLUFS +0.33 |
+| P4 | T03 Operator | corr 0.989, null −16.0 dB, ΔLUFS +0.33 | unchanged |
+| P4 | Main | corr 0.963, null −10.98 dB, ΔLUFS +0.36 | corr 0.964, null −11.12 dB, ΔLUFS +0.36 |
+
+The gain is small because P4's piano notes are mostly long and the release is a small part of their
+energy. The stems' remaining error is the key-level slope and the rack's reverb (§3e).
+
+P1, P2, P3 and P5 have no Simplers; their stems render as in §3d/§3e (checked: before and after give the same numbers to the printed digit: P1 Main null −61.8 dB,
+P2 Main corr 0.239, P3 Main corr 0.991, P5 Main corr 0.037 / ΔLUFS +1.72).
+
+### Prepared for the next Live pass: R5lab
+
+`tools/live-devices/r5lab.py` builds one `.als` with 87 test tracks, 35 beats at 120 BPM, Main stored at
+−inf, every signal peaking at −12 dBFS. Its devices are cloned from the P4/P5 scratch copies, so Live
+and 3DAW's importer read the same values (3DAW imports it cleanly). `tools/live-devices/r5live.py` has
+the Live side as guarded `live_eval_python` steps: the set path is checked and Main is set to −inf and
+read back before every step, the metronome is off, stems are recorded Post Mixer, and recorders are not
+monitored.
+
+| tracks | answers |
+|---|---|
+| S01 | Simpler key-level law (one sine sample, keys 24–108) |
+| S02–S06 | attack/decay/release shape at slopes −1, −0.5, 0, 0.5, 1 |
+| S07–S09 | Time < Key at −50, 30, 100 % (keys 36–84): linearity and reference key |
+| S10–S12 | Vol < Vel at 0.2, 0.5, 1.0 (only 0.8 is measured) |
+| S13–S26 | Simpler filter: LP/HP/BP 12 and 24, notch, Morph, cutoffs 250 Hz–4 kHz, resonance 0–0.9, Freq < Key, Freq < Vel |
+| O00–O10 | Operator algorithms 0, 1, 2, 3, 6, 10 with all four operators at −40 dB. At that level the modulation is weak, so each direct link shows as first-order sidebands and each modulator-of-a-modulator as second-order ones. Fitting against every legal routing then has a single answer. (The device round's renders used −6 dB levels. Refitted this round, their best routings still miss by 5–9 dB rms and are ambiguous, so those algorithms stay "approximate".) |
+| O20–O24 | Tone 0…1 at keys 36/60/84 |
+| O30–O34 | Time −50/0/+50 % (not imported yet: P4's Operator has Time 4 %) and Operator's envelope slopes |
+| A01–A14 | Auto Filter: P5's setting, five types at 24 dB, BP/LP 12, Cutoff 50/75.35/100/120 (units), resonance, a sine LFO |
+| C01–C37 | Corpus: P5's three settings on clean impulses, then one control at a time (decay, damping, excitation, listening points, dry/wet, drive, amp/freq, radius, ratio, inharmonics, frequency, quality, the six other resonator types) |
+
+### Measured offline, not modelled
+
+- **Corpus** (the two Beam settings without an LFO, from §3e's probe impulse):
+  - The partials sit exactly on free-free beam modes: 1, 2.756, 5.404, 8.933, 13.34, 18.64, 24.81, 31.87, 39.81, 48.64 × f1.
+  - Frequency 0.444 gives f1 = 196.2 Hz, and 0.198 gives 50.1 Hz (about 8 octaves per unit). The third setting, 0.508, predicts 279 Hz; its recording (with an LFO) wobbles around 240–325 Hz.
+  - T60: 1.17 s at f1, falling to 0.92 s at 13.5 kHz (Decay 0.5, damping 0). With Decay 0.48 and damping −0.11 it falls from 1.0 s to 0.54 s at 3.5 kHz.
+  - The dry path is 0.84× at Dry/Wet 0.5 and 0.67× at 0.67.
+  - Two settings can't separate the decay, damping, excitation/listening and dry/wet laws, so Corpus stays a placeholder until C10–C37 are recorded.
+- **Auto Filter (P5 T08)**:
+  - Live's stem over 3DAW's pass-through stem (magnitude only) peaks at 600–700 Hz. That fits Cutoff 75.35 being a MIDI-note value (634 Hz).
+  - But the peak sits 14.6 dB down and the skirts fall only 6–8 dB/oct. The two stems' coherence is under 0.15 (its LFO is sample-and-hold).
+  - That isn't enough to model, so A01–A14 come first.
+- **Utility**: every P1–P5 instance has width 1, no mono and no bass mono, so a Utility device can't change the gate. Not built.
+
+### Open after round 5 (all need the R5lab pass in Live, Main at −inf)
+
+- Simpler: the key-level law (S01), slopes other than 0 and 1 (S02–S06), Time < Key at other amounts (S07–S09), Vol < Vel at other amounts (S10–S12), the filter laws (S13–S26).
+- Operator: routing of algorithms 0, 2, 3, 6, 10 (O00–O10); Tone (O20–O24); Time (O30–O32), which isn't imported or reported yet; envelope slopes (O33–O34); the LFO (P4's Operator has it on, but no oscillator uses it).
+- Auto Filter: cutoff units, the five types, resonance, LFO (A01–A14).
+- Corpus: one control at a time (C10–C37), then a modal Beam model (the mode ratios are exact already).
+- Utility as a device (laws exact, §3e; not needed for P1–P5).
+- `.als` export of mapped devices with their source XML: not started.
+- Recordings of Live's own test signals (the device round's, on disk) are not in the repo.
+
 ## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
 
 1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
@@ -549,6 +647,8 @@ In order of how much of Jorik's material each item blocks:
     thread, `2026-12-11 132301 Temp Project`, is there too. Neither was moved or deleted: Jorik
     decides about files in his Music folder.
 - **Round 4 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 947/962 passed, 15 skipped, 0 failed.
+- **Round 5 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 996/1011 passed, 15 skipped, 0 failed.
+- **Round 5, Live:** nothing played or recorded. Every contact was a read (set path, transport, dialog, Main) except opening the scratch R5lab set in the background; Live then stopped answering while the disk was full. Later Jorik's own set was open again and was left alone.
 
 ## 7. Reproduce
 
