@@ -157,9 +157,11 @@ test "clip drag: move_clip per change, one coalesce key per drag, snaps, crosses
     try f.ev(.{ .pointer_up = .{ .x = c[0] + 41, .y = c[1] + 48 * 2 } });
     const r = try f.frame(.{});
     defer gpa.free(r);
-    try testing.expectEqual(@as(usize, 2), r.len);
+    try testing.expectEqual(@as(usize, 3), r.len); // two moves, then the D152 drop (same step)
     try testing.expectEqual(r[0].edit.coalesce, r[1].edit.coalesce);
     try testing.expect(r[0].edit.coalesce != 0);
+    try testing.expectEqual(r[0].edit.coalesce, r[2].arrange.group);
+    try testing.expectEqual(core.arrange.Op.move, r[2].arrange.op);
     try testing.expectEqual(@as(core.Tick, 10 * tpq), r[0].edit.cmd.move_clip.start);
     const loc = f.p.findClip(clip).?;
     try testing.expectEqual(@as(usize, 2), loc.track);

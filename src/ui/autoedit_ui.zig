@@ -481,7 +481,8 @@ pub fn paste(v: *View, lane: Id, at: Tick) void {
 
 /// A clip moved on its own track by `delta`: the automation of that track inside the clip's
 /// old range moves with it (unless follow is off).
-pub fn followClip(v: *View, p: *const core.Project, track: Id, start0: Tick, len: Tick, delta: Tick) void {
+/// `key`: the clip drag's undo step (the automation moves in the same step).
+pub fn followClip(v: *View, p: *const core.Project, track: Id, start0: Tick, len: Tick, delta: Tick, key: u64) void {
     if (!v.ae.follow or delta == 0) return;
     const ti = p.trackIndex(track) orelse return;
     const tr = &p.tracks.items[ti];
@@ -494,7 +495,7 @@ pub fn followClip(v: *View, p: *const core.Project, track: Id, start0: Tick, len
         edits[k] = .{ .point = pt.id, .tick = @max(0, pt.tick + delta), .value = pt.value };
         k += 1;
     };
-    v.edit(.{ .edit_auto_points = .{ .edits = edits } }, 0);
+    v.edit(.{ .edit_auto_points = .{ .edits = edits } }, key);
 }
 
 // ------------------------------------------------------------------ MCP tree

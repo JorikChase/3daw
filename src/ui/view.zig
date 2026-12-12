@@ -2098,6 +2098,17 @@ pub const View = struct {
         }
     }
 
+    /// D152: a clip dropped onto another wins, as in Live: the part of the other clip it covers
+    /// goes and the uncovered sides stay as separate clips (nothing comes back when it is moved
+    /// away again; only Undo does). Folded into the drag's own undo step (`key`).
+    fn settleDrop(v: *View, clip: Id, track0: Id, start0: Tick, track: Id, start: Tick, key: u64) void {
+        if (track == track0 and start == start0) return; // a click, or dropped where it was
+        const ba = v.batch.allocator();
+        const ids = ba.dupe(Id, &.{clip}) catch return;
+        const trs = ba.dupe(Id, &.{track}) catch return;
+        v.req(.{ .arrange = .{ .op = .move, .clips = ids, .tracks = trs, .delta = 0, .group = key } });
+    }
+
     fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
         @import("inst_ui.zig").pointerUp(v, p, mods); // drum pad audition note-off, pad swap
         if (v.gest) |g| {
@@ -2128,12 +2139,15 @@ pub const View = struct {
             // R20 Shuffle: trims move the later clips, moves butt against a neighbour
             .trim_r => |d| edit_ui.rippleTrim(v, p, d.clip, d.start0 + d.len0, d.start0 + d.last),
             .clip_move => |d| {
-                edit_ui.butt(v, p, d.clip, d.last_track, d.last_start);
+                const key = v.dragKey(4, d.clip);
+                edit_ui.butt(v, p, d.clip, d.last_track, d.last_start, key);
                 // D31: the clip's automation follows it on its own track (unless locked)
                 if (d.last_track == d.track0) if (p.findClip(d.clip)) |l| {
-                    autoedit.followClip(v, p, d.track0, d.start0, p.tracks.items[l.track].clips.items[l.clip].length, d.last_start - d.start0);
+                    autoedit.followClip(v, p, d.track0, d.start0, p.tracks.items[l.track].clips.items[l.clip].length, d.last_start - d.start0, key);
                 };
+                settleDrop(v, d.clip, d.track0, d.start0, d.last_track, d.last_start, key);
             },
+            .midi_move => |d| settleDrop(v, d.clip, d.track0, d.start0, d.last_track, d.last_start, v.dragKey(50, d.clip)),
             .ae_draw, .ae_box => autoedit.pointerUp(v, L, p, mods),
             .tsel => arrsel.up(v),
             .stretch => stretch_ui.pointerUp(v),
