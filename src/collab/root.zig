@@ -432,7 +432,16 @@ pub const Session = struct {
     /// `core.Project.apply` on a scratch copy; on error nothing is written.
     pub fn apply(s: *Session, cmd: core.Command, user: []const u8) Error!P.Applied {
         var obuf: [80]u8 = undefined;
-        const origin = try s.originFor(user, &obuf);
+        return s.applyOrigin(cmd, try s.originFor(user, &obuf));
+    }
+
+    /// Apply a command that is nobody's undo step (origin `sys:<what>`, e.g. D146: a tempo
+    /// taken from the Link session). Validated as `apply`.
+    pub fn applySys(s: *Session, cmd: core.Command, comptime what: []const u8) Error!P.Applied {
+        return s.applyOrigin(cmd, "sys:" ++ what);
+    }
+
+    fn applyOrigin(s: *Session, cmd: core.Command, origin: [:0]const u8) Error!P.Applied {
         _ = try s.refresh();
         var next = try s.cur.clone(s.gpa);
         defer next.deinit(s.gpa);

@@ -25,7 +25,8 @@ const platform = @import("platform");
 const par_mod = @import("par.zig");
 pub const io_setup = @import("io_setup.zig");
 /// D139: Ableton Link on the audio thread (owned by the app, `Engine.setLink`).
-pub const LinkSync = @import("linksync.zig").LinkSync;
+pub const LinkSync = link_sync.LinkSync;
+const link_sync = @import("linksync.zig");
 const link_math = @import("link").math;
 
 /// Worker threads `Config.workers = null` gives with a device: performance cores − 1.
@@ -1096,6 +1097,10 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         },
         .locate => |t| if (!rt.recording) {
             r.pos = g.tickToSample(t);
+            if (rt.link.load(.acquire)) |l| { // D145: what it rendered ahead is gone; snap to phase
+                l.glide.reset();
+                l.resync = true;
+            }
         },
         .record => if (!rt.recording) {
             if (L) |l| if (!r.playing) {
@@ -1134,12 +1139,26 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
             },
             .none => {},
         }
+        const drift = l.inject_us.swap(0, .acq_rel); // test hook: a stall of this much
+        if (drift != 0 and r.playing) {
+            l.glide.reset();
+            r.pos += @intFromFloat(@round(@as(f64, @floatFromInt(drift)) * 1e-6 * r.sample_rate));
+        }
         if (l.pending) {
             start_k = l.startAt(t0, n, r.sample_rate) orelse n;
         } else if (r.playing and !rt.recording and rt.rec_at < 0 and loopKeepsPhase(r, l.quantum())) {
-            r.pos += l.phaseCorrection(r.pos, t0, g.bpm, r.sample_rate);
+            r.pos += l.phaseStep(r.pos, t0, g.bpm, r.sample_rate);
+        } else { // D145: stopped, recording, an odd loop: no glide; the next lock snaps
+            l.glide.reset();
+            l.resync = true;
         }
     }
+    // D145: a glide on its way (or the few samples it rendered ahead) plays through the resampler
+    const G: ?*link_sync.Glide = if (rt.link.load(.acquire)) |l| (if (L == null) blk: {
+        l.glide.reset(); // Link off
+        l.resync = true;
+        break :blk null;
+    } else if (l.glide.len > 0) &l.glide else null) else null;
     if (start_k) |k| {
         // waiting for the session: silent (the transport stays put) until sample k, then play
         if (k > 0) renderSpan(rt, g, inputs, out_l, out_r, 0, k);
@@ -1153,7 +1172,13 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
             renderSpan(rt, g, inputs, out_l, out_r, k, n);
             r.block_host = host;
         }
+    } else if (G) |gl| {
+        renderGlide(rt, g, gl, inputs, out_l, out_r);
     } else renderSpan(rt, g, inputs, out_l, out_r, 0, n);
+    if (L) |l| if (n > 0) {
+        l.glide.last = .{ out_l[n - 1], out_r[n - 1] };
+        l.trim_ppm.store(if (G) |gl| @intFromFloat(@round(gl.extra / @as(f64, @floatFromInt(n)) * 1e6)) else 0, .release);
+    };
 
     // Preview voice (after the project, outside meters and recording).
     const pv = rt.preview_slot.acquire(rt.preview);
@@ -1223,6 +1248,31 @@ fn renderSpan(rt: *Rt, g: *const Graph, inputs: []const []const f32, out_l: []f3
     }
     flushRecEnds(rt);
     r.process(g, out_l[from..to], out_r[from..to]);
+}
+
+/// D145: a block through the Link glide: the source samples it needs are rendered ahead into
+/// the glide's buffer (whole `process` calls, no recording: a glide never runs while
+/// recording), then resampled into the block; once the glide is done, what was rendered ahead
+/// plays out as it is and the rest of the block renders directly.
+fn renderGlide(rt: *Rt, g: *const Graph, gl: *link_sync.Glide, inputs: []const []const f32, out_l: []f32, out_r: []f32) void {
+    const n = out_l.len;
+    if (!gl.active) {
+        const m = gl.drain(out_l, out_r);
+        if (m < n) renderSpan(rt, g, inputs, out_l, out_r, m, n);
+        return;
+    }
+    const pl = gl.plan(n);
+    if (pl.need > link_sync.Glide.cap) { // cannot happen (cap = 2 blocks); never overrun
+        gl.reset();
+        return renderSpan(rt, g, inputs, out_l, out_r, 0, n);
+    }
+    flushRecEnds(rt);
+    while (gl.len < pl.need) {
+        const k = @min(pl.need - gl.len, max_block);
+        rt.renderer.process(g, gl.buf[0][gl.len..][0..k], gl.buf[1][gl.len..][0..k]);
+        gl.len += k;
+    }
+    gl.emit(out_l, out_r, pl.rate);
 }
 
 /// Stop: playback, recording (the takes finish), pending count-in and session clips.
