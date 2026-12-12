@@ -5,9 +5,10 @@
 //!   branch of the same history (the history moves with it, so the new file holds every branch;
 //!   the old file keeps its own copy as it was). A first save of an Untitled project only names
 //!   the main branch.
-//! - Save a Copy: a copy of the current state is written to another folder (project + media,
-//!   no history: a clean copy, see the report) and recorded as a branch stub here; switching to
-//!   it continues that state inside this project.
+//! - Save a Copy (D132): a complete project of its own is written to another folder (project,
+//!   every media file the history uses, plug-in states, and its own history up to the copy
+//!   point); it is recorded as a branch stub here, and both histories link to each other
+//!   (links_ctl.zig). Nothing is shared by reference: either can be moved, deleted or edited.
 //! - While a project is shared (collab), the panel shows the local graph but its actions are
 //!   refused: the session has its own (Loro) history (R27 §5.6 is still open).
 const std = @import("std");
@@ -16,6 +17,7 @@ const ui = @import("ui");
 const mcp = @import("mcp");
 const io_mod = @import("io");
 const App = @import("app.zig").App;
+const links_ctl = @import("links_ctl.zig");
 const G = core.history.graph;
 const Io = std.Io;
 const Stringify = std.json.Stringify;
@@ -29,6 +31,10 @@ pub fn stem(path: []const u8) []const u8 {
 
 /// A History panel request (the UI, ⌥⌘Z, the palette).
 pub fn uiRequest(app: *App, r: ui.types.HistoryReq) !void {
+    switch (r.op) {
+        .open_link, .locate_link, .search_link => return links_ctl.request(app, r.op, r.branch, r.name, false),
+        else => {},
+    }
     if (app.session != null) {
         app.sayWarn("History: not while the project is shared (the session keeps its own history)", .{});
         return error.Shared;
@@ -67,6 +73,7 @@ pub fn uiRequest(app: *App, r: ui.types.HistoryReq) !void {
         .fork => if (h.meta.current()) |b| app.say("History: new branch {s}; the next edit grows it", .{b.name.slice()}),
         .name => app.say("History: version named", .{}),
         .rename_branch => app.say("History: branch renamed", .{}),
+        .open_link, .locate_link, .search_link => {},
         .compare => if (app.core.historyCompare()) |d| app.say("Compare: {d} differences between step {d} (A) and step {d} (B)", .{ d.total(), d.a, d.b }),
         .merge_plan, .pick_plan => if (app.core.historyPlan()) |pl| app.say("{s}: {d} changes apply automatically, {d} conflict{s} (mine kept unless you pick theirs)", .{ if (pl.mode == .merge) "Merge" else "Pick", pl.auto_count, pl.conflicts.len, if (pl.conflicts.len == 1) "" else "s" }),
         .apply_plan => app.say("History: applied as one step (Cmd-Z undoes it)", .{}),
@@ -81,11 +88,17 @@ pub fn afterSave(app: *App, path: []const u8, same_folder: bool, was_untitled: b
     _ = app.history.saveAsBranch(app.gpa, &app.project, stem(path)) catch |e| std.log.warn("history: Save As branch not recorded ({t})", .{e});
 }
 
-/// Save a Copy: the current state to `path` (a new name.3daw folder), recorded as a branch.
+/// Save a Copy (D132): a complete, self-contained project at `path` (a new name.3daw folder),
+/// with its own history up to now; both projects record the link.
 pub fn saveCopy(app: *App, path_in: []const u8) !void {
     const gpa = app.gpa;
-    const path = std.mem.trimEnd(u8, path_in, "/");
-    if (std.mem.eql(u8, path, std.mem.trimEnd(u8, app.folder, "/"))) return error.SameFolder;
+    // resolved once the folder exists (symlinked parents such as /var → /private/var)
+    Io.Dir.cwd().createDirPath(app.io, std.mem.trimEnd(u8, path_in, "/")) catch {};
+    const path = try links_ctl.absPath(gpa, app.io, path_in);
+    defer gpa.free(path);
+    const here = try links_ctl.absPath(gpa, app.io, app.folder);
+    defer gpa.free(here);
+    if (std.mem.eql(u8, path, here)) return error.SameFolder;
     const cwd = Io.Dir.cwd();
     var copy = try app.project.clone(gpa);
     defer copy.deinit(gpa);
@@ -94,20 +107,68 @@ pub fn saveCopy(app: *App, path_in: []const u8) !void {
     defer changes.deinit(gpa);
     app.plugs.saveStates(app.engine, &copy, path, &changes) catch |e| std.log.warn("save copy: plugin states not saved: {t}", .{e});
     for (changes.items) |c| _ = copy.apply(gpa, .{ .set_plugin_state = .{ .device = c.device, .state_path = c.path } }) catch {};
-    for (copy.media.items) |m| {
+    // every media file a step of the history uses (the copy's own undo needs them), else the
+    // current ones
+    const with_history = app.session == null and app.history.tree != null;
+    const ever = if (with_history) try app.history.mediaEver(gpa) else try gpa.dupe(core.project.Media, copy.media.items);
+    defer gpa.free(ever);
+    var copied: usize = 0;
+    for ([2][]const core.project.Media{ copy.media.items, ever }) |list| for (list) |m| {
         const src = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ app.folder, m.path.slice() });
         defer gpa.free(src);
         const dst = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ path, m.path.slice() });
         defer gpa.free(dst);
+        if (cwd.access(app.io, dst, .{})) |_| continue else |_| {}
         cwd.copyFile(src, cwd, dst, app.io, .{ .make_path = true, .replace = true }) catch |e| switch (e) {
-            error.FileNotFound => std.log.warn("save copy: media file missing, not copied: {s}", .{src}),
+            error.FileNotFound => {
+                std.log.warn("save copy: media file missing, not copied: {s}", .{src});
+                continue;
+            },
             else => return e,
         };
-    }
+        copied += 1;
+    };
     io_mod.media_search.fingerprintAll(path, &copy);
     try io_mod.project_file.save(gpa, app.io, cwd, path, &copy);
-    if (app.session == null) _ = try app.history.copyBranch(gpa, &app.project, stem(path));
-    app.say("Saved a copy: {s} (a branch in this project's history)", .{stem(path)});
+    if (!with_history) {
+        app.say("Saved a copy: {s} (without history: the project is shared)", .{stem(path)});
+        return;
+    }
+    const h = &app.history;
+    const bi = try h.copyBranch(gpa, &app.project, stem(path));
+    const t = h.tree.?;
+    const node = t.head;
+    const now = if (h.clock) |c| c() else 0;
+    // the copy's history: all of this one up to now, its own id, the copy's branch current,
+    // and one link: its origin
+    var cm = try h.meta.clone(gpa);
+    defer cm.deinit(gpa);
+    var seed: [128]u8 = undefined;
+    cm.id = core.history.meta.makeId(std.fmt.bufPrint(&seed, "{s}:{d}:{d}", .{ path[0..@min(path.len, 80)], now, node }) catch path);
+    cm.cur = bi;
+    cm.links.clearRetainingCapacity();
+    try cm.links.append(gpa, .{ .kind = .origin, .other = h.meta.id, .node = node, .other_node = node, .time_ms = now, .name = h.project_name, .path = .from(here) });
+    const refs: core.history.persist.Refs = .{
+        .head = node,
+        .undo = h.undo_stack.items,
+        .redo = h.redo_stack.items,
+        .saved = node,
+        .saved_undo = h.undo_stack.items,
+        .saved_redo = h.redo_stack.items,
+        .sealed_upto = t.sealed_upto,
+        .meta = cm,
+    };
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const hdir = try std.fmt.bufPrint(&hb, "{s}/{s}", .{ path, @import("recovery.zig").history_dir });
+    if (core.history.persist.exists(hdir)) core.history.persist.removeDir(gpa, hdir); // an older copy written there
+    core.history.persist.writeCopy(gpa, hdir, h, &refs) catch |e| {
+        std.log.warn("save copy: history not written ({t}); the copy starts a new one", .{e});
+        core.history.persist.removeDir(gpa, hdir);
+    };
+    _ = try h.addLink(gpa, .{ .kind = .copy, .other = cm.id, .node = node, .other_node = node, .time_ms = now, .name = .from(stem(path)), .path = .from(path) });
+    links_ctl.refresh(app, true);
+    std.log.info("save copy: {s} ({d} media files, {d} history steps), linked both ways", .{ path, copied, t.nodes.items.len });
+    app.say("Saved a copy: {s} (its own project and history; linked in both History panels)", .{stem(path)});
 }
 
 fn branchIndex(h: *const core.History, s: ?[]const u8) !u32 {
@@ -116,6 +177,16 @@ fn branchIndex(h: *const core.History, s: ?[]const u8) !u32 {
         if (i < h.meta.branches.items.len) return i;
     } else |_| {}
     return h.meta.findBranch(b) orelse error.NotFound;
+}
+
+fn linkIndex(app: *App, r: mcp.HistoryRequest) !u32 {
+    const b = r.branch orelse return 0;
+    if (std.fmt.parseInt(u32, b, 10)) |i| {
+        if (i < app.history.meta.links.items.len) return i;
+        return error.NotFound;
+    } else |_| {}
+    for (app.history.meta.links.items, 0..) |l, i| if (std.ascii.eqlIgnoreCase(l.name.slice(), b)) return @intCast(i);
+    return error.NotFound;
 }
 
 /// MCP history_* and project_save_copy.
@@ -131,6 +202,14 @@ pub fn mcpRequest(app: *App, r: mcp.HistoryRequest, s: *Stringify) !void {
         .fork => try uiRequest(app, .{ .op = .fork, .node = node, .name = r.name }),
         .name => try uiRequest(app, .{ .op = .name, .node = node, .name = r.name }),
         .save_copy => try saveCopy(app, r.path),
+        .open_link => {
+            try links_ctl.request(app, .open_link, try linkIndex(app, r), "", true);
+            app.uiStep();
+            try writeGraph(app, s, r.all);
+            return;
+        },
+        .locate_link => try links_ctl.request(app, .locate_link, try linkIndex(app, r), if (r.path.len > 0) r.path else return error.MissingField, true),
+        .search_link => try links_ctl.request(app, .search_link, try linkIndex(app, r), "", true),
         .compare => {
             try uiRequest(app, .{ .op = .compare, .node = node, .node_b = r.node_b orelse return error.BadValue });
             app.uiStep();
@@ -199,10 +278,10 @@ pub fn mcpRequest(app: *App, r: mcp.HistoryRequest, s: *Stringify) !void {
     try writeGraph(app, s, r.all);
 }
 
-fn flagNames(f: u16, buf: *[12][]const u8) []const []const u8 {
+fn flagNames(f: u16, buf: *[13][]const u8) []const []const u8 {
     const F = G.Flag;
     var n: usize = 0;
-    inline for (.{ .{ F.root, "root" }, .{ F.head, "head" }, .{ F.save, "save" }, .{ F.named, "named" }, .{ F.session, "session" }, .{ F.save_as, "save_as" }, .{ F.copy, "copy" }, .{ F.recovered, "recovered" }, .{ F.fork, "fork" }, .{ F.merge, "merge" }, .{ F.tip, "tip" }, .{ F.base, "base" } }) |x| {
+    inline for (.{ .{ F.root, "root" }, .{ F.head, "head" }, .{ F.save, "save" }, .{ F.named, "named" }, .{ F.session, "session" }, .{ F.save_as, "save_as" }, .{ F.copy, "copy" }, .{ F.recovered, "recovered" }, .{ F.fork, "fork" }, .{ F.merge, "merge" }, .{ F.tip, "tip" }, .{ F.base, "base" }, .{ F.link, "link" } }) |x| {
         if (f & x[0] != 0) {
             buf[n] = x[1];
             n += 1;
@@ -247,6 +326,23 @@ pub fn writeGraph(app: *App, s: *Stringify, all: bool) !void {
     try s.beginArray();
     for (g.marks) |m| try s.write(.{ .node = m.node, .kind = @tagName(m.kind), .name = m.name.slice(), .time_ms = m.time_ms });
     try s.endArray();
+    try s.objectField("project_id");
+    try s.write(&core.history.meta.idHex(app.history.meta.id));
+    try s.objectField("links");
+    try s.beginArray();
+    links_ctl.refresh(app, false);
+    for (g.links, 0..) |l, i| try s.write(.{
+        .index = i,
+        .kind = @tagName(l.kind),
+        .name = l.name.slice(),
+        .node = l.node,
+        .other_node = l.other_node,
+        .other_id = &core.history.meta.idHex(l.other),
+        .path = l.path.slice(),
+        .missing = !links_ctl.isOk(app, i),
+        .time_ms = l.time_ms,
+    });
+    try s.endArray();
     try s.objectField("lanes");
     try s.beginArray();
     for (g.lanes) |l| try s.write(.{
@@ -260,7 +356,7 @@ pub fn writeGraph(app: *App, s: *Stringify, all: bool) !void {
     });
     try s.endArray();
     var lb: [32]u8 = undefined;
-    var fb: [12][]const u8 = undefined;
+    var fb: [13][]const u8 = undefined;
     try s.objectField("milestones");
     try s.beginArray();
     for (g.nodes, 0..) |n, i| if (n.milestone() and !n.silent) try s.write(.{
@@ -559,6 +655,7 @@ pub fn tzOffsetMs(now_ms: i64) i64 {
 /// Before each UI frame: the panel reads the graph Core keeps current.
 pub fn syncView(app: *App, v: *ui.view.View) void {
     v.hist.graph = app.core.historyGraph();
+    links_ctl.syncView(app, v);
     v.hist.cmp = app.core.historyCompare();
     v.hist.plan = app.core.historyPlan();
     const ab = &app.hist_ab;

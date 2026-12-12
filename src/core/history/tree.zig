@@ -488,6 +488,63 @@ pub const Tree = struct {
         return st;
     }
 
+    /// D133: every media entry the history holds anywhere (the head's document, and every
+    /// step's forward and inverse ops: what a step removed or replaced is in its inverse), one
+    /// per id and path. Reads every op object once (a few ms per thousand steps).
+    pub fn mediaEver(t: *Tree, gpa: Allocator) ![]P.Media {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var maps: std.StringHashMapUnmanaged(doc.Map) = .empty;
+        var out: std.ArrayList(P.Media) = .empty;
+        errdefer out.deinit(gpa);
+        var it = t.doc.maps.iterator();
+        while (it.next()) |e| if (std.mem.startsWith(u8, e.key_ptr.*, "media:")) {
+            var m: doc.Map = .empty;
+            var fi = e.value_ptr.iterator();
+            while (fi.next()) |f| try m.put(a, try a.dupe(u8, f.key_ptr.*), try a.dupe(u8, f.value_ptr.*));
+            try maps.put(a, try a.dupe(u8, e.key_ptr.*), m);
+            try emitMedia(gpa, a, &out, &m);
+        };
+        var hit: std.StringHashMapUnmanaged(void) = .empty;
+        for (t.nodes.items[1..]) |n| for ([_]Hash{ n.fwd, n.inv }) |h| {
+            if (std.mem.eql(u8, &h, &zero)) continue;
+            const ops = t.store.get(gpa, h) catch continue; // a lost object: the rest still counts
+            defer gpa.free(ops);
+            hit.clearRetainingCapacity();
+            var r: schema.Reader = .{ .b = ops };
+            while (!r.done()) switch (try r.byte()) {
+                'S' => {
+                    const map = try r.str();
+                    const key = try r.str();
+                    const val = try doc.valueRaw(&r);
+                    if (!std.mem.startsWith(u8, map, "media:")) continue;
+                    const gm = try maps.getOrPut(a, map);
+                    if (!gm.found_existing) {
+                        gm.key_ptr.* = try a.dupe(u8, map);
+                        gm.value_ptr.* = .empty;
+                    }
+                    try gm.value_ptr.put(a, try a.dupe(u8, key), try a.dupe(u8, val));
+                    try hit.put(a, gm.key_ptr.*, {});
+                },
+                'D' => {
+                    _ = try r.str();
+                    _ = try r.str();
+                },
+                'R', 'X' => _ = try r.str(),
+                'O' => {
+                    _ = try r.str();
+                    _ = try doc.listRaw(&r);
+                },
+                'N' => _ = try r.int(u64),
+                else => return error.Corrupt,
+            };
+            var ti = hit.keyIterator();
+            while (ti.next()) |k| try emitMedia(gpa, a, &out, maps.getPtr(k.*).?);
+        };
+        return out.toOwnedSlice(gpa);
+    }
+
     /// Put the document at `id` from scratch: the nearest available checkpoint, then forward ops.
     pub fn seat(t: *Tree, id: u32) !void {
         const gpa = t.gpa;
@@ -1027,4 +1084,52 @@ test "tree: tiers seal old steps into warm and cold segments; every node still m
         _ = try t.jump(i, &p);
         try testing.expectEqual(expect.items[i], try canonHash(gpa, &p));
     }
+}
+
+/// One media entry from its fields (raw values), if new (by id and path).
+fn emitMedia(gpa: Allocator, a: Allocator, out: *std.ArrayList(P.Media), fields: *const doc.Map) !void {
+    var look: schema.Lookup = .empty;
+    var it = fields.iterator();
+    while (it.next()) |f| {
+        var r: schema.Reader = .{ .b = f.value_ptr.* };
+        try look.put(a, f.key_ptr.*, r.value() catch continue);
+    }
+    if (look.get("del")) |v| if (v == .boolean and v.boolean) return;
+    var m: P.Media = .{ .id = 0, .path = .{}, .sample_rate = 48_000, .channels = 2, .frames = 0 };
+    schema.decode(P.Media, &m, "", &.{}, &look);
+    if (m.id == 0 or m.path.len == 0) return;
+    for (out.items) |*x| if (x.id == m.id and std.mem.eql(u8, x.path.slice(), m.path.slice())) {
+        // the newest fingerprint wins (a save fills them in)
+        if (m.bytes != 0) {
+            x.bytes = m.bytes;
+            x.hash = m.hash;
+        }
+        return;
+    };
+    try out.append(gpa, m);
+}
+
+test "mediaEver: media of every step, also removed and replaced ones" {
+    const gpa = std.testing.allocator;
+    var p: P.Project = .{};
+    defer p.deinit(gpa);
+    _ = try p.addMedia(gpa, "media/0001-a.wav", 48_000, 2, 100);
+    var t = try Tree.init(gpa, &p);
+    defer t.deinit();
+    _ = try p.addMedia(gpa, "media/0002-b.wav", 48_000, 1, 200);
+    _ = try t.record(&p, "import", 0, true);
+    try p.relinkMedia(2, "media/0002-c.wav", 44_100, 1, 300, 1234, 99);
+    _ = try t.record(&p, "replace", 0, false);
+    // back to the root: the head's document only knows media 1 now
+    _ = try t.jump(0, null);
+    const all = try t.mediaEver(gpa);
+    defer gpa.free(all);
+    try std.testing.expectEqual(@as(usize, 3), all.len);
+    var seen_c = false;
+    for (all) |m| if (std.mem.eql(u8, m.path.slice(), "media/0002-c.wav")) {
+        seen_c = true;
+        try std.testing.expectEqual(@as(u64, 1234), m.bytes);
+        try std.testing.expectEqual(@as(u64, 300), m.frames);
+    };
+    try std.testing.expect(seen_c);
 }

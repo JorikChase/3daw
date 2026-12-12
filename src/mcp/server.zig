@@ -542,12 +542,23 @@ const hand_tools = [_]Hand{
             return .{ .history = .{ .op = .name, .node = a.node, .name = a.name } };
         }
     }.f),
-    hand("project_save_copy", "Save a Copy", "D131: write a copy of the current state to `path` (a new name.3daw folder: project + media, no history) and record it as a branch of this project's history (named after the copy); the project stays where it is. Save As (project_save to another folder) is a branch too: the project continues as the new name.", struct {
+    hand("project_save_copy", "Save a Copy", "D131/D132: write a complete project of its own to `path` (a new name.3daw folder: project, every media file the history uses, plug-in states, and its own history up to now; nothing shared by reference) and link the two: this history gets a branch stub named after the copy and a link to it, the copy's history a link to its origin (history_get `links`). The project stays where it is. Save As (project_save to another folder) is a branch too: the project continues as the new name.", struct {
         path: []const u8,
         pub const docs = .{ .path = "Absolute path of the copy's name.3daw folder." };
     }, .{}, struct {
         fn f(a: anytype) Request {
             return .{ .history = .{ .op = .save_copy, .path = a.path } };
+        }
+    }.f),
+    hand("history_link", "Linked projects (D132)", "A link of history_get `links` (`link` = index or name): open = open that project (it replaces this one), locate = it is at `path` now (checked by project id; both projects remember the new place), search = look for it by project id near both projects. A missing link shows greyed in the History panel.", struct {
+        link: []const u8 = "0",
+        op: []const u8 = "open",
+        path: []const u8 = "",
+        pub const docs = .{ .link = "Link index (\"0\") or the linked project's name.", .op = "open | locate | search", .path = "locate: the linked project's name.3daw folder." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            const op: @FieldType(hostmod.HistoryRequest, "op") = if (std.mem.eql(u8, a.op, "locate")) .locate_link else if (std.mem.eql(u8, a.op, "search")) .search_link else .open_link;
+            return .{ .history = .{ .op = op, .branch = a.link, .path = a.path } };
         }
     }.f),
     // ---- R27 H4: compare, merge, cherry-pick, A/B (docs/tests/history-merge/report.md)

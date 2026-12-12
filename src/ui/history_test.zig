@@ -105,6 +105,7 @@ const F = struct {
             .fork => _ = try h.forkAt(f.gpa, &f.p, head_or(h, x.node), x.name),
             .name => try h.nameNode(f.gpa, &f.p, head_or(h, x.node), x.name),
             .rename_branch => try h.renameBranch(f.gpa, x.branch, x.name),
+            .open_link, .locate_link, .search_link => {}, // the shell's (app/links_ctl.zig): recorded in `reqs`
             .compare => {
                 f.closeCmp();
                 f.cmp = try h.compare(f.gpa, &f.p, head_or(h, x.node), x.node_b);
@@ -475,4 +476,35 @@ test "history panel H4: B selection, Compare (mini arrangement + list), Merge wi
     try f.click("history.plan.cancel", null);
     try testing.expect(f.plan == null);
     try testing.expectEqual(@as(u32, 0), f.v.lk.duplicates);
+}
+
+test "history panel D132: a link to a copy is a marker named after it; a click opens it, a missing one offers Locate" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try setup(&f);
+    f.h.setProjectName("Song");
+    try f.edits(4);
+    _ = try f.h.copyBranch(f.gpa, &f.p, "Song copy");
+    const at = f.h.headNode();
+    _ = try f.h.addLink(f.gpa, .{ .kind = .copy, .other = core.history.meta.makeId("copy"), .node = at, .other_node = at, .name = .from("Song copy"), .path = .from("/x/Song copy.3daw") });
+    try f.edits(2);
+    try f.open();
+    const g = f.v.hist.graph.?;
+    try testing.expectEqual(@as(usize, 1), g.links.len);
+    try testing.expect(g.nodes[at].flags & core.history.graph.Flag.link != 0);
+    try testing.expect(f.rectIdx("history.link", 0) != null);
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try hu.goldenText(&f.v, &aw.writer);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "link 0 copy \"Song copy\"") != null);
+    try f.click("history.link", 0);
+    try testing.expectEqual(T.HistoryOp.open_link, f.reqs.items[f.reqs.items.len - 1].history.op);
+    // the shell found it missing: greyed, and a click asks to Locate it
+    f.v.hist.link_ok = 0;
+    try f.frame();
+    var b: [96]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, hu.linkLabel(&g.links[0], false, &b), "Locate") != null);
+    try f.click("history.link", 0);
+    try testing.expectEqual(T.HistoryOp.locate_link, f.reqs.items[f.reqs.items.len - 1].history.op);
+    try testing.expectEqual(@as(u32, 0), f.reqs.items[f.reqs.items.len - 1].history.branch);
 }

@@ -15,6 +15,22 @@
 //!    updates its length. Either makes the project unsaved until saved.
 //!  - Missing plug-ins keep their device (pass-through, its saved state kept and carried along by
 //!    Save As); the dialog counts them.
+//!
+//! D133 (relinking restores every reference):
+//!  - Clips, take lanes, frozen tracks and sampler zones all name a media by id, so the one
+//!    media entry found again serves every one of them. History steps hold media entries too:
+//!    besides the project's own media, every media any step of the history uses
+//!    (`History.mediaEver`) is checked on open; one whose file is there is loaded (a jump or undo
+//!    to that step plays it), one that is missing is a row like the others ("earlier step").
+//!    Locate keeps the media's project path, so every step and checkpoint naming it is right
+//!    again.
+//!  - When one file is located by hand (or picked), the folder it was in is searched for the
+//!    rest at once (a moved folder: one Locate finds them all; renamed files by hash).
+//!  - Whatever one action relinks is ONE undoable step on the history ("Relink n media"), shown
+//!    on the History graph as an action; it is written to the history folder and the crash
+//!    backup like any step, and the files are copied into the project's media folder, so it
+//!    survives save, reopen and a crash.
+//!  - Linked projects (D132) are searched first: a copy has the same media as its origin.
 const std = @import("std");
 const core = @import("core");
 const io_mod = @import("io");
@@ -33,6 +49,11 @@ pub const Cand = struct { path: []const u8, by: MS.Match, score: u8 };
 
 pub const Row = struct {
     id: core.MediaId,
+    /// Project-relative path ("media/0003-x.wav"; arena) and what is known of the file.
+    path: []const u8 = "",
+    want: MS.Want = .{ .id = 0, .path = "" },
+    /// Only steps of the history use it (not the project as it is now).
+    hist_only: bool = false,
     state: enum { missing, choose, found } = .missing,
     cands: []Cand = &.{},
     sel: u16 = 0,
@@ -82,6 +103,10 @@ pub const State = struct {
     searches: u32 = 0,
     /// Automatic search includes ~/Music, ~/Desktop, ~/Downloads.
     search_home: bool = true,
+    /// History generation last checked for media that a move brought in (`poll`).
+    hist_gen: u64 = std.math.maxInt(u64),
+    /// Media entries only history steps use, loaded from the project folder on open.
+    hist_loaded: usize = 0,
 };
 
 fn arenaOf(app: *App) std.mem.Allocator {
@@ -125,10 +150,15 @@ pub fn afterOpen(app: *App) void {
     s.rows.clearRetainingCapacity();
     if (s.arena) |*a| _ = a.reset(.retain_capacity);
     s.plugins = missingPlugins(app);
-    if (app.session == null) for (app.project.media.items) |m| {
-        if (app.media.get(m.id) != null) continue;
-        s.rows.append(app.gpa, .{ .id = m.id }) catch break;
-    };
+    s.hist_loaded = 0;
+    if (app.session == null) {
+        for (app.project.media.items) |*m| {
+            if (app.media.get(m.id) != null) continue;
+            addRow(app, m, false) catch break;
+        }
+        historyMedia(app);
+    }
+    s.hist_gen = app.history.gen;
     syncOffline(app);
     if (s.rows.items.len == 0 and s.plugins == 0) {
         s.show_pending = false;
@@ -145,10 +175,96 @@ pub fn afterOpen(app: *App) void {
     s.show_pending = true;
 }
 
+fn addRow(app: *App, m: *const core.project.Media, hist_only: bool) !void {
+    const a = arenaOf(app);
+    var w = MS.Want.of(m);
+    w.path = try a.dupe(u8, w.path);
+    try app.miss.rows.append(app.gpa, .{ .id = m.id, .path = w.path, .want = w, .hist_only = hist_only });
+}
+
+fn rowFor(app: *App, id: core.MediaId, path: []const u8) ?*Row {
+    for (app.miss.rows.items) |*r| if (r.id == id and std.mem.eql(u8, r.path, path)) return r;
+    return null;
+}
+
+fn fileIn(app: *App, rel: []const u8) bool {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const p = std.fmt.bufPrint(&b, "{s}/{s}", .{ app.folder, rel }) catch return false;
+    Io.Dir.cwd().access(app.io, p, .{}) catch return false;
+    return true;
+}
+
+/// D133: media that only steps of the history use: loaded when their file is there (so a jump
+/// or an undo to those steps plays them), else listed as missing ("earlier step").
+fn historyMedia(app: *App) void {
+    if (app.history.tree == null) return;
+    const ever = app.history.mediaEver(app.gpa) catch |e| {
+        std.log.warn("missing: history media not read ({t})", .{e});
+        return;
+    };
+    defer app.gpa.free(ever);
+    for (ever) |*m| {
+        // an id the project uses now is its own (an older file under it was Replaced on
+        // purpose; the store holds one sound per id)
+        if (app.project.findMedia(m.id) != null) continue;
+        if (rowFor(app, m.id, m.path.slice()) != null) continue;
+        if (fileIn(app, m.path.slice())) {
+            if (app.media.get(m.id) == null) if (loadInto(app, m.id, m.path.slice())) {
+                app.miss.hist_loaded += 1;
+            } else |_| {};
+            continue;
+        }
+        // one id, several paths in history (replaced in a later step): one row
+        var dup = false;
+        for (app.miss.rows.items) |r| dup = dup or r.id == m.id;
+        if (!dup) addRow(app, m, true) catch return;
+    }
+}
+
+fn loadInto(app: *App, id: core.MediaId, rel: []const u8) !void {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const p = try std.fmt.bufPrint(&b, "{s}/{s}", .{ app.folder, rel });
+    var audio = try io_mod.wav.readFile(app.gpa, app.io, Io.Dir.cwd(), p);
+    _ = app.media.put(id, @floatFromInt(audio.sample_rate), audio.channels) catch |e| {
+        audio.deinit(app.gpa);
+        return e;
+    };
+}
+
+/// After the history moved (undo, redo, a jump): media the project names now that are not
+/// loaded are loaded from the project folder, or listed as missing.
+fn afterMove(app: *App) void {
+    const s = &app.miss;
+    if (s.hist_gen == app.history.gen) return;
+    s.hist_gen = app.history.gen;
+    if (app.session != null) return;
+    var added = false;
+    for (app.project.media.items) |*m| {
+        if (app.media.get(m.id) != null) continue;
+        if (rowFor(app, m.id, m.path.slice())) |r| {
+            if (r.hist_only) {
+                r.hist_only = false; // the project names it now: its clips draw offline
+                added = true;
+            }
+            continue;
+        }
+        if (fileIn(app, m.path.slice())) {
+            loadInto(app, m.id, m.path.slice()) catch {};
+            if (app.media.get(m.id) != null) {
+                app.forcePublishPub() catch {};
+                continue;
+            }
+        }
+        addRow(app, m, false) catch return;
+        added = true;
+    }
+    if (added) syncOffline(app);
+}
+
 fn syncOffline(app: *App) void {
     const s = &app.miss;
     s.offline.clearRetainingCapacity();
-    for (s.rows.items) |r| if (r.state != .found) s.offline.append(app.gpa, r.id) catch {};
+    for (s.rows.items) |r| if (r.state != .found and !r.hist_only) s.offline.append(app.gpa, r.id) catch {};
     if (app.win) |w| w.view.offline = s.offline.items;
 }
 
@@ -161,6 +277,10 @@ fn autoRoots(app: *App, a: std.mem.Allocator) ![]MS.Root {
     var out: std.ArrayList(MS.Root) = .empty;
     const abs = try absPath(a, app.io, app.folder);
     try out.append(a, .{ .path = abs, .depth = 8 });
+    // D132: linked projects (a copy has its origin's media, and the other way round)
+    const links_ctl = @import("links_ctl.zig");
+    for (app.history.meta.links.items, 0..) |l, i| if (l.path.n > 0 and links_ctl.isOk(app, i))
+        try out.append(a, .{ .path = try a.dupe(u8, l.path.slice()), .depth = 3 });
     if (std.fs.path.dirname(abs)) |parent| try out.append(a, .{ .path = parent, .depth = 4 });
     if (app.samples_folder) |sf| try out.append(a, .{ .path = sf, .depth = 12 });
     for (app.sample_paths[0..app.sample_n]) |sp| if (sp.len > 0) try out.append(a, .{ .path = sp, .depth = 12 });
@@ -196,9 +316,8 @@ pub fn startSearch(app: *App, folder: ?[]const u8) !void {
     var i: usize = 0;
     for (s.rows.items) |r| {
         if (r.state == .found) continue;
-        const m = app.project.findMedia(r.id) orelse continue;
-        var w = MS.Want.of(m);
-        w.path = try a.dupe(u8, w.path);
+        var w = r.want;
+        w.path = try a.dupe(u8, r.path);
         x.wants[i] = w;
         i += 1;
     }
@@ -221,6 +340,7 @@ pub fn poll(app: *App) void {
         finishSearch(app, x);
         x.destroy();
     };
+    afterMove(app);
     const w = app.win orelse return;
     w.view.offline = s.offline.items;
     if (s.show_pending and w.view.dialog == .none and app.rec.offer == null) {
@@ -238,10 +358,11 @@ fn finishSearch(app: *App, x: *Search) void {
         return;
     };
     const a = arenaOf(app);
-    var relinked: usize = 0;
+    var batch: Batch = .{};
+    defer batch.deinit(app.gpa);
     var choose: usize = 0;
     for (x.wants, r.per) |w, list| {
-        const row = findRow(app, w.id) orelse continue;
+        const row = rowFor(app, w.id, w.path) orelse continue;
         if (row.state == .found) continue; // located by hand meanwhile
         if (list.items.len == 0) continue;
         const cands = a.alloc(Cand, list.items.len) catch continue;
@@ -249,19 +370,20 @@ fn finishSearch(app: *App, x: *Search) void {
         row.cands = cands;
         row.sel = 0;
         if (MS.autoPick(list.items)) |k| {
-            relink(app, w.id, cands[k].path, .locate) catch |e| {
+            relinkRow(app, row, cands[k].path, .locate, &batch) catch |e| {
                 std.log.warn("missing: relink of media {d} failed ({t})", .{ w.id, e });
                 row.state = .choose;
                 choose += 1;
                 continue;
             };
-            if (findRow(app, w.id)) |rr| rr.by = cands[k].by;
-            relinked += 1;
+            row.by = cands[k].by;
         } else {
             row.state = .choose;
             choose += 1;
         }
     }
+    const relinked = batch.rows;
+    commit(app, &batch, "relink") catch |e| std.log.warn("missing: relink step not recorded ({t})", .{e});
     syncOffline(app);
     const left = countState(app, .missing);
     std.log.info("missing: searched {d} file(s) in {d} folder(s): {d} relinked, {d} with several candidates, {d} still missing", .{ r.files_seen, r.folders_seen, relinked, choose, left });
@@ -278,6 +400,7 @@ fn countState(app: *const App, st: @FieldType(Row, "state")) usize {
 }
 
 fn findRow(app: *App, id: core.MediaId) ?*Row {
+    for (app.miss.rows.items) |*r| if (r.id == id and r.state != .found) return r;
     for (app.miss.rows.items) |*r| if (r.id == id) return r;
     return null;
 }
@@ -289,18 +412,91 @@ pub const How = enum {
     replace,
 };
 
-/// Copy `src` into the project as media `id` and load it (UI thread).
+/// What one action relinked: the media entries to record (one history step) and how many rows.
+const Batch = struct {
+    entries: std.ArrayList(core.project.Media) = .empty,
+    rows: usize = 0,
+    replaced: bool = false,
+
+    fn deinit(b: *Batch, gpa: std.mem.Allocator) void {
+        b.entries.deinit(gpa);
+    }
+};
+
+/// Record a batch as ONE undoable step (D133) and bring the engine along.
+fn commit(app: *App, b: *Batch, what: []const u8) !void {
+    if (b.rows == 0 and b.entries.items.len == 0) return;
+    if (app.session != null) {
+        // a shared project: its own (Loro) history; the media table changes directly
+        for (b.entries.items) |e| try app.project.relinkMedia(e.id, e.path.slice(), e.sample_rate, e.channels, e.frames, e.bytes, e.hash);
+    } else {
+        var lb: [24]u8 = undefined;
+        const n = @max(b.rows, b.entries.items.len);
+        const label = std.fmt.bufPrint(&lb, "{s} {d} media", .{ if (b.replaced) "replace" else what, n }) catch what;
+        _ = try app.history.relinkStep(app.gpa, &app.project, b.entries.items, label);
+    }
+    app.forcePublishPub() catch {};
+    syncOffline(app);
+}
+
+/// Copy `src` into the project as media `id` and load it (UI thread); with a Locate, the rest
+/// of the missing files are looked for in the same folder. One undoable step.
 pub fn relink(app: *App, id: core.MediaId, src: []const u8, how: How) !void {
+    var b: Batch = .{};
+    defer b.deinit(app.gpa);
+    const row: ?*Row = blk: {
+        for (app.miss.rows.items) |*r| if (r.id == id and r.state != .found) break :blk r;
+        for (app.miss.rows.items) |*r| if (r.id == id) break :blk r;
+        break :blk null;
+    };
+    if (row) |r| {
+        try relinkRow(app, r, src, how, &b);
+    } else {
+        const m = app.project.findMedia(id) orelse return error.NotFound;
+        var tmp: Row = .{ .id = id, .path = m.path.slice(), .want = MS.Want.of(m) };
+        try relinkRow(app, &tmp, src, how, &b);
+    }
+    if (how == .locate) siblings(app, src, &b);
+    try commit(app, &b, "relink");
+    if (b.rows > 1) app.say("Relinked {d} files from {s}", .{ b.rows, std.fs.path.dirname(src) orelse src });
+}
+
+/// D133: after a file was located in `src`'s folder, the other missing files are looked for
+/// there too (a moved folder: by name, size, length or, renamed, by hash).
+fn siblings(app: *App, src: []const u8, b: *Batch) void {
+    const dir = std.fs.path.dirname(src) orelse return;
+    var wants: std.ArrayList(MS.Want) = .empty;
+    defer wants.deinit(app.gpa);
+    for (app.miss.rows.items) |r| if (r.state != .found) wants.append(app.gpa, r.want) catch return;
+    if (wants.items.len == 0) return;
+    var res = MS.search(app.gpa, app.io, &.{.{ .path = dir, .depth = 2 }}, wants.items, .{ .max_files = 50_000 }) catch return;
+    defer res.deinit();
+    for (wants.items, res.per) |w, list| {
+        const k = MS.autoPick(list.items) orelse continue;
+        const row = rowFor(app, w.id, w.path) orelse continue;
+        relinkRow(app, row, list.items[k].path, .locate, b) catch |e| {
+            std.log.warn("missing: {s} not relinked from {s} ({t})", .{ w.path, list.items[k].path, e });
+            continue;
+        };
+        row.by = list.items[k].by;
+    }
+}
+
+/// The file work of one relink: copy (or decode) `src` into the project, load it, and add the
+/// media entry to record to `b`. The project's media table is changed by `commit`.
+fn relinkRow(app: *App, row: *Row, src: []const u8, how: How, b: *Batch) !void {
     const gpa = app.gpa;
-    const m = app.project.findMedia(id) orelse return error.NotFound;
+    const id = row.id;
+    const cur = app.project.findMedia(id);
+    const own = !row.hist_only and cur != null and std.mem.eql(u8, cur.?.path.slice(), row.path);
     const cwd = Io.Dir.cwd();
     const is_wav = std.ascii.endsWithIgnoreCase(src, ".wav") or std.ascii.endsWithIgnoreCase(src, ".wave");
     var nb: [64]u8 = undefined;
     const rel: []const u8 = switch (how) {
-        .locate => m.path.slice(),
+        .locate => row.path,
         .replace => blk: {
             const stem = std.fs.path.stem(src);
-            const room = m.path.buf.len - "media/0000-.wav".len;
+            const room = (core.project.Media{ .id = 0, .path = .{}, .sample_rate = 0, .channels = 0, .frames = 0 }).path.buf.len - "media/0000-.wav".len;
             var cut = @min(stem.len, room);
             while (cut > 0 and cut < stem.len and (stem[cut] & 0xc0) == 0x80) cut -= 1;
             break :blk try std.fmt.bufPrint(&nb, "{s}/{d:0>4}-{s}.wav", .{ io_mod.project_file.media_dir, id, stem[0..cut] });
@@ -309,12 +505,13 @@ pub fn relink(app: *App, id: core.MediaId, src: []const u8, how: How) !void {
     var db: [std.fs.max_path_bytes]u8 = undefined;
     const dst = try std.fmt.bufPrint(&db, "{s}/{s}", .{ app.folder, rel });
     var mb: [std.fs.max_path_bytes]u8 = undefined;
-    try cwd.createDirPath(app.io, try std.fmt.bufPrint(&mb, "{s}/{s}", .{ app.folder, io_mod.project_file.media_dir }));
+    try cwd.createDirPath(app.io, std.fs.path.dirname(try std.fmt.bufPrint(&mb, "{s}", .{dst})) orelse app.folder);
     var audio: io_mod.wav.Audio = undefined;
     if (is_wav) {
         // the decode first: a file that is not audio never lands in the project
         audio = try io_mod.wav.readFile(gpa, app.io, cwd, src);
         errdefer audio.deinit(gpa);
+        // a copy (not a move): works across volumes, and the found file stays where it is
         if (!samePath(app, src, dst)) try cwd.copyFile(src, cwd, dst, app.io, .{ .make_path = true, .replace = true });
     } else {
         var d = try audiofile.decode(gpa, src, null);
@@ -329,28 +526,25 @@ pub fn relink(app: *App, id: core.MediaId, src: []const u8, how: How) !void {
     const rate: f64 = @floatFromInt(audio.sample_rate);
     const chans: u8 = @intCast(@min(audio.channels.len, 255));
     const frames: u64 = if (audio.channels.len > 0) audio.channels[0].len else 0;
-    _ = app.media.put(id, rate, audio.channels) catch |e| {
-        audio.deinit(gpa);
-        return e;
-    };
+    // the store holds one sound per id: a media only earlier steps name does not displace the
+    // project's own under the same id
+    if (own or cur == null or how == .replace) {
+        _ = app.media.put(id, rate, audio.channels) catch |e| {
+            audio.deinit(gpa);
+            return e;
+        };
+        app.summaries.forget(id);
+        if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity(); // GPU waveforms by id
+    } else audio.deinit(gpa);
     const fp = MS.fingerprintFile(dst) catch MS.Fingerprint{};
-    const changed = !std.mem.eql(u8, rel, m.path.slice()) or frames != m.frames or rate != m.sample_rate or chans != m.channels;
-    if (changed) {
-        try app.project.relinkMedia(id, rel, rate, chans, frames, fp.bytes, fp.hash);
-    } else for (app.project.media.items) |*mm| if (mm.id == id) {
-        mm.bytes = fp.bytes; // the same media: no project change
-        mm.hash = fp.hash;
-    };
-    app.summaries.forget(id);
-    if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity(); // GPU waveforms by id
-    app.forcePublishPub() catch {};
-    if (findRow(app, id)) |r| {
-        r.state = .found;
-        r.found = arenaOf(app).dupe(u8, src) catch "";
-        r.by = null;
-    }
-    syncOffline(app);
-    std.log.info("missing: media {d} {s} from {s}", .{ id, if (how == .locate) "relinked" else "replaced", src });
+    if (own or (how == .replace and cur != null))
+        try b.entries.append(gpa, .{ .id = id, .path = .from(rel), .sample_rate = rate, .channels = chans, .frames = frames, .bytes = fp.bytes, .hash = fp.hash });
+    b.rows += 1;
+    if (how == .replace) b.replaced = true;
+    row.state = .found;
+    row.found = arenaOf(app).dupe(u8, src) catch "";
+    row.by = null;
+    std.log.info("missing: media {d} ({s}) {s} from {s}", .{ id, rel, if (how == .locate) "relinked" else "replaced", src });
 }
 
 fn samePath(app: *App, a: []const u8, b: []const u8) bool {
@@ -367,8 +561,12 @@ pub fn pick(app: *App, id: core.MediaId, idx: usize) !void {
     if (idx >= r.cands.len) return error.BadValue;
     const c = r.cands[idx];
     r.sel = @intCast(idx);
-    try relink(app, id, c.path, .locate);
-    if (findRow(app, id)) |rr| rr.by = c.by;
+    var b: Batch = .{};
+    defer b.deinit(app.gpa);
+    try relinkRow(app, r, c.path, .locate, &b);
+    r.by = c.by;
+    siblings(app, c.path, &b);
+    try commit(app, &b, "relink");
 }
 
 // ------------------------------------------------------------------ the dialog
@@ -385,9 +583,9 @@ pub fn uiRequest(app: *App, req: T.MissingReq) !void {
             if (paths.len > 0) try startSearch(app, paths[0]);
         },
         .locate, .replace => |id| {
-            const m = app.project.findMedia(id) orelse return error.NotFound;
+            const nm = if (findRow(app, id)) |r| r.path else if (app.project.findMedia(id)) |m| m.path.slice() else return error.NotFound;
             var tb: [96]u8 = undefined;
-            const title = if (req == .locate) std.fmt.bufPrint(&tb, "Locate {s}", .{MS.origName(m.path.slice())}) catch "Locate" else "Replace with…";
+            const title = if (req == .locate) std.fmt.bufPrint(&tb, "Locate {s}", .{MS.origName(nm)}) catch "Locate" else "Replace with…";
             const paths = try app.openFiles(app.gpa, .{ .kind = .audio, .title = title, .exts = &.{ "wav", "aif", "aiff", "flac", "mp3", "m4a", "caf" } });
             defer freePaths(app.gpa, paths);
             if (paths.len == 0) return;
@@ -434,12 +632,11 @@ fn fillView(app: *App, mv: *T.MissingView) void {
             .choose => .choose,
             .found => .found,
         };
-        const m = app.project.findMedia(r.id);
-        setBuf(&o.name_buf, &o.name_len, if (m) |mm| MS.origName(mm.path.slice()) else "?");
+        setBuf(&o.name_buf, &o.name_len, MS.origName(r.path));
         const detail = switch (r.state) {
             .found => r.found,
             .choose => if (r.sel < r.cands.len) r.cands[r.sel].path else "",
-            .missing => if (m) |mm| mm.path.slice() else "",
+            .missing => if (r.hist_only) "used by earlier steps of the history" else r.path,
         };
         setBuf(&o.detail_buf, &o.detail_len, detail);
     }
@@ -490,10 +687,10 @@ pub fn writeState(app: *App, s: *Stringify) !void {
     try s.objectField("media");
     try s.beginArray();
     for (st.rows.items) |r| {
-        const m = app.project.findMedia(r.id);
         try s.write(.{
             .media = r.id,
-            .path = if (m) |mm| mm.path.slice() else "",
+            .path = r.path,
+            .history_only = r.hist_only,
             .state = @tagName(r.state),
             .found = r.found,
             .by = if (r.by) |b| @tagName(b) else null,
@@ -504,6 +701,8 @@ pub fn writeState(app: *App, s: *Stringify) !void {
     try s.endArray();
     try s.objectField("offline");
     try s.write(st.offline.items);
+    try s.objectField("history_media_loaded");
+    try s.write(st.hist_loaded);
     try s.objectField("plugins");
     try s.beginArray();
     for (app.project.tracks.items) |t| for (t.devices.items) |d| {

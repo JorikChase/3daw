@@ -551,6 +551,12 @@ pub const HistoryOp = enum(u8) {
     /// Name the version at `node` (empty = remove the name).
     name,
     rename_branch,
+    /// D132: open the linked project `branch` (an index into the links).
+    open_link,
+    /// D132/D133: the linked project `branch` is missing: point to it (a folder dialog).
+    locate_link,
+    /// D133: search for the missing linked project `branch` by its id (near both projects).
+    search_link,
     // ---- R27 H4
     /// Compare `node` (A; nil = the head) with `node_b` (B): the diff opens in the panel.
     compare,

@@ -434,6 +434,7 @@ pub const Core = struct {
             .fork => _ = try h.forkAt(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
             .name => try h.nameNode(gpa, c.project, if (r.node == std.math.maxInt(u32)) h.headNode() else r.node, r.name),
             .rename_branch => try h.renameBranch(gpa, r.branch, r.name),
+            .open_link, .locate_link, .search_link => return error.Unsupported, // the shell's (links_ctl)
             .compare => {
                 const a = if (r.node == nil32) h.headNode() else r.node;
                 const d = try h.compare(gpa, c.project, a, r.node_b);

@@ -122,7 +122,7 @@ def main():
         S.check("3 save a copy", "copy.stub.at.head", cb is not None and cb["tip"] == g["head"] and cb["base"] == g["head"], (cb, g["head"]))
         S.check("3 save a copy", "still.on.v3", g["current_name"] == "Song v3", g["current_name"])
         S.check("3 save a copy", "copy.file.written", os.path.isfile(os.path.join(cp, "project.json")), os.listdir(cp) if os.path.isdir(cp) else "missing")
-        S.check("3 save a copy", "copy.has.no.history", not os.path.isdir(os.path.join(cp, "history")), "clean copy (provisional)")
+        S.check("3 save a copy", "copy.has.own.history", os.path.isfile(os.path.join(cp, "history", "nodes.log")), "D132: a complete project with its own history, linked")
         gain_edits(m, 3, 23)
         m.call("ui_click", id="history.fit")
         S.shot("save-as-twice-and-copy")
@@ -262,7 +262,7 @@ def write(S):
         "Save As and Save a Copy are branches of one history: the file you continue in holds every branch; the first file keeps the history it had when it was left.",
         "Click = jump directly (no preview step): ⌘Z right after a jump, a branch switch, a fork or a name undoes that panel action (Photoshop's History rule). Provisional; open with Jorik.",
         "Undo style: ⌘Z = parent on the current line (tree undo, unchanged); ⌥⌘Z / ⇧⌥⌘Z walk every state in time order across branches. Provisional; open with Jorik.",
-        "Save a Copy writes a clean copy (project + media, no history). Provisional (history in shared/exported projects is open).",
+        "Save a Copy writes a complete project with its own history, linked both ways (D132; superseded the provisional clean copy).",
         "While a project is shared (collab), panel actions are refused; the session keeps its own Loro history (collab DAG unification is open).",
     ]
     S.write_report(

@@ -33,6 +33,7 @@ pub const Flag = struct {
     pub const tip: u16 = 1 << 10; // a branch tip
     pub const base: u16 = 1 << 11; // a branch leaves here
     pub const lane_end: u16 = 1 << 12; // first / last step of a side line
+    pub const link: u16 = 1 << 13; // D132: a linked project (origin / copy) parts here
 
     pub fn ofMark(k: meta.MarkKind) u16 {
         return switch (k) {
@@ -45,7 +46,7 @@ pub const Flag = struct {
         };
     }
     /// Flags that make a node a milestone the user cares about (not only a lane end).
-    pub const big: u16 = root | save | named | session | save_as | copy | recovered | fork | merge | tip | base;
+    pub const big: u16 = root | save | named | session | save_as | copy | recovered | fork | merge | tip | base | link;
 };
 
 pub const GNode = struct {
@@ -97,6 +98,8 @@ pub const Graph = struct {
     breaks: []Break = &.{},
     marks: []meta.Mark = &.{},
     branches: []meta.Branch = &.{},
+    /// D132: links to other projects (origin, copies), drawn as markers at `node`.
+    links: []meta.Link = &.{},
     cur: u32 = 0,
     head: u32 = 0,
     saved: u32 = nil,
@@ -154,6 +157,7 @@ pub fn build(gpa: Allocator, h: *const hroot.History) !Graph {
     g.cur = h.meta.cur;
     g.marks = try a.dupe(meta.Mark, h.meta.marks.items);
     g.branches = try a.dupe(meta.Branch, h.meta.branches.items);
+    g.links = try a.dupe(meta.Link, h.meta.links.items);
     const nodes = try a.alloc(GNode, N);
     g.nodes = nodes;
     const kids = try gpa.alloc(u32, N);
@@ -187,6 +191,9 @@ pub fn build(gpa: Allocator, h: *const hroot.History) !Graph {
         const cur = nodes[m.node].mark;
         // the name a node shows: a named version's, else the first mark with a name
         if (m.name.n > 0 and (cur == nil or (m.kind == .named and g.marks[cur].kind != .named))) nodes[m.node].mark = @intCast(mi);
+    };
+    for (g.links) |l| if (l.node < N) {
+        nodes[l.node].flags |= Flag.link;
     };
     for (g.branches) |b| {
         if (b.tip < N) nodes[b.tip].flags |= Flag.tip;

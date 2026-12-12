@@ -59,6 +59,7 @@ pub const recovery_ctl = @import("recovery_ctl.zig");
 pub const history_ctl = @import("history_ctl.zig");
 /// D120 missing media: find files again, relink, replace (io/media_search.zig does the matching).
 pub const missing_ctl = @import("missing_ctl.zig");
+pub const links_ctl = @import("links_ctl.zig");
 pub const test_hooks = @import("test_hooks.zig");
 fn testHook(point: []const u8) void {
     test_hooks.hit(point);
@@ -243,6 +244,8 @@ pub const App = struct {
     rec: recovery_ctl.State = .{},
     /// D120 missing media (missing_ctl.zig).
     miss: missing_ctl.State = .{},
+    /// D132 links to other projects (links_ctl.zig).
+    links: links_ctl.State = .{},
     /// Developer panels: in-process MCP calls, log tail, tickets (devtools_ctl.zig)
     dt: devtools_ctl.State = .{},
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
@@ -750,6 +753,7 @@ pub const App = struct {
         }
         app.freeRetired();
         missing_ctl.afterOpen(app); // D120: media that did not load
+        links_ctl.afterOpen(app); // D132/D133: linked projects moved?
     }
 
     /// mcp.Host `media_missing` (D120).
