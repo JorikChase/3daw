@@ -20,6 +20,8 @@ zig build-exe -O ReleaseFast --dep eq --dep wav -Mroot=tools/live-devices/eqfit.
 | `lab width` | mid, side, L/R correlation |
 | `fmrender` | the FM synth (Operator model) over a note list, with every fitted constant overridable |
 | `eqfit` | fits 3DAW EQ bands to a measured response; `eqfit apply` runs them over a file |
+| `r5lab.py` | round 5 test set (report §3f): Simpler key/slope/Time < Key/Vol < Vel/filter tests, Operator routing (weak modulation), Tone, Time and slopes, Auto Filter types/cutoffs/LFO, Corpus one control at a time; one `.als` read by both Live and 3DAW |
+| `r5live.py` | the Live side of that pass as `live_eval_python` snippets, each guarded by the set-path and Main = −inf checks |
 
 ## Rendering in Live, safely
 

@@ -393,6 +393,8 @@ pub const Simpler = struct {
     fenv_amount: f64 = 0,
     voices: f64 = 0,
     glide_ms: f64 = 0,
+    /// Time < Key (%), Globals/EnvTimeKeyScale
+    time_key: f64 = 0,
     /// Things the sampler has no counterpart for (LFO, aux envelope, pitch envelope, shaper,
     /// warping, loop, reverse …), for the import report.
     lost: std.ArrayList([]const u8) = .empty,
@@ -413,7 +415,9 @@ pub const Simpler = struct {
             .rel_slope = s.manual("VolumeAndPan/Envelope/ReleaseSlope", 1),
             .filter_on = s.manual("Filter/IsOn", 0) >= 0.5,
             .glide_ms = if (s.manual("Globals/PortamentoMode", 0) >= 0.5) s.manual("Globals/PortamentoTime", 0) else 0,
+            .time_key = s.manual("Globals/EnvScale/EnvTimeKeyScale", 0),
         };
+        if (s.manual("Globals/EnvScale/EnvTime", 0) != 0) try r.lost.append(ar, "envelope Time scaling");
         if (s.at("Filter/Slot/Value/SimplerFilter")) |fl| {
             r.ftype = @intFromFloat(fl.manual("Type", 0));
             r.slope24 = fl.manual("Slope", 0) >= 0.5;
@@ -442,9 +446,9 @@ pub const Simpler = struct {
     }
 
     /// Same sound settings (so several Simplers can share one sampler); volume and pan may differ
-    /// (they go into the zones).
+    /// (they go into the zones), and so may the amp envelope (`sameEnv`: the zones carry it).
     pub fn sameSound(a: *const Simpler, b: *const Simpler) bool {
-        inline for (.{ "vel_vol", "transpose", "fine", "att_ms", "att_slope", "dec_ms", "dec_slope", "sustain", "rel_ms", "rel_slope", "ftype", "freq", "res", "morph", "drive", "mod_vel", "mod_key", "fenv_amount", "glide_ms" }) |name| {
+        inline for (.{ "vel_vol", "transpose", "fine", "ftype", "freq", "res", "morph", "drive", "mod_vel", "mod_key", "fenv_amount", "glide_ms" }) |name| {
             const x = @field(a, name);
             const y = @field(b, name);
             if (@TypeOf(x) == f64) {
@@ -452,6 +456,19 @@ pub const Simpler = struct {
             } else if (x != y) return false;
         }
         return a.filter_on == b.filter_on and a.slope24 == b.slope24 and a.fenv_on == b.fenv_on;
+    }
+    /// Same amp envelope (times, levels, slopes, Time < Key).
+    pub fn sameEnv(a: *const Simpler, b: *const Simpler) bool {
+        inline for (.{ "att_ms", "att_slope", "dec_ms", "dec_slope", "sustain", "rel_ms", "rel_slope", "time_key" }) |name| {
+            const x = @field(a, name);
+            const y = @field(b, name);
+            if (@abs(x - y) > 1e-6 * @max(1, @abs(x))) return false;
+        }
+        return true;
+    }
+    /// The amp envelope as a zone carries it.
+    pub fn zoneEnv(s: *const Simpler) @import("core").project.ZoneEnv {
+        return .{ .on = true, .a_ms = @floatCast(s.att_ms), .d_ms = @floatCast(s.dec_ms), .sus = @floatCast(s.sustain), .r_ms = @floatCast(s.rel_ms), .a_slope = @floatCast(s.att_slope), .d_slope = @floatCast(s.dec_slope), .r_slope = @floatCast(s.rel_slope), .time_key = @floatCast(s.time_key) };
     }
 };
 
@@ -553,6 +570,7 @@ pub fn samplerParams(s: *const Simpler, out: *[32][2]f32) []const [2]f32 {
     put(out, &n, F.a_slope, s.att_slope);
     put(out, &n, F.d_slope, s.dec_slope);
     put(out, &n, F.r_slope, s.rel_slope);
+    put(out, &n, F.time_key, s.time_key);
     put(out, &n, F.vel_amp, s.vel_vol);
     put(out, &n, F.glide, s.glide_ms);
     put(out, &n, F.rr, 0);
@@ -745,4 +763,29 @@ test "D100 rack: DOM, chains, Simpler zones and settings" {
     try testing.expectEqual(@as(f64, 230), s.freq);
     try testing.expectEqual(@as(f64, 50), s.rel_ms);
     try testing.expect(s.sameSound(&s));
+}
+
+test "D100 render parity R5: Simplers that differ only in their envelopes, Time < Key" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // the Grand Piano rack's Lower and Upper Simplers (their macro-set values)
+    const lower =
+        \\<OriginalSimpler><VolumeAndPan><Volume><Manual Value="-8" /></Volume><Envelope><DecayTime><Manual Value="6000" /></DecayTime><DecaySlope><Manual Value="0.3" /></DecaySlope><ReleaseTime><Manual Value="549.9" /></ReleaseTime><ReleaseSlope><Manual Value="1" /></ReleaseSlope></Envelope></VolumeAndPan>
+        \\<Globals><EnvScale><EnvTime><Manual Value="0" /></EnvTime><EnvTimeKeyScale><Manual Value="30" /></EnvTimeKeyScale></EnvScale></Globals></OriginalSimpler>
+    ;
+    const upper =
+        \\<OriginalSimpler><VolumeAndPan><Volume><Manual Value="-10" /></Volume><Envelope><DecayTime><Manual Value="8000" /></DecayTime><DecaySlope><Manual Value="-1" /></DecaySlope><ReleaseTime><Manual Value="1424.6" /></ReleaseTime><ReleaseSlope><Manual Value="0" /></ReleaseSlope></Envelope></VolumeAndPan>
+        \\<Globals><EnvScale><EnvTimeKeyScale><Manual Value="0" /></EnvTimeKeyScale></EnvScale></Globals></OriginalSimpler>
+    ;
+    const a = try Simpler.of(ar, &try parse(ar, lower));
+    const b = try Simpler.of(ar, &try parse(ar, upper));
+    try testing.expectEqual(@as(f64, 30), a.time_key);
+    try testing.expect(a.sameSound(&b)); // one sampler …
+    try testing.expect(!a.sameEnv(&b)); // … whose zones carry their own envelopes
+    const e = b.zoneEnv();
+    try testing.expect(e.on);
+    try testing.expectApproxEqAbs(@as(f32, 1424.6), e.r_ms, 0.01);
+    try testing.expectEqual(@as(f32, 0), e.r_slope);
+    try testing.expectEqual(@as(f32, 30), a.zoneEnv().time_key);
 }

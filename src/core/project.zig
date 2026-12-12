@@ -5226,6 +5226,24 @@ pub const Zone = struct {
     loop_end: u64 = 0,
     /// Loop crossfade length in media frames (equal power).
     xfade: u32 = 0,
+    /// D100: this zone's own amp envelope (an imported Live rack whose Simplers differ in their
+    /// envelopes); `on` false = the device's envelope.
+    env: ZoneEnv = .{},
+};
+
+/// D100 render parity: a Live Simpler's amp envelope carried by the zones it brought in (times in
+/// ms, sustain linear, slopes −1 … 1, `time_key` = Simpler's Time < Key in %, as Live stores it).
+/// Only used with the sampler's "Live laws".
+pub const ZoneEnv = struct {
+    on: bool = false,
+    a_ms: f32 = 0.1,
+    d_ms: f32 = 600,
+    sus: f32 = 1,
+    r_ms: f32 = 50,
+    a_slope: f32 = 0,
+    d_slope: f32 = 1,
+    r_slope: f32 = 1,
+    time_key: f32 = 0,
 };
 
 pub const Pad = struct {
@@ -5262,6 +5280,7 @@ pub const inst_cmd = struct {
         loop_start: u64 = 0,
         loop_end: u64 = 0,
         xfade: u32 = 0,
+        env: ZoneEnv = .{},
         pub const docs = .{ .device = "Sampler or drum rack device id.", .media = "Media id of the sample (import it first, or use instrument_sample_add with a path).", .pad = "Drum rack pad index (drums only).", .root = "Key at which the sample plays unpitched.", .rr = "Round-robin position (0 = always plays).", .end = "End frame (0 = media end).", .xfade = "Loop crossfade in media frames." };
     };
     pub const EditZone = struct {
@@ -5281,6 +5300,7 @@ pub const inst_cmd = struct {
         loop_end: ?u64 = null,
         xfade: ?u32 = null,
         media: ?MediaId = null,
+        env: ?ZoneEnv = null,
     };
     pub const RemoveZone = struct { zone: Id };
     pub const AddPad = struct {
@@ -5356,6 +5376,9 @@ fn validZone(p: *const Project, z: Zone) bool {
     if (z.lo_vel > z.hi_vel or z.hi_vel > 127) return false;
     if (!std.math.isFinite(z.gain_db) or z.gain_db < -96 or z.gain_db > 24) return false;
     if (!std.math.isFinite(z.tune) or @abs(z.tune) > 1200) return false;
+    if (z.env.on) inline for (.{ "a_ms", "d_ms", "sus", "r_ms", "a_slope", "d_slope", "r_slope", "time_key" }) |f| {
+        if (!std.math.isFinite(@field(z.env, f))) return false;
+    };
     const m = for (p.media.items) |m| {
         if (m.id == z.media) break m;
     } else return false;
@@ -5383,7 +5406,7 @@ fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
                     if (x.device == d.id and x.index == pad) break;
                 } else return error.NotFound;
             }
-            const z: Zone = .{ .id = p.next_id, .device = d.id, .pad = pad, .media = a.media, .root = a.root, .lo_key = a.lo_key, .hi_key = a.hi_key, .lo_vel = a.lo_vel, .hi_vel = a.hi_vel, .rr = a.rr, .gain_db = a.gain_db, .tune = a.tune, .start = a.start, .end = a.end, .loop = a.loop, .loop_start = a.loop_start, .loop_end = a.loop_end, .xfade = a.xfade };
+            const z: Zone = .{ .id = p.next_id, .device = d.id, .pad = pad, .media = a.media, .root = a.root, .lo_key = a.lo_key, .hi_key = a.hi_key, .lo_vel = a.lo_vel, .hi_vel = a.hi_vel, .rr = a.rr, .gain_db = a.gain_db, .tune = a.tune, .start = a.start, .end = a.end, .loop = a.loop, .loop_start = a.loop_start, .loop_end = a.loop_end, .xfade = a.xfade, .env = a.env };
             if (!validZone(p, z)) return error.BadValue;
             try t.zones.append(gpa, z);
             p.next_id += 1;

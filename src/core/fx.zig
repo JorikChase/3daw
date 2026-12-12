@@ -435,6 +435,8 @@ pub const sampler = struct {
     pub const a_slope = 28;
     pub const d_slope = 29;
     pub const r_slope = 30;
+    /// Live Simpler's Time < Key (%): envelope times scale with the played key.
+    pub const time_key = 31;
 };
 pub const voice_modes = [_][]const u8{ "Poly", "Mono", "Legato" };
 const sampler_specs = [_]Spec{
@@ -469,6 +471,7 @@ const sampler_specs = [_]Spec{
     .{ .name = "Attack slope", .min = -1, .max = 1, .def = 0, .automatable = false, .hidden = true },
     .{ .name = "Decay slope", .min = -1, .max = 1, .def = 1, .automatable = false, .hidden = true },
     .{ .name = "Release slope", .min = -1, .max = 1, .def = 1, .automatable = false, .hidden = true },
+    .{ .name = "Time < Key", .unit = "%", .min = -100, .max = 100, .def = 0, .automatable = false, .hidden = true },
 };
 
 pub const drums = struct {
