@@ -1,0 +1,114 @@
+{
+ "part": "track-width",
+ "date": "2026-12-13",
+ "passed": 13,
+ "total": 13,
+ "checks": [
+  {
+   "step": "layout",
+   "id": "width.under_pan",
+   "pass": true,
+   "detail": "pan [1391.0, 133.0, 36.0, 14.0], width [1391.0, 150.0, 36.0, 14.0]"
+  },
+  {
+   "step": "layout",
+   "id": "width.visible_100",
+   "pass": true,
+   "detail": "{'visible': True} {'current': 1.0, 'min': 0, 'max': 2, 'unit': 'x'}"
+  },
+  {
+   "step": "drag",
+   "id": "drag.right.wider",
+   "pass": true,
+   "detail": "width 1.600000023841858"
+  },
+  {
+   "step": "drag",
+   "id": "undo.one.step",
+   "pass": true,
+   "detail": "after one undo: 1"
+  },
+  {
+   "step": "drag",
+   "id": "drag.left.mono.clamped",
+   "pass": true,
+   "detail": "width 0"
+  },
+  {
+   "step": "drag",
+   "id": "double_click.100",
+   "pass": true,
+   "detail": "width 1"
+  },
+  {
+   "step": "sound",
+   "id": "w0.mono",
+   "pass": true,
+   "detail": "side 0.000000, mid 0.18310 (100 %: 0.18310)"
+  },
+  {
+   "step": "sound",
+   "id": "w200.side_doubled",
+   "pass": true,
+   "detail": "side 0.36619 vs 0.18310, mid 0.18310"
+  },
+  {
+   "step": "sound",
+   "id": "automated.sweep",
+   "pass": true,
+   "detail": "side at start 0.00214, after 2 beats 0.36619 (100 %: 0.18310)"
+  },
+  {
+   "step": "project",
+   "id": "save.reopen",
+   "pass": true,
+   "detail": "width after reopen 1.5"
+  },
+  {
+   "step": "project",
+   "id": "header.shows.150",
+   "pass": true,
+   "detail": "{'current': 1.5, 'min': 0, 'max': 2, 'unit': 'x'}"
+  },
+  {
+   "step": "mixer",
+   "id": "mixer.width",
+   "pass": true,
+   "detail": "{'current': 1.5, 'min': 0, 'max': 2}"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-width-under-pan-100.png",
+  "02-dragged-wider.png",
+  "03-dragged-mono.png",
+  "04-automated-width-lane.png",
+  "05-reopened-150.png",
+  "06-mixer-strip-width.png"
+ ],
+ "data": {
+  "render_rms": {
+   "100": [
+    0.1830960199641422,
+    0.18309601277094725
+   ],
+   "0": [
+    0.0,
+    0.18309601277094725
+   ],
+   "200": [
+    0.3661920399282844,
+    0.18309601277094725
+   ]
+  },
+  "wall_seconds": 5.3,
+  "app_log_tail": "info: 3DAW 239a4aa-20261213 starting; macOS 26.6.2; pid 65401\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.656 (build 656); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-65401/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52253/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered w100.wav\ninfo: job render_offline started\ninfo: Rendered w0.wav\ninfo: job render_offline started\ninfo: Rendered w200.wav\ninfo: job render_offline started\ninfo: Rendered wauto.wav\ninfo: job project_save started\ninfo: recovery: saved, backup cleared\ninfo: job project_open started\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}
