@@ -1153,7 +1153,7 @@ pub const Renderer = struct {
             };
             v.h.render(wp, c.warp_key, a, wl, wr);
         } else dsp.stretch.renderStateless(wp, a, wl, wr);
-        const faded = c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0; // A54: envelope too
+        const faded = c.varies(); // fades, A54 envelope, D100 declick
         var t = a;
         for (bl[o0..o1], br[o0..o1], wl, wr) |*x, *y, u, q| {
             const gn = if (faded) c.gainAt(t) else c.gain;
@@ -1293,7 +1293,7 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
     if (a >= b) return;
     const o0: usize = @intCast(a - pos);
     const o1: usize = @intCast(b - pos);
-    const faded = c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0; // A54: envelope too
+    const faded = c.varies(); // fades, A54 envelope, D100 declick
     if (c.ratio == 1) {
         const len = c.ch[0].len;
         var t = a;

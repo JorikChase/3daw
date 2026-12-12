@@ -3262,6 +3262,50 @@ test "D100 Live clip edges: first whole sample at or after a fractional start; S
     try testing.expectApproxEqAbs(pos, m / s, 0.02);
 }
 
+test "D100 Live clip declick: 4 ms smoothstep on free edges, none where clips abut" {
+    // Measured on Live 12.2.7 at 48 kHz (P2's unwarped clips, report §3g): an arrangement clip
+    // with Live's `Fade` switch fades in over its first 192 samples and out over its last 192,
+    // smoothstep 3u² − 2u³ at every 32nd sample, linear between; an edge another clip abuts plays
+    // at full level.
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const n = 96_000;
+    const x = try gpa.alloc(f32, n);
+    @memset(x, 0.5);
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = x;
+    _ = try store.put(1, 48_000, ch);
+    _ = try p.addMedia(gpa, "media/0001-dc.wav", 48_000, 1, n);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("A") } })).created;
+    const a = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(1) } })).created;
+    const b = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = q(1), .length = q(1) } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = q(3), .length = q(0.5) } });
+    for ([_]core.Id{ a, b }) |id| _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = id, .fade_in = 0, .fade_out = 0, .declick = true } });
+    const out = try engine.renderToBuffers(gpa, &p, &store, .{ .start = 0, .end = q(4) });
+    defer for (out) |o| gpa.free(o);
+    const y = out[0];
+    // a: fade in from its first sample (Live's measured ratios 0.0741 / 0.2591 / 0.4999 / 0.7405)
+    try testing.expectEqual(@as(f32, 0), y[0]);
+    try testing.expectApproxEqAbs(@as(f32, 0.5 * 0.0741), y[32], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.5 * 0.2591), y[64], 2e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), y[96], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.5 * 0.7405), y[128], 2e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.5 * 0.0277), y[12], 1e-4); // linear between
+    try testing.expectEqual(@as(f32, 0.5), y[192]);
+    // a → b abut: no fade on either side of the join
+    try testing.expectEqual(@as(f32, 0.5), y[23_999]);
+    try testing.expectEqual(@as(f32, 0.5), y[24_000]);
+    // b's free end: mirrored, 0 on its last sample
+    try testing.expectEqual(@as(f32, 0), y[47_999]);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), y[47_999 - 96], 1e-4);
+    try testing.expectEqual(@as(f32, 0.5), y[47_999 - 192]);
+    // c: no `Fade` switch (3DAW's own clips): plain edges
+    try testing.expectEqual(@as(f32, 0.5), y[72_000]);
+    try testing.expectEqual(@as(f32, 0.5), y[83_999]);
+}
+
 test "D100 Beats: a sped-up clip starting inside a slice opens on its own first frame (Live)" {
     // Source: a 2 s chirp at 48 kHz: one slice (no onsets), yet every position is unique.
     // Warp 1.5× (3 beats of source per 2 beats of timeline); the clip starts 0.5 s into the

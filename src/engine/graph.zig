@@ -45,6 +45,14 @@ pub const Clip = struct {
     fade_in: i64 = 0,
     fade_out: i64 = 0,
     fade_shape: core.project.FadeShape = .equal_power,
+    /// D100: Live's clip-edge declick (edges no other clip abuts), `dk_len` samples long
+    /// (`liveDeclick`), from the core clip's outer first sample `dk_start` / back from its outer
+    /// end `dk_end` (a looped clip's passes share them).
+    dk_in: bool = false,
+    dk_out: bool = false,
+    dk_len: i64 = 0,
+    dk_start: i64 = 0,
+    dk_end: i64 = 0,
     /// Clip-pinned shaper lanes (on), applied to this clip's audio only while it plays, on a
     /// clock that starts at the clip's first sample.
     lanes: []const ShaperRef = &.{},
@@ -77,7 +85,23 @@ pub const Clip = struct {
 
     /// Static gain × fades × envelope at timeline sample `t`.
     pub inline fn gainAt(c: *const Clip, t: i64) f32 {
-        return c.gain * c.fadeGain(t) * c.envGain(t);
+        return c.gain * c.fadeGain(t) * c.envGain(t) * c.declickGain(t);
+    }
+
+    /// Whether the gain varies over the clip (fades, envelope, declick): else `gain` is constant.
+    pub inline fn varies(c: *const Clip) bool {
+        return c.fade_in > 0 or c.fade_out > 0 or c.env.len > 0 or c.dk_in or c.dk_out;
+    }
+
+    /// Live's declick at timeline sample `t`: 0 on the clip's first (last) sample, 1 from
+    /// `dk_len` samples in. Pure function of `t`.
+    pub inline fn declickGain(c: *const Clip, t: i64) f32 {
+        var g: f32 = 1;
+        const p = t - c.dk_start;
+        if (c.dk_in and p < c.dk_len) g = liveDeclick(p, c.dk_len);
+        const q = c.dk_end - 1 - t;
+        if (c.dk_out and q < c.dk_len) g *= liveDeclick(q, c.dk_len);
+        return g;
     }
 
     /// Fade gain at timeline sample `t` (start ≤ t < end). Fade-in: 0 at the first sample;
@@ -93,6 +117,30 @@ pub const Clip = struct {
 };
 
 pub const EnvPt = struct { s: f64, db: f32 };
+
+/// D100 render parity: Live's clip-edge declick, measured on Live 12.2.7 at 48 kHz (P2's clips,
+/// report §3g): a smoothstep 3u² − 2u³ over 192 samples (4 ms), evaluated every 32 samples and
+/// linear in between, counted from the clip's first sample (or back from its last). `p` = samples
+/// from the edge, `n` = ramp length (192 at 48 kHz; other rates scale it, unmeasured).
+pub fn liveDeclick(p: i64, n: i64) f32 {
+    if (p >= n) return 1;
+    if (p <= 0) return 0;
+    const x = 6 * @as(f64, @floatFromInt(p)) / @as(f64, @floatFromInt(n));
+    const k = @floor(x);
+    const ss = struct {
+        fn f(u: f64) f64 {
+            return u * u * (3 - 2 * u);
+        }
+    }.f;
+    const g0 = ss(k / 6);
+    const g1 = ss(@min(1, (k + 1) / 6));
+    return @floatCast(g0 + (g1 - g0) * (x - k));
+}
+
+/// Live's declick length in engine samples (4 ms: 192 at 48 kHz).
+pub fn liveDeclickLen(sample_rate: f64) i64 {
+    return @intFromFloat(@round(0.004 * sample_rate));
+}
 
 /// Fade curves (0 → 1 for x in 0..1). Equal power keeps loudness constant across a crossfade of
 /// uncorrelated material; the S-curve (raised cosine) sums to 1 with its mirror, like linear.
@@ -940,7 +988,18 @@ fn tuneEdits(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track,
     return out.items;
 }
 
-fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, cp: *const core.Clip, store: ?*const io.MediaStore, sample_rate: f64, sc: anytype, slots: *SlotMap, pinned: bool) CompileError!?Clip {
+/// Whether another clip on `cp`'s lane of `t` ends exactly at sample `at` (`side` = .start) or
+/// starts there (`.end`): Live does not declick a clip edge that another clip abuts.
+fn abutted(p: *const core.Project, t: *const core.Track, cp: *const core.Clip, at: i64, sample_rate: f64, tick_s: f64, side: enum { start, end }) bool {
+    for (t.clips.items) |*o| {
+        if (o.id == cp.id or o.lane != cp.lane) continue;
+        const tick = if (side == .start) o.start + o.length else o.start;
+        if (clipEdge(core.time.tickToSample(tick, p.tempo_bpm, sample_rate), tick_s) == at) return true;
+    }
+    return false;
+}
+
+fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, cp: *const core.Clip, store: ?*const io.MediaStore, sample_rate: f64, sc: anytype, slots: *SlotMap, pinned: bool, outer: ?*const core.Clip) CompileError!?Clip {
     const c = cp.*;
     const buf = if (store) |s| s.get(c.media) else null;
     const b = buf orelse {
@@ -959,6 +1018,18 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
     var fo: i64 = 0;
     if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
     if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
+    // Live's declick: arrangement clips only, on each outer edge of the core clip (`outer`: the
+    // clip itself, or the looped clip this is a pass of) that no other clip abuts
+    var dk_in = false;
+    var dk_out = false;
+    var dk_start: i64 = start;
+    var dk_end: i64 = end;
+    if (outer) |o| if (o.declick) {
+        dk_start = clipEdge(core.time.tickToSample(o.start, p.tempo_bpm, sample_rate), tick_s);
+        dk_end = clipEdge(core.time.tickToSample(o.start + o.length, p.tempo_bpm, sample_rate), tick_s);
+        dk_in = o.fade_in == 0 and !abutted(p, t, o, dk_start, sample_rate, tick_s, .start);
+        dk_out = o.fade_out == 0 and !abutted(p, t, o, dk_end, sample_rate, tick_s, .end);
+    };
     var clanes: std.ArrayList(ShaperRef) = .empty;
     if (pinned) for (t.lanes.items) |l| if (l.on and l.clip == c.id) {
         var cr = try sc.ref(l.id, l.shape, false);
@@ -983,6 +1054,11 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
         .fade_in = fi,
         .fade_out = fo,
         .fade_shape = c.fade_shape,
+        .dk_in = dk_in,
+        .dk_out = dk_out,
+        .dk_len = liveDeclickLen(sample_rate),
+        .dk_start = dk_start,
+        .dk_end = dk_end,
         .start = start,
         .end = end,
         .offset = c.offset,
@@ -1131,11 +1207,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     z.loop = .{};
                     z.fade_in = if (k == 0) @min(c.fade_in, ps_.length) else 0;
                     z.fade_out = if (k == ps.len - 1) @min(c.fade_out, ps_.length - z.fade_in) else 0;
-                    if (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, true)) |cc| try clips.append(a, cc);
+                    if (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, true, c)) |cc| try clips.append(a, cc);
                 }
                 continue;
             }
-            if (try compileAudioClip(g, gpa, a, p, t, c, store, sample_rate, sc, slots, true)) |cc| try clips.append(a, cc);
+            if (try compileAudioClip(g, gpa, a, p, t, c, store, sample_rate, sc, slots, true, c)) |cc| try clips.append(a, cc);
         }
         // freeze: the rendered audio as one clip from `freeze.start`
         var frozen: ?Clip = null;
@@ -1143,7 +1219,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             const secs = @as(f64, @floatFromInt(m.frames)) / m.sample_rate;
             const len = core.time.sampleToTick(secs * sample_rate, p.tempo_bpm, sample_rate) + 1; // + 1: never short of the last frame
             var z: core.Clip = .{ .id = t.id ^ (@as(core.Id, 0xF2) << 56), .media = t.freeze.media, .start = t.freeze.start, .length = len };
-            frozen = try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false);
+            frozen = try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false, null);
         };
         // D75: session clips (lane = a scene), looped from their own first sample
         var sess: std.ArrayList(SClip) = .empty;
@@ -1155,7 +1231,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 if (slot_ix[si] >= 0 or t.kind != .audio) continue;
                 var z = c.*;
                 z.start = 0;
-                const cc = (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false)) orelse continue;
+                const cc = (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false, null)) orelse continue;
                 slot_ix[si] = @intCast(sess.items.len);
                 try sess.append(a, .{ .id = c.id, .scene = @intCast(si), .len = cc.end, .audio = cc, .launch = c.launch, .quant = core.project.session.quantTicks(core.project.session.resolve(c.launch.quant, p.launch_quant), p.beats_per_bar) });
             }

@@ -332,6 +332,10 @@ pub const Clip = struct {
     fade_in: Tick = 0,
     fade_out: Tick = 0,
     fade_shape: FadeShape = .equal_power,
+    /// D100 render parity: Live's clip-edge declick (its arrangement clips' `Fade` switch). The
+    /// engine fades every edge of the clip that no other clip abuts, with Live's measured 4 ms
+    /// ramp (`engine.graph.liveDeclick`). Off for 3DAW's own clips.
+    declick: bool = false,
     /// M4 stretch: warp on/off, mode, transpose/detune (markers live in `Track.warp_markers`).
     warp: Warp = .{},
     /// Linked clips (D69): content key. `none` = the clip's own id. A key with a `ClipSource`
@@ -769,7 +773,7 @@ pub const Command = union(enum) {
         end: i64,
         pub const docs = .{ .clip = "Audio or MIDI clip id.", .on = "Loop switch.", .start = "Loop start (audio: media frames, MIDI: content ticks, as the clip's offset).", .end = "Loop end, after start." };
     },
-    set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power },
+    set_clip_fades: struct { clip: Id, fade_in: Tick, fade_out: Tick, shape: FadeShape = .equal_power, declick: ?bool = null },
 
     add_device: struct { track: Id, kind: DeviceKind, index: ?u32 = null },
     add_plugin: struct { track: Id, format: PluginFormat, uid: Name, name: Name = .{}, index: ?u32 = null, sandbox: bool = false, origin: Name = .{} },
@@ -1436,6 +1440,7 @@ pub const Project = struct {
                 c.fade_in = a.fade_in;
                 c.fade_out = a.fade_out;
                 c.fade_shape = a.shape;
+                if (a.declick) |on| c.declick = on;
                 pushShared(p, c);
             },
 
