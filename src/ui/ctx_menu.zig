@@ -173,6 +173,8 @@ pub const Act = union(enum) {
     cv: u8,
     /// D117: item `k` of a Live-layout dropdown (live_ui.choose).
     live: u16,
+    /// D156: group the browser's plug-ins (live_browser_ui.PlugGroup).
+    plug_group: u8,
 };
 
 pub const Item = struct {
@@ -405,6 +407,10 @@ fn build(v: *View) void {
         .browser => {
             _ = add(s, top, "Collapse all", .{ .browser_fold = false }, null);
             _ = add(s, top, "Expand all", .{ .browser_fold = true }, null);
+            // D156: the Plug-Ins grouping (also the column header's menu)
+            const lb = @import("live_browser_ui.zig");
+            const grp = add(s, top, "Group plug-ins", .sub, null);
+            for (std.enums.values(lb.PlugGroup)) |pg| _ = add(s, grp, pg.label(), .{ .plug_group = @intFromEnum(pg) }, v.lv_br.plug_group == pg);
         },
         .overview => _ = add(s, top, "Fit song", .fit_song, null),
         else => {},
@@ -596,6 +602,7 @@ fn run(v: *View, a: Act) void {
         .setting => |x| sm.run(v, x),
         .cv => |k| @import("clip_view_ui.zig").menuAct(v, p, @enumFromInt(k)),
         .live => |k| @import("live_ui.zig").choose(v, k),
+        .plug_group => |k| @import("live_browser_ui.zig").setPlugGroup(v, @enumFromInt(@min(k, 2))),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),

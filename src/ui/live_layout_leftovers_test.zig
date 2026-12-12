@@ -233,6 +233,7 @@ test "D117 leftovers: browser prefs are written and read back (the next launch)"
         f.v.lv_br.cols = 0b1010; // Type, Size
         f.v.lv_br.sort = .size;
         f.v.lv_br.desc = true;
+        lb.setPlugGroup(&f.v, .kind); // D156: remembered too
         lb.autosave(&f.v, true);
     }
     var f = F.init(gpa) catch return error.SkipZigTest;
@@ -245,6 +246,7 @@ test "D117 leftovers: browser prefs are written and read back (the next launch)"
     try testing.expectEqual(@as(u8, 0b1010), s.cols);
     try testing.expectEqual(lb.Col.size, s.sort);
     try testing.expect(s.desc);
+    try testing.expectEqual(lb.PlugGroup.kind, s.plug_group);
     try testing.expect(lb.tagged(s, 1, lb.itemId(f.v.ws.browser.items.items[f.indexOf("kick.wav").?])));
     try testing.expect(lb.tagged(s, 0, lb.itemId(f.v.ws.browser.items.items[f.indexOf("Glass Keys").?])));
     try testing.expect(!lb.tagged(s, 0, lb.itemId(f.v.ws.browser.items.items[f.indexOf("Reverb").?])));

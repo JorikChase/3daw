@@ -489,3 +489,87 @@ test "D139: the Link switch asks the app with the SDK and shows the apps connect
         if (r == .settings and r.settings == .link and !r.settings.link) break true;
     } else false);
 }
+
+test "D156 browser: plug-ins grouped by format, maker or type (subcategories); the choice is a menu and is saved" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    try f.click(.{ .live_br = .{ .kind = .cat, .k = @intFromEnum(lb.Cat.plugins) } });
+    try f.frame();
+    // the grouping menu sits in the column header while plug-ins are listed
+    try testing.expect(f.v.findNode(.{ .live_br = .{ .kind = .group_by } }) != null);
+    try testing.expectEqual(lb.PlugGroup.format, f.v.lv_br.plug_group);
+    // rows are pure over the items (a frame's refresh would drop hand-fed ones)
+    const b = &f.v.ws.browser;
+    b.items.clearRetainingCapacity();
+    const it = [_]struct { []const u8, []const u8 }{
+        .{ "Pro Q", "Maker A · VST3 · Audio Effects · EQ" },
+        .{ "Glue", "Maker B · AU · Audio Effects · Dynamics" },
+        .{ "Big Synth", "Maker A · CLAP · Instruments · Synth" },
+        .{ "Room", "Maker B · VST3 · Audio Effects · Reverb" },
+        .{ "Arp", "Maker C · AU · MIDI Effects · Other" },
+    };
+    for (it, 0..) |x, k| try b.items.append(f.gpa, .{ .folder = 1, .section = .plugin, .key = k, .title = x[0], .detail = x[1] });
+    try testing.expectEqualStrings("EQ", lb.plugField(b.items.items[0], 3));
+    const list = Rect{ .x = 0, .y = 0, .w = 300, .h = 2000 };
+    var out: [64]lb.Row = undefined;
+    const labels = struct {
+        fn of(rs: []const lb.Row, buf: *[16][]const u8) [][]const u8 {
+            var n: usize = 0;
+            for (rs) |r| if (r.group) |g| {
+                buf[n] = g.label;
+                n += 1;
+            };
+            return buf[0..n];
+        }
+    };
+    var lab: [16][]const u8 = undefined;
+    // By format: VST3, AU, CLAP folders (closed)
+    var rs = lb.rows(&f.v, list, 18, &out);
+    const fmts = labels.of(rs, &lab);
+    try testing.expectEqual(@as(usize, 3), rs.len);
+    try testing.expectEqualStrings("VST3", fmts[0]);
+    try testing.expectEqualStrings("AU", fmts[1]);
+    try testing.expectEqualStrings("CLAP", fmts[2]);
+    try testing.expectEqual(@as(u32, 2), rs[0].group.?.count);
+    // opening VST3 lists its two plug-ins under it, sorted by name
+    try f.v.lv_br.open_dirs.put(f.gpa, rs[0].group.?.key, {});
+    rs = lb.rows(&f.v, list, 18, &out);
+    try testing.expectEqual(@as(usize, 5), rs.len);
+    try testing.expectEqualStrings("Pro Q", b.items.items[rs[1].item.?].title);
+    try testing.expectEqualStrings("Room", b.items.items[rs[2].item.?].title);
+    try testing.expectEqual(@as(u8, 1), rs[1].depth);
+    // By maker
+    lb.setPlugGroup(&f.v, .maker);
+    rs = lb.rows(&f.v, list, 18, &out);
+    const makers = labels.of(rs, &lab);
+    try testing.expectEqual(@as(usize, 3), makers.len);
+    try testing.expectEqualStrings("Maker A", makers[0]);
+    try testing.expectEqualStrings("Maker C", makers[2]);
+    // By type: Instruments, Audio Effects, MIDI Effects; Audio Effects opens on its subcategories
+    lb.setPlugGroup(&f.v, .kind);
+    rs = lb.rows(&f.v, list, 18, &out);
+    const kinds = labels.of(rs, &lab);
+    try testing.expectEqualStrings("Instruments", kinds[0]);
+    try testing.expectEqualStrings("Audio Effects", kinds[1]);
+    try testing.expectEqualStrings("MIDI Effects", kinds[2]);
+    try f.v.lv_br.open_dirs.put(f.gpa, rs[1].group.?.key, {});
+    rs = lb.rows(&f.v, list, 18, &out);
+    const subs = labels.of(rs, &lab);
+    try testing.expectEqual(@as(usize, 6), subs.len); // 3 types + Dynamics, EQ, Reverb
+    try testing.expectEqualStrings("Dynamics", subs[2]);
+    try testing.expectEqualStrings("EQ", subs[3]);
+    try testing.expectEqual(@as(u1, 1), rs[2].group.?.level);
+    // a search lists matches flat (Live)
+    f.v.lv_br.search_len = 1;
+    f.v.lv_br.search[0] = 'o';
+    rs = lb.rows(&f.v, list, 18, &out);
+    for (rs) |r| try testing.expect(r.group == null);
+    f.v.lv_br.search_len = 0;
+    // the header menu offers the three, the current one checked; choosing sets it
+    lb.buildChoice(&f.v, &f.v.ctx, .br_group);
+    try testing.expectEqual(@as(u8, 3), f.v.ctx.n);
+    try testing.expect(f.v.ctx.items[2].checked.?);
+    lb.choose(&f.v, .br_group, 1);
+    try testing.expectEqual(lb.PlugGroup.maker, f.v.lv_br.plug_group);
+}
