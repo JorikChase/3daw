@@ -5,11 +5,11 @@
     .schema = "3daw.workspace/1",
     .id = "3magic",
     .label = "3MAGIC",
-    .provenance = "Ours (D107/D108): first in-app version of the 3MAGIC grid; arrangement and devices stay available below.",
+    .provenance = "Ours (D107/D108/D149): first in-app version of the 3MAGIC grid, with the Specimen Lab in the grid area (Lab chip, ⌘⌥Y); arrangement and devices stay available below.",
     .reference_window = .{ 1440, 900 },
     .root = .{ .id = "window", .kind = .column, .children = .{
         .{ .id = "control_bar", .kind = .bar, .size = 40, .editor = "control_bar", .source = "ours" },
-        .{ .id = "grid", .kind = .area, .min = 160, .editor = "magic", .source = "ours" },
+        .{ .id = "grid", .kind = .area, .min = 160, .editor = "magic", .alt_editors = .{ "magic", "specimen_lab" }, .toggle = "view.grid.swap", .source = "ours" },
         .{ .id = "main", .kind = .area, .size = 110, .min = 48, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .toggle = "view.main.swap" },
         .{ .id = "detail", .kind = .area, .size = 140, .min = 72, .collapse = .strip, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .toggle = "view.detail.swap", .source = "ours" },
         .{ .id = "status_bar", .kind = .bar, .size = 22, .editor = "status_bar", .source = "ours" },
@@ -17,6 +17,9 @@
     .toggles = .{
         .{ .action = "view.main.swap", .mac = "Tab", .win = "Tab", .kind = .swap, .target = "main" },
         .{ .action = "view.detail.swap", .mac = "Shift+Tab", .win = "Shift+Tab", .kind = .swap, .target = "detail" },
+        // D149: the Specimen Lab (the Alien Studio's editor, same state and undo) in the grid area;
+        // the Lab chip on the 3MAGIC toolbar opens it for the selected Specimen
+        .{ .action = "view.grid.swap", .mac = "Cmd+Opt+Y", .win = "Ctrl+Alt+Y", .kind = .swap, .target = "grid" },
         .{ .action = "area.maximize", .mac = "Cmd+Shift+M", .kind = .mode },
     },
     .focus_order = .{ "control_bar", "grid", "main", "detail", "status_bar" },

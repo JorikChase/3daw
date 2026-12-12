@@ -115,6 +115,10 @@ fingerprint test in `src/dsp/inst.zig` pins this).
   the normal render dialog.
 - **Where.** In the Alien Studio, ⌘⌥Y swaps the synth area between Organism and Specimen Lab.
   It is also choosable in any area. The generic device panel keeps the 24 classic params.
+  D149: in 3MAGIC, the toolbar's **Lab** chip opens it in the grid area for the selected
+  Specimen (⌘⌥Y swaps back). It is the same editor, so state, undo and History names are shared.
+  If the selected device is not a Specimen, a one-line hint appears next to the chip instead.
+  `magic_ui.openLab(v, area)` is the entry point the D142 station panels can call.
 
 ## Presets and samples (`src/app/inst_ctl.zig`)
 
