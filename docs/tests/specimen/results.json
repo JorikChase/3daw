@@ -1,0 +1,314 @@
+{
+ "part": "specimen",
+ "date": "2026-12-12",
+ "passed": 45,
+ "total": 45,
+ "checks": [
+  {
+   "step": "open",
+   "id": "lab.shortcut",
+   "pass": true,
+   "detail": "⌘⌥Y swapped the Organism area to the Specimen Lab"
+  },
+  {
+   "step": "open",
+   "id": "lab.device",
+   "pass": true,
+   "detail": "the Lab edits the Specimen on the selected track: {'device': 3, 'track': 2, 'seed_a': 1, 'seed_b': 2, 'atonality': 0.0, 'grow_all': 0.34, 'branches': 'Off', 'locks': 0, 'slots_used': 0, 'open_band': 0, 'recording': False}"
+  },
+  {
+   "step": "start",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "RMS -28.0 dBFS, peak -10.7 dBFS"
+  },
+  {
+   "step": "start",
+   "id": "render.not_clipping",
+   "pass": true,
+   "detail": "peak -10.7 dBFS"
+  },
+  {
+   "step": "start",
+   "id": "render.deterministic",
+   "pass": true,
+   "detail": "two renders of the same Specimen are bit-identical (D125)"
+  },
+  {
+   "step": "branches",
+   "id": "mode.velocity",
+   "pass": true,
+   "detail": "Branches: Velocity"
+  },
+  {
+   "step": "branches",
+   "id": "atonality.dragged",
+   "pass": true,
+   "detail": "Atonality 0.600"
+  },
+  {
+   "step": "branches",
+   "id": "history.one_step_each",
+   "pass": true,
+   "detail": "undo depth 5 -> 7 (mode click + one Atonality drag)"
+  },
+  {
+   "step": "branches",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "RMS -27.8 dBFS, peak -10.0 dBFS"
+  },
+  {
+   "step": "branches",
+   "id": "render.not_clipping",
+   "pass": true,
+   "detail": "peak -10.0 dBFS"
+  },
+  {
+   "step": "branches",
+   "id": "render.changed",
+   "pass": true,
+   "detail": "the render differs from the step before"
+  },
+  {
+   "step": "star",
+   "id": "star.on",
+   "pass": true,
+   "detail": "star 1: {'on': True, 'angle': 150.0, 'distance': 1.9, 'range': 1.05, 'signal': 'sine', 'target': 'cutoff'}"
+  },
+  {
+   "step": "star",
+   "id": "star.moved",
+   "pass": true,
+   "detail": "star 1 now at 82°, distance 0.55"
+  },
+  {
+   "step": "star",
+   "id": "ring.dragged_wider",
+   "pass": true,
+   "detail": "range ring 1.05 -> 1.80"
+  },
+  {
+   "step": "star",
+   "id": "ring.one_step",
+   "pass": true,
+   "detail": "undo depth 9 -> 10"
+  },
+  {
+   "step": "star",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "RMS -27.8 dBFS, peak -10.0 dBFS"
+  },
+  {
+   "step": "star",
+   "id": "render.not_clipping",
+   "pass": true,
+   "detail": "peak -10.0 dBFS"
+  },
+  {
+   "step": "star",
+   "id": "render.changed",
+   "pass": true,
+   "detail": "the render differs from the step before"
+  },
+  {
+   "step": "dna",
+   "id": "band.disclosure",
+   "pass": true,
+   "detail": "Oscillator & FM open, Envelope & Motion folded"
+  },
+  {
+   "step": "dna",
+   "id": "gene.edited",
+   "pass": true,
+   "detail": "FM Index edit +0.70"
+  },
+  {
+   "step": "dna",
+   "id": "gene.locked",
+   "pass": true,
+   "detail": "FM Ratio locked (L)"
+  },
+  {
+   "step": "dna",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "RMS -27.6 dBFS, peak -9.1 dBFS"
+  },
+  {
+   "step": "dna",
+   "id": "render.not_clipping",
+   "pass": true,
+   "detail": "peak -9.1 dBFS"
+  },
+  {
+   "step": "dna",
+   "id": "render.changed",
+   "pass": true,
+   "detail": "the render differs from the step before"
+  },
+  {
+   "step": "slots",
+   "id": "slot.stored",
+   "pass": true,
+   "detail": "slot 1 stored"
+  },
+  {
+   "step": "breed",
+   "id": "breed.one_step",
+   "pass": true,
+   "detail": "undo depth 13 -> 14"
+  },
+  {
+   "step": "breed",
+   "id": "breed.new_partner",
+   "pass": true,
+   "detail": "Seed B 2 -> 3906"
+  },
+  {
+   "step": "breed",
+   "id": "breed.lock_kept",
+   "pass": true,
+   "detail": "the FM Ratio lock survives breeding"
+  },
+  {
+   "step": "breed",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "RMS -27.5 dBFS, peak -9.4 dBFS"
+  },
+  {
+   "step": "breed",
+   "id": "render.not_clipping",
+   "pass": true,
+   "detail": "peak -9.4 dBFS"
+  },
+  {
+   "step": "breed",
+   "id": "render.changed",
+   "pass": true,
+   "detail": "the render differs from the step before"
+  },
+  {
+   "step": "slots",
+   "id": "slot.recall_bit_identical",
+   "pass": true,
+   "detail": "slot 1 recalled: the render equals the stored sound sample for sample"
+  },
+  {
+   "step": "slots",
+   "id": "slot.saved_in_device",
+   "pass": true,
+   "detail": "the slot is in the project (project_get device.slots)"
+  },
+  {
+   "step": "file",
+   "id": "export.written",
+   "pass": true,
+   "detail": "grown.specimen.json: format 3daw-specimen, 58 params, slots [True, False, False, False, False, False]"
+  },
+  {
+   "step": "file",
+   "id": "import.one_step",
+   "pass": true,
+   "detail": "undo depth 17 -> 18"
+  },
+  {
+   "step": "file",
+   "id": "import.restored",
+   "pass": true,
+   "detail": "Branches back to Velocity"
+  },
+  {
+   "step": "file",
+   "id": "import.same_sound",
+   "pass": true,
+   "detail": "the imported Specimen renders exactly as the exported one"
+  },
+  {
+   "step": "file",
+   "id": "import.undo",
+   "pass": true,
+   "detail": "⌘Z: Branches Off"
+  },
+  {
+   "step": "file",
+   "id": "prototype.imported",
+   "pass": true,
+   "detail": "seed #6094, Branches Key range, locks 3"
+  },
+  {
+   "step": "file",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "RMS -23.9 dBFS, peak -7.4 dBFS"
+  },
+  {
+   "step": "file",
+   "id": "render.not_clipping",
+   "pass": true,
+   "detail": "peak -7.4 dBFS"
+  },
+  {
+   "step": "file",
+   "id": "render.changed",
+   "pass": true,
+   "detail": "the render differs from the step before"
+  },
+  {
+   "step": "rec",
+   "id": "rec.arms_and_records",
+   "pass": true,
+   "detail": "track armed True, recording True"
+  },
+  {
+   "step": "rec",
+   "id": "rec.stops",
+   "pass": true,
+   "detail": "REC again stops"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "The Lab's controls are Specimen params (Atonality, Branches, Grow All, 12 DNA edits, gene locks, two stars) plus six snapshot slots on the device: every gesture is one R27 undo step, saved with the project, automatable where it makes sense, and played the same by the engine, offline renders and the CLAP build (D125/D128). A Specimen saved before D142 sounds bit-identical (a fingerprint test pins it).",
+  "Not ported, by design: the prototype's own master bus (chorus, reverb, limiter; 3DAW has its own devices), per-branch tuning and scales (a key plays its own pitch here), star note triggers and bond graphs (3MAGIC sources do sequencing), the audio-to-genome match mode, and its 40-step undo stack (R27 replaces it).",
+  "Breeding here is deterministic (the same Specimen always breeds the same child; the prototype used unseeded randomness) so a session replays exactly."
+ ],
+ "shots": [
+  "01-lab.png",
+  "02-branches-atonality.png",
+  "03-star-range-ring.png",
+  "04-dna-band.png",
+  "05-bred.png",
+  "06-imported-prototype.png"
+ ],
+ "data": {
+  "specimen_json_params": {
+   "Atonality": 0.6000000834465027,
+   "Branches": 2,
+   "Grow All": 0.3400000035762787,
+   "DNA Attack": 0,
+   "DNA Decay": 0,
+   "DNA Growth Rate": 0,
+   "DNA LFO Shape": 0,
+   "DNA Drift": 0,
+   "DNA Tone": 0,
+   "DNA FM Ratio": 0,
+   "DNA FM Index": 0.7000001668930054,
+   "DNA Noise": 0,
+   "DNA Noise Colour": 0,
+   "DNA Cutoff": 0,
+   "DNA Resonance": 0,
+   "Gene Locks": 64
+  },
+  "wall_seconds": 14.0,
+  "app_log_tail": "n or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.628 (build 628); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-39957/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered 01-default.wav\ninfo: job render_offline started\ninfo: Rendered 02-default-again.wav\ninfo: job render_offline started\ninfo: Rendered 03-velocity-atonality.wav\ninfo: job render_offline started\ninfo: Rendered 04-star.wav\ninfo: job render_offline started\ninfo: Rendered 05-dna.wav\ninfo: job render_offline started\ninfo: Rendered 06-bred.wav\ninfo: job render_offline started\ninfo: Rendered 07-slot-recalled.wav\ninfo: Specimen exported: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-specimen-a2zqqnnl/grown.specimen.json\ninfo: Specimen imported: /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-specimen-a2zqqnnl/grown.specimen.json\ninfo: job render_offline started\ninfo: Rendered 08-imported.wav\ninfo: Specimen imported from a browser-prototype patch (0 settings had no counterpart)\ninfo: job render_offline started\ninfo: Rendered 09-prototype.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

@@ -3127,3 +3127,74 @@ test "app ⌥-drag duplicate: the UI's copy request lands copies on another trac
     try testing.expectEqual(@as(core.Tick, 0), app.project.tracks.items[app.project.trackIndex(a).?].clips.items[0].start);
     try testing.expectEqual(depth0, app.history.undo_stack.items.len);
 }
+
+test "app D142 Specimen Lab: Export / Import through the file dialogs (one undo step), and a browser-prototype patch loads" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Lab.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    const S = core.fx.specimen;
+    const t = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("Alien"), .kind = .midi } })).created;
+    const d = (try app.applyCommand(.{ .set_instrument = .{ .track = t, .kind = .specimen } })).created;
+    const dev = struct {
+        fn of(ap: *App, id: core.Id) *const core.Device {
+            const l = ap.project.findDevice(id).?;
+            return &ap.project.tracks.items[l.track].devices.items[l.device];
+        }
+    }.of;
+    _ = try app.applyCommand(.{ .set_fx_param = .{ .device = d, .param = S.atonality, .value = 0.5 } });
+    _ = try app.applyCommand(.{ .set_fx_param = .{ .device = d, .param = S.dna0 + 2, .value = 0.3 } });
+    _ = try app.applyCommand(.{ .specimen_slot = .{ .device = d, .slot = 3, .op = .store } });
+    _ = try app.applyCommand(.{ .set_fx_param = .{ .device = d, .param = S.branch_mode, .value = 2 } });
+    const saved = dev(app, d).fx;
+
+    // Export: the save dialog's answer gets the extension
+    try app_mod.file_dialog.answer(&.{try std.fmt.allocPrint(arena, "{s}/mine", .{base})});
+    try app.applyUiRequest(.{ .specimen_file = .{ .device = d, .op = .save } });
+    try tmp.dir.access(io, "mine.specimen.json", .{});
+    try testing.expect(app_mod.file_dialog.last_ask.?.save);
+
+    // change everything, then Import: params and slots come back as one step
+    _ = try app.applyCommand(.{ .set_fx_param = .{ .device = d, .param = S.atonality, .value = 0.1 } });
+    _ = try app.applyCommand(.{ .specimen_slot = .{ .device = d, .slot = 3, .op = .clear } });
+    _ = try app.applyCommand(.{ .specimen_slot = .{ .device = d, .slot = 5, .op = .store } });
+    const depth = app.history.undo_stack.items.len;
+    try app_mod.file_dialog.answer(&.{try std.fmt.allocPrint(arena, "{s}/mine.specimen.json", .{base})});
+    try app.applyUiRequest(.{ .specimen_file = .{ .device = d, .op = .open } });
+    try testing.expectEqual(depth + 1, app.history.undo_stack.items.len);
+    try testing.expectEqualSlices(f32, &saved, &dev(app, d).fx);
+    try testing.expect(dev(app, d).slots[3].used and !dev(app, d).slots[5].used);
+    try testing.expectEqual(@as(f32, 0.5), dev(app, d).slots[3].fx[S.atonality]);
+    try testing.expectEqual(@as(f32, 0), dev(app, d).slots[3].fx[S.branch_mode]);
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(f32, 0.1), dev(app, d).fx[S.atonality]);
+    try testing.expect(!dev(app, d).slots[3].used and dev(app, d).slots[5].used);
+
+    // a patch saved by the browser prototype
+    try tmp.dir.writeFile(io, .{ .sub_path = "proto.specimen.json", .data =
+        \\{"v":1,"engine":{"seedHash":41456,"bulbMode":"LAYERED","atonality":0.4,"growAll":0.6,
+        \\ "seed":{"atk":0.2,"fmIndex":0.7,"reverb":0.5},"chromLocks":{},"geneLocks":{},"branches":[]},
+        \\ "stars":[]}
+    });
+    try app_mod.file_dialog.answer(&.{try std.fmt.allocPrint(arena, "{s}/proto.specimen.json", .{base})});
+    try app.applyUiRequest(.{ .specimen_file = .{ .device = d, .op = .open } });
+    try testing.expect(std.mem.indexOf(u8, app.message(), "browser-prototype") != null);
+    try testing.expectEqual(@as(f32, 1456), dev(app, d).fx[S.seed_a]);
+    try testing.expectEqual(@as(f32, 4), dev(app, d).fx[S.branch_mode]);
+    try testing.expectEqual(@as(f32, 0.4), dev(app, d).fx[S.atonality]);
+
+    // a file that is not a Specimen is refused with a message, nothing changes
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.json", .data = "{\"format\":\"3daw-project\"}" });
+    const depth2 = app.history.undo_stack.items.len;
+    try app_mod.file_dialog.answer(&.{try std.fmt.allocPrint(arena, "{s}/bad.json", .{base})});
+    try app.applyUiRequest(.{ .specimen_file = .{ .device = d, .op = .open } });
+    try testing.expect(std.mem.indexOf(u8, app.message(), "NotASpecimen") != null);
+    try testing.expectEqual(depth2, app.history.undo_stack.items.len);
+}

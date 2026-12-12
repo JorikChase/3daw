@@ -72,6 +72,50 @@ chain index 0 as the track's instrument (`Device.instrument`).
   - core colour = spectral centroid;
   - swirl = LFO.
 
+### Specimen Lab (D142, `src/ui/lab_ui.zig`)
+
+The browser Specimen prototype's ideas, ported clean-room onto this genome. Every control is a
+Specimen param (index 24 on, `core.fx.specimen`), so it is undoable (R27), saved, automatable
+and rendered the same live, offline and in the CLAP build (D125/D128). Every one is inert at 0,
+which is what a project saved before D142 holds, so old Specimens sound bit-identical (a
+fingerprint test in `src/dsp/inst.zig` pins this).
+
+- **DNA, three bands** (`core.genome.dna`). There are 12 normalised genes:
+  - Envelope & Motion: Attack, Decay, Growth Rate, LFO Shape, Drift.
+  - Oscillator & FM: Tone (a tilt of both harmonic frames), FM Ratio, FM Index, Noise, Noise Colour.
+  - Filter: Cutoff, Resonance.
+
+  A DNA edit is an offset (−1..1) on top of what the seeds grow. The Lab shows one band's genes
+  at a time. **Gene Locks** (a bit per gene) pin a gene against Mutate, branch growth and
+  breeding.
+- **Branches** (per-note evolution). There are 12 fixed directions from Seed A, partly made
+  distinct from each other; each moves every gene at once, which is the gene coupling. A note
+  picks its branch by one of these modes:
+  - Key: its pitch class.
+  - Velocity: soft notes take the least grown branch, hard notes the most grown.
+  - Key range: 12 zones from C1.
+  - Layered: the 4 most grown branches together.
+
+  **Grow All** sets how far the branches have grown.
+- **Atonality, the guardrail.** At 0 the FM ratio stays on the harmonic half-step lattice even
+  after DNA edits, branches or breeding move it. By 0.85 it slides free. Each note also detunes
+  (±21 ct · a²) and swoops in, seeded by (tick, key).
+- **Stars.** Two signal generators (Sine, Ticks, Gate, Ramp, Chaos, Euclid) on the branch ring,
+  each modulating Cutoff, FM or Growth. Their output is a function of song time. A star reaches
+  only the branches inside its range ring; drag the R handle to resize the ring.
+- **Snapshot slots.** Six per device (`Device.slots`, the `specimen_slot` command), stored in the
+  project. A recall is one undo step.
+- **Breed.** Parents: the sounding Specimen × Seed B. Per band, the child takes one parent or
+  their mean, jittered by Atonality; locked genes are kept. It is deterministic, one undo step,
+  and puts a new partner in Seed B.
+- **`.specimen.json`** (`src/io/specimen_file.zig`). Holds the params by name plus the slots. An
+  import is one undo step. The browser prototype's patch files import too: seed, Atonality,
+  Grow All, branch mode, shared genes and locks, and two stars; the rest is counted as dropped.
+- **REC / Render.** REC arms the Specimen's track and records with the transport; Render opens
+  the normal render dialog.
+- **Where.** In the Alien Studio, ⌘⌥Y swaps the synth area between Organism and Specimen Lab.
+  It is also choosable in any area. The generic device panel keeps the 24 classic params.
+
 ## Presets and samples (`src/app/inst_ctl.zig`)
 
 - **Factory presets** (no sample files ship; their samples are generated and written once into the

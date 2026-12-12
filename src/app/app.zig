@@ -2241,6 +2241,7 @@ pub const App = struct {
                 };
                 try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
             },
+            .specimen_file => |x| @import("inst_ctl.zig").specimenFile(app, x.device, x.op) catch |e| app.sayWarn("Specimen file: {t}", .{e}),
             .inst_preset => |x| {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);
                 defer arena.deinit();

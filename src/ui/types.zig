@@ -450,6 +450,8 @@ pub const Request = union(enum) {
     /// D110 3MAGIC: load a factory / user instrument preset into a native instrument (a drums
     /// output gets a kit). `name` points into View memory (valid until the next frame).
     inst_preset: struct { device: core.Id, name: []const u8 },
+    /// D142 Specimen Lab: export (`save`) or import (`open`) a `.specimen.json` (file dialog).
+    specimen_file: struct { device: core.Id, op: enum { save, open } },
     /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
     file_action: enum { save, save_as, open },
     /// D111 ⌘R render dialog.

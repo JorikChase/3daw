@@ -485,6 +485,11 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .remove_pad => .{ .remove_pad = .{ .pad = anyOf(r, p, "pads") } },
         .swap_pads => .{ .swap_pads = .{ .device = if (r.boolean()) kindDevice(p, .drums) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .a = r.uintLessThan(u8, 130), .b = r.uintLessThan(u8, 130), .copy = r.boolean() } },
         .clear_pad => .{ .clear_pad = .{ .pad = anyOf(r, p, "pads") } },
+        .specimen_slot => .{ .specimen_slot = .{ .device = if (r.boolean()) kindDevice(p, .specimen) orelse anyOf(r, p, "devices") else anyOf(r, p, "devices"), .slot = r.uintLessThan(u8, 7), .op = switch (r.uintLessThan(u8, 3)) {
+            0 => .store,
+            1 => .recall,
+            else => .clear,
+        } } },
         // ---- Tune graph notes (D82)
         .add_tune_note => blk: {
             const s0 = r.intRangeAtMost(i64, 0, 40) * 2000;

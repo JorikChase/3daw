@@ -252,6 +252,12 @@ fn calSpecs() [16]Spec {
 }
 
 /// Visible params of a kind (the generic panels and MCP docs skip hidden state params).
+/// The params a generic device panel shows: the visible ones, except that the Specimen's D142
+/// controls live in the Specimen Lab (they are still params: automation, MCP, plug-in builds).
+pub fn panelCount(k: Kind) usize {
+    return if (k == .specimen) specimen.n_classic else visibleCount(k);
+}
+
 pub fn visibleCount(k: Kind) usize {
     var n: usize = 0;
     for (specs(k)) |s| {
@@ -566,7 +572,58 @@ pub const specimen = struct {
     pub const voices = 21;
     pub const width = 22;
     pub const transpose = 23;
+    /// The params before D142 (the Organism editor breeds only these; the Lab owns the rest).
+    pub const n_classic = 24;
+    // ---- D142 Specimen Lab. Every one is inert at 0, which is also what a project saved before
+    // D142 holds for them, so old Specimens sound exactly as before.
+    /// The guardrail: 0 keeps the FM ratio on the harmonic half-step lattice with no detune or
+    /// swoop; up to 1 the ratio slides free, notes detune (±21 ct · a²) and swoop in (D125 seeds).
+    pub const atonality = 24;
+    /// Per-note branches: Off, Key (pitch class), Velocity, Key range, Layered.
+    pub const branch_mode = 25;
+    /// How far the 12 branches have grown from the seed (Grow All).
+    pub const branch_grow = 26;
+    /// 3-band DNA edits: offsets (−1..1) on the 12 normalised genes of `core.genome.dna`.
+    pub const dna0 = 27;
+    /// Gene locks: bit k pins DNA gene k against Mutate, branch growth and breeding.
+    pub const locks = 39;
+    /// Two star generators (range rings): `star0 + k * star_n + star_*`.
+    pub const star0 = 40;
+    pub const star_n = 9;
+    pub const star_on = 0;
+    pub const star_shape = 1;
+    pub const star_target = 2;
+    pub const star_rate = 3;
+    pub const star_angle = 4;
+    pub const star_dist = 5;
+    pub const star_range = 6;
+    pub const star_pulses = 7;
+    pub const star_steps = 8;
+    pub const n_stars = 2;
+    pub fn star(k: usize, field: usize) usize {
+        return star0 + k * star_n + field;
+    }
 };
+pub const branch_modes = [_][]const u8{ "Off", "Key", "Velocity", "Key range", "Layered" };
+pub const star_shapes = [_][]const u8{ "Sine", "Ticks", "Gate", "Ramp", "Chaos", "Euclid" };
+pub const star_targets = [_][]const u8{ "Cutoff", "FM", "Growth" };
+pub const off_on = [_][]const u8{ "Off", "On" };
+fn dnaSpec(comptime name: []const u8) Spec {
+    return .{ .name = "DNA " ++ name, .unit = "%", .min = -1, .max = 1, .def = 0 };
+}
+fn starSpecs(comptime n: []const u8, comptime angle: f32, comptime shape: f32) [specimen.star_n]Spec {
+    return .{
+        .{ .name = "Star " ++ n, .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &off_on },
+        .{ .name = "Star " ++ n ++ " Signal", .min = 0, .max = star_shapes.len - 1, .def = shape, .scale = .choice, .choices = &star_shapes },
+        .{ .name = "Star " ++ n ++ " Target", .min = 0, .max = star_targets.len - 1, .def = 0, .scale = .choice, .choices = &star_targets },
+        .{ .name = "Star " ++ n ++ " Rate", .unit = "Hz", .min = 0.05, .max = 10, .def = 1, .scale = .log },
+        .{ .name = "Star " ++ n ++ " Angle", .unit = "°", .min = 0, .max = 360, .def = angle },
+        .{ .name = "Star " ++ n ++ " Distance", .min = 0, .max = 3.2, .def = 1.9 },
+        .{ .name = "Star " ++ n ++ " Range", .min = 0.35, .max = 3.2, .def = 1.05 },
+        .{ .name = "Star " ++ n ++ " Pulses", .min = 1, .max = 16, .def = 5 },
+        .{ .name = "Star " ++ n ++ " Steps", .min = 2, .max = 16, .def = 8 },
+    };
+}
 pub const lfo_targets = [_][]const u8{ "Wave", "FM", "Cutoff", "Pitch", "Morph" };
 const specimen_specs = [_]Spec{
     .{ .name = "Volume", .unit = "dB", .min = -48, .max = 12, .def = -9 },
@@ -593,7 +650,24 @@ const specimen_specs = [_]Spec{
     .{ .name = "Voices", .min = 1, .max = 16, .def = 8 },
     .{ .name = "Width", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
     .{ .name = "Transpose", .unit = "st", .min = -48, .max = 48, .def = 0 },
-};
+    // D142 Specimen Lab (see `specimen`)
+    .{ .name = "Atonality", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Branches", .min = 0, .max = branch_modes.len - 1, .def = 0, .scale = .choice, .choices = &branch_modes },
+    .{ .name = "Grow All", .unit = "%", .min = 0, .max = 1, .def = 0.34 },
+    dnaSpec("Attack"),
+    dnaSpec("Decay"),
+    dnaSpec("Growth Rate"),
+    dnaSpec("LFO Shape"),
+    dnaSpec("Drift"),
+    dnaSpec("Tone"),
+    dnaSpec("FM Ratio"),
+    dnaSpec("FM Index"),
+    dnaSpec("Noise"),
+    dnaSpec("Noise Colour"),
+    dnaSpec("Cutoff"),
+    dnaSpec("Resonance"),
+    .{ .name = "Gene Locks", .min = 0, .max = 4095, .def = 0, .automatable = false },
+} ++ starSpecs("1", 150, 0) ++ starSpecs("2", 330, 5);
 
 // ---- D100 live-devices: FM synth (dsp/fm.zig). Per operator (A–D) 12 params from `fm.op(i, …)`,
 // then the globals. Ratios are frequency multiples, levels linear, times in ms.

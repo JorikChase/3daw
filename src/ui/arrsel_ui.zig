@@ -725,7 +725,7 @@ pub fn keyPanel(v: *const View) Panel {
         .session => .session,
         .browser => .browser,
         .clip, .device_chain => .detail,
-        .tool, .step_seq, .patterns, .mixer, .organism, .orbs => .other,
+        .tool, .step_seq, .patterns, .mixer, .organism, .specimen_lab, .orbs => .other,
         else => .arrangement,
     };
 }

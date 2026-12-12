@@ -361,3 +361,76 @@ test "factory samples: every preset sample generates, is finite and not silent" 
         };
     }
 }
+
+// ---- D142 Specimen Lab: `.specimen.json` export / import (io.specimen_file)
+
+const sf = io_mod.specimen_file;
+
+/// Write the Specimen `device` to `path`.
+pub fn specimenExport(app: *App, a: std.mem.Allocator, device: core.Id, path: []const u8) !void {
+    const loc = app.project.findDevice(device) orelse return error.NotFound;
+    const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+    if (d.kind != .specimen) return error.BadValue;
+    const text = try sf.toJson(a, d);
+    try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = text });
+}
+
+/// Load `path` onto the Specimen `device`: its slots, then its params, as one undo step.
+pub fn specimenImport(app: *App, a: std.mem.Allocator, device: core.Id, path: []const u8) !sf.Patch {
+    const loc = app.project.findDevice(device) orelse return error.NotFound;
+    if (app.project.tracks.items[loc.track].devices.items[loc.device].kind != .specimen) return error.BadValue;
+    const text = try Io.Dir.cwd().readFileAlloc(app.io, path, a, .limited(4 << 20));
+    const pt = try sf.fromJson(a, text);
+    const key: u64 = std.hash.Wyhash.hash(device ^ 0xD142, path) | 1;
+    const n = F.specs(.specimen).len;
+    const Cur = struct {
+        fn fx(ap: *App, dev: core.Id) *const [F.max_params]f32 {
+            const l = ap.project.findDevice(dev).?;
+            return &ap.project.tracks.items[l.track].devices.items[l.device].fx;
+        }
+        fn setAll(ap: *App, dev: core.Id, want: *const [F.max_params]f32, k: u64, count: usize) !void {
+            for (0..count) |i| if (fx(ap, dev)[i] != want[i]) {
+                _ = try ap.applyGrouped(.{ .set_fx_param = .{ .device = dev, .param = @intCast(i), .value = want[i] } }, k, false);
+            };
+        }
+    };
+    for (pt.slots, 0..) |sl, k| {
+        if (sl.used) {
+            try Cur.setAll(app, device, &sl.fx, key, n);
+            _ = try app.applyGrouped(.{ .specimen_slot = .{ .device = device, .slot = @intCast(k), .op = .store } }, key, false);
+        } else {
+            const l = app.project.findDevice(device).?;
+            if (app.project.tracks.items[l.track].devices.items[l.device].slots[k].used)
+                _ = try app.applyGrouped(.{ .specimen_slot = .{ .device = device, .slot = @intCast(k), .op = .clear } }, key, false);
+        }
+    }
+    try Cur.setAll(app, device, &pt.fx, key, n);
+    try app.syncEngine();
+    return pt;
+}
+
+/// The Lab's Export / Import buttons: a file dialog, then the file.
+pub fn specimenFile(app: *App, device: core.Id, op: @FieldType(@FieldType(app_mod.ui.Request, "specimen_file"), "op")) !void {
+    var arena = std.heap.ArenaAllocator.init(app.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    switch (op) {
+        .save => {
+            const loc = app.project.findDevice(device) orelse return error.NotFound;
+            const seed: u32 = @intFromFloat(app.project.tracks.items[loc.track].devices.items[loc.device].fx[F.specimen.seed_a]);
+            const name = try std.fmt.allocPrint(a, "Specimen-{d}.{s}", .{ seed, sf.ext });
+            const dest = (try app.saveFile(a, .{ .kind = .other, .title = "Export Specimen", .name = name, .ext = sf.ext })) orelse return app.say("No file chosen", .{});
+            try specimenExport(app, a, device, dest);
+            app.say("Specimen exported: {s}", .{dest});
+        },
+        .open => {
+            const paths = try app.openFiles(a, .{ .kind = .other, .title = "Import Specimen", .exts = &.{"json"} });
+            if (paths.len == 0) return app.say("No file chosen", .{});
+            const pt = try specimenImport(app, a, device, paths[0]);
+            if (pt.from_prototype)
+                app.say("Specimen imported from a browser-prototype patch ({d} settings had no counterpart)", .{pt.dropped})
+            else
+                app.say("Specimen imported: {s}", .{paths[0]});
+        },
+    }
+}

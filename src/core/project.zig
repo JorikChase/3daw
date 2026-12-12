@@ -302,6 +302,16 @@ pub const Device = struct {
     fx: [fx.max_params]f32 = @splat(0),
     /// Compressor / EQ dynamic bands: the track whose signal keys the detector (`none` = its own input).
     sidechain: Id = none,
+    /// D142 Specimen Lab: six snapshot slots (the device's params as stored), saved with the
+    /// project and undone like any edit (`specimen_slot`).
+    slots: [n_slots]SpecimenSlot = @splat(.{}),
+};
+
+pub const n_slots = 6;
+/// One D142 snapshot slot: `fx` when it was stored (one value in the collab doc).
+pub const SpecimenSlot = struct {
+    used: bool = false,
+    fx: [fx.max_params]f32 = @splat(0),
 };
 
 pub const FadeShape = enum { linear, equal_power, s_curve };
@@ -924,6 +934,7 @@ pub const Command = union(enum) {
     remove_pad: inst_cmd.RemovePad,
     swap_pads: inst_cmd.SwapPads,
     clear_pad: inst_cmd.ClearPad,
+    specimen_slot: inst_cmd.SpecimenSlotCmd,
     // ---- takes + automation polish (auto_takes.zig)
     add_auto_points: auto_takes.cmd.AddAutoPoints,
     edit_auto_points: auto_takes.cmd.EditAutoPoints,
@@ -1758,7 +1769,7 @@ pub const Project = struct {
             .add_goodizer => |a| out.created = try p.addGoodizer(gpa, a.track, a.index),
             .add_auto_points, .edit_auto_points, .remove_auto_points, .set_auto_shape, .add_loop_takes, .flatten_takes => out = try auto_takes.apply(p, gpa, cmd),
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
-            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad, .swap_pads, .clear_pad => out = try applyInst(p, gpa, cmd),
+            .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad, .swap_pads, .clear_pad, .specimen_slot => out = try applyInst(p, gpa, cmd),
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points, .add_transient, .move_transient, .remove_transient => out = try applyLinks(p, gpa, cmd),
@@ -5317,6 +5328,14 @@ pub const inst_cmd = struct {
         pub const docs = .{ .param = "0 gain dB, 1 pan, 2 tune st, 3 attack ms, 4 decay ms, 5 release ms, 6 filter (0 off, 1 LP, 2 HP, 3 BP), 7 cutoff Hz, 8 resonance, 9 drive, 10 crush bits, 11 send A, 12 send B, 13 start, 14 reverse, 15 vel > amp, 16 fine ct, 17 end, 18 mode (0 one-shot, 1 gate).", .value = "Real value; clamped to the range." };
     };
     pub const RemovePad = struct { pad: Id };
+    /// D142 Specimen Lab: store the Specimen's params in a snapshot slot, recall a stored slot
+    /// (every param comes back, one undo step), or clear it.
+    pub const SpecimenSlotCmd = struct {
+        device: Id,
+        slot: u8,
+        op: enum { store, recall, clear },
+        pub const docs = .{ .slot = "0..5.", .op = "store | recall | clear (recalling an empty slot is refused)." };
+    };
     /// Sampler Rack: swap (or copy a → b) the content of the pads at two notes — samples, name,
     /// choke group, mute/solo and chain params. The notes stay where they are; a missing pad at
     /// either note is created first.
@@ -5455,6 +5474,20 @@ fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             if (a.choke) |v| pd.choke = v;
             if (a.mute) |v| pd.mute = v;
             if (a.solo) |v| pd.solo = v;
+        },
+        .specimen_slot => |a| {
+            const loc = p.findDevice(a.device) orelse return error.NotFound;
+            const d = &p.tracks.items[loc.track].devices.items[loc.device];
+            if (d.kind != .specimen or a.slot >= n_slots) return error.BadValue;
+            const sl = &d.slots[a.slot];
+            switch (a.op) {
+                .store => sl.* = .{ .used = true, .fx = d.fx },
+                .clear => sl.* = .{},
+                .recall => {
+                    if (!sl.used) return error.BadValue;
+                    for (fx.specs(.specimen), 0..) |sp, i| d.fx[i] = fx.clampReal(sp, sl.fx[i]);
+                },
+            }
         },
         .set_pad_param => |a| {
             const loc = findPad(p, a.pad) orelse return error.NotFound;
@@ -5740,4 +5773,46 @@ test "D117 locators: add keeps tick order, move re-sorts, rename, remove; signat
     try std.testing.expectEqual(Monitor.auto, p.findTrack(t).?.monitor);
     _ = try p.apply(gpa, .{ .set_track_monitor = .{ .track = t, .monitor = .in } });
     try std.testing.expectEqual(Monitor.in, p.findTrack(t).?.monitor);
+}
+
+test "D142 Specimen Lab: snapshot slots store, recall (every param, one undo step) and clear" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const t = (try h.do(gpa, &p, .{ .add_track = .{ .name = Name.from("Alien"), .kind = .midi } }, 0)).created;
+    const d = (try h.do(gpa, &p, .{ .set_instrument = .{ .track = t, .kind = .specimen } }, 0)).created;
+    const S = fx.specimen;
+    _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = d, .param = S.atonality, .value = 0.7 } }, 0);
+    _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = d, .param = S.seed_a, .value = 123 } }, 0);
+    _ = try h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 2, .op = .store } }, 0);
+    _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = d, .param = S.atonality, .value = 0.1 } }, 0);
+    _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = d, .param = S.seed_a, .value = 9 } }, 0);
+    const dev = struct {
+        fn of(pp: *Project) *Device {
+            return &pp.tracks.items[0].devices.items[0];
+        }
+    };
+    try testing.expectError(error.BadValue, h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 1, .op = .recall } }, 0));
+    try testing.expectError(error.BadValue, h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 6, .op = .store } }, 0));
+    _ = try h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 2, .op = .recall } }, 0);
+    try testing.expectEqual(@as(f32, 0.7), dev.of(&p).fx[S.atonality]);
+    try testing.expectEqual(@as(f32, 123), dev.of(&p).fx[S.seed_a]);
+    // the recall is one step: undo brings both params back
+    _ = try h.undo(gpa, &p);
+    try testing.expectEqual(@as(f32, 0.1), dev.of(&p).fx[S.atonality]);
+    try testing.expectEqual(@as(f32, 9), dev.of(&p).fx[S.seed_a]);
+    try testing.expect(dev.of(&p).slots[2].used);
+    _ = try h.do(gpa, &p, .{ .specimen_slot = .{ .device = d, .slot = 2, .op = .clear } }, 0);
+    try testing.expect(!dev.of(&p).slots[2].used);
+    _ = try h.undo(gpa, &p);
+    try testing.expect(dev.of(&p).slots[2].used);
+    try testing.expectEqual(@as(f32, 0.7), dev.of(&p).slots[2].fx[S.atonality]);
+    // undo past the store empties the slot again
+    for (0..3) |_| _ = try h.undo(gpa, &p);
+    try testing.expect(!dev.of(&p).slots[2].used);
+    // other device kinds have no slots
+    const e = (try h.do(gpa, &p, .{ .add_device = .{ .track = t, .kind = .eq } }, 0)).created;
+    try testing.expectError(error.BadValue, h.do(gpa, &p, .{ .specimen_slot = .{ .device = e, .slot = 0, .op = .store } }, 0));
 }
