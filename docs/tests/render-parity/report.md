@@ -3,7 +3,7 @@
 2026-12-11 · branch `claude/render-parity-df32a0` · Live 12.2.7 Suite (48 kHz engine) driven through
 LiveBridge (D126) · tool: [`tools/render-parity/`](../../../tools/render-parity/README.md)
 
-**Verdict: the D100 gate does not pass yet** (still true after rounds 2–5 and the device round, §3b–§3f; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
+**Verdict: the D100 gate does not pass yet** (still true after rounds 2–5, the device round and round 5's Live pass, §3b–§3g; the controlled tests now match Live bit-exactly for MP3 at 48 kHz and for Beats). Plain audio now matches Live closely: unwarped
 audio nulls at −62 dB, and stems at the engine rate are bit-exact. Warped audio at natural speed
 matches to −21…−33 dB. Four things still fail, and they fail for known reasons: Beats-mode
 warping, Live's own devices and instruments (3DAW does not import them), automation, and
@@ -503,6 +503,92 @@ monitored.
 - `.als` export of mapped devices with their source XML: not started.
 - Recordings of Live's own test signals (the device round's, on disk) are not in the repo.
 
+## 3g. Round 5, Live pass (branch `claude/render-parity-5-live-9c42e0`): fresh Live stems, clip declick, Simpler laws
+
+Live 12.2.7 was free on 2026-12-12 (16:12–18:00). All five sets and the R5lab test set were rendered
+in Live from new scratch copies, and 3DAW was rendered from the same copies before and after the fixes.
+
+**How (safeguards).** One thread drove Live, in the background (`open -g`). Every LiveBridge call
+first checked `song.file_path` against the scratch copy. Main was set to −inf and read back
+before any playback. Stems were recorded at Post Mixer, monitoring Off, and the master was
+summed offline: the sum of the top-level stems × Main's stored gain, the same way for both
+sides. So P5's Limiter on Main is in neither "Main" row below. Every save prompt for a scratch
+copy was answered Don't Save. No Preferences, system volume or TCC settings were touched.
+
+- **Incident.** When P4 was opened, Live's transport was still running from P3, and P4 loads
+  with its Main at 0 dB. About 7 s of P4 (quiet piano, ≈ −29 dBFS rms) probably reached the
+  speakers before it was stopped. From then on the transport was read back as stopped before
+  any set was opened.
+- **R5lab was malformed.** `r5lab.py` removed the template's return tracks but kept every
+  track's sends. Live rejected the set as corrupt ("more send knobs than set has returns"), and
+  its modal error box blocked the main thread until Jorik dismissed it. This was also round 5's
+  "Live stopped answering". Fixed: returns are kept, and the test tracks go before them.
+- **Armed tracks.** P3 T09, P4 T04 and P5 T22 were saved armed. They were disarmed, or given
+  No Input, before recording.
+  - Round 1's "P4 T04 nearly silent (−85.5 dBFS)" was most likely that armed track recording
+    over its own clip.
+  - Rendered properly, P4 T04 (Collision) plays at −41.4 dBFS rms in Live, and it is a silent
+    placeholder in 3DAW.
+
+### What the comparison showed, and the fixes
+
+| finding | measured in Live | 3DAW now |
+|---|---|---|
+| **Clip-edge declick** (P2: 100 % of T01's and T02's residual sat at clip starts) | Live fades every arrangement clip with its `Fade` switch on. It is a smoothstep 3u² − 2u³ over the first and last 192 samples (4 ms at 48 kHz), evaluated every 32 samples from the edge and linear in between (fit within 0.0007 rms). An edge that another clip on the track abuts is not faded: 64/64 starts and 58/58 ends in P2's unwarped clips, against 26/26 free edges faded. The 32-sample grid runs from the clip's first sample at any song position. | `Clip.declick` (from the `.als` `Fade` element, saved in the project), applied by the engine on each free outer edge (`graph.liveDeclick`). A looped clip's passes share the clip's outer edges. Only arrangement clips get it; 3DAW's own clips are unchanged. |
+| **Simpler key law** (R5lab S01: one 250 Hz sine, keys 24–108) | The level falls linearly in amplitude with the played key: gain 1 at key 58.24, −0.5776 % per semitone (+1.57 dB at 24, −2.94 dB at 108). The residual is 0.003 dB. It is independent of sample, root and settings: it is the same law as the Grand Piano key slope in §3e. | `inst.liveKeyGain` on every Live-mode voice |
+| **Envelope floor** (S06) | A slope-1 segment moves its distance to the target geometrically, from where it starts down to a fixed −84 dB floor at the end of the knob time. A release from sustain 0.1 (−20 dB) falls 0.2134 dB/ms with a 300 ms knob, i.e. 64 dB per knob time. Decay toward sustain 0.1 fits within 0.1 dB. The voice is cut at ≈ −61 dB below full level. | bend = ln(d0 / floor) per segment (was a fixed −70 dB relative to the start). The cut at −61 dB is not modelled (energy below −60 dB). |
+| **Time < Key** (S07–S09: −50, 30, 100 %, keys 36–84) | Linear in the amount: −0.567 octave of time per octave of key at 100 % (×1.218, ×0.889, ×0.675 per 12 keys). Times are unchanged at key **70** for every amount. Round 5's reference key 51.3 came from fitting this together with the old −70 dB floor. With the −84 dB floor and key 70, round 5's Grand Piano release times (742/501/392 ms) come out exactly. | `live_tk_ref` = 70 |
+| **Vol < Vel** (S10–S12: 0.2, 0.5, 1.0) | Exact as modelled in §3e (straight in dB, 0 dB at velocity 70, 50.8 dB per unit). The two loudest notes at 1.0 were clipped by Live's recorder (+5 dBFS). | unchanged |
+
+R5lab, Live vs 3DAW stem null (dB), before → after: S01 key −15.8 → **−57.5**; S04 slope 0 −24.5 →
+**−71.5**; S06 slope 1 −23.7 → **−70.7**; S07/S08/S09 Time < Key −8.5/−16.4/−7.3 → **−58.8/−60.0/−51.8**;
+S10/S11 velocity −36.8 → **−68.0**; S02 slope −1 −24.3 → −37.2. Still off: S03/S05 (slopes ±0.5,
+−15.3 → −14.7: Live's intermediate curves are not in this family yet).
+
+### Effect on the parity sets (fresh Live stems; before = main at 2ab316c, after = this branch)
+
+| | stem | before | after |
+|---|---|---|---|
+| P1 | T01, Main | null −61.82 dB, corr 1.0000 | unchanged (no device, clips start in silence) |
+| P2 | T01 | null −38.49 dB, worst 1 s −26.2 | **−68.32 dB**, worst −67.0 |
+| P2 | T02 | −43.87, worst −43.9 | **−68.36**, worst −64.7 |
+| P2 | T04 / T06 | −67.8 / −66.6, worst −51.7 / −53.2 | −67.9 / −66.6, worst **−64.3 / −64.0** |
+| P2 | T11 (Beats, looped) | −38.06, worst −16.0 | **−46.09**, worst −22.5 |
+| P2 | T12–T15, T17–T19 (Beats on soft onsets, §3d) | corr 0.11–0.81 | unchanged |
+| P2 | Main | corr 0.2466, null +1.82 | corr 0.2467 (Beats stems dominate) |
+| P3 | T01 (m4a, Glue) | −31.49, corr 0.9998 | −31.70 |
+| P3 | Main | −17.47, corr 0.9911 | unchanged |
+| P4 | T01 Grand Piano rack | null −6.44, corr 0.9101, ΔLUFS +1.08 | null **−7.20**, corr 0.9095, ΔLUFS **+0.28** |
+| P4 | T02 Grand Piano rack | −7.47, 0.9128, +0.33 | −7.53, 0.9127, **+0.14** |
+| P4 | T03 Operator | −16.29, 0.9894, +0.33 | unchanged |
+| P4 | T04 Collision | Live −41.4 dBFS rms, 3DAW silent | unchanged (placeholder) |
+| P4 | Main | −9.00, 0.9383, +0.31 | **−9.14**, 0.9394, **+0.24** |
+| P5 | T05 group / T06 / T07 | −6.71 / −17.62 / −12.28 | −6.86 / **−18.25** / **−13.35** |
+| P5 | T17 (Eq8, 72 ms claps) | −4.79, corr 0.819, ΔLUFS −1.32 | **−6.53, corr 0.902**, ΔLUFS −3.38 (the gated loudness of 72 ms hits is dominated by their first milliseconds) |
+| P5 | Main | +3.56, corr 0.0205, ΔLUFS +1.45 | +3.55, 0.0204, +1.44 |
+
+The P4 Main numbers differ from §3f (corr 0.964), because T04 now sounds in Live (see above),
+so Main includes a stem 3DAW does not play. P5's T-numbers count groups in Live's track order.
+
+**P5 T10, T12, T13, T16 (silent in Live, audible in 3DAW): explained.** In Live, those clips
+(AIFFs in the set's own Samples/Processed/Consolidate folder) have an empty `file_path`. Live
+has not resolved their media and plays them as silence, while 3DAW reads the files. The files
+are present and their sizes match `OriginalFileSize`. Why Live does not resolve them is not
+known. It is not a 3DAW engine difference.
+
+### Measured in R5lab, not fixed yet
+
+- **Simpler filter:** with resonance 0, LP12 nulls at −70.1 dB, so the cutoff mapping is right.
+  With resonance > 0, Live passes more: +2.8 dB at 0.3 (LP/BP 12/24) and +5.7 dB at 0.9. The
+  resonance → Q law differs (S13–S24). HP/notch/morph are within 0.4 dB.
+- **Operator:** levels match (±0.02 dB). The weak-modulation routing tests null at −12…−15 dB
+  (O02/O03/O06: routings still approximate), and Tone is off (O20–O24). Time is not imported:
+  O30/O32 are −3.7/−8.2 dB from Live, and P4's Operator has Time 4 %.
+- **Auto Filter** (A01–A14) and **Corpus** (C01–C37): recorded (stems in the scratchpad), not
+  modelled. Both are still pass-through placeholders: A04 (P5's BP24) is 26 dB louder than Live.
+- **Lag:** P4 T01 −4.1 samples, P3 T01/P4 Main −1.0 sample (3DAW early). Not traced yet. The
+  Simpler and Operator tests line up within 0.3 samples, so it is not the MIDI note onset.
+
 ## 4. What was fixed (all measured black-box on Live's own renders; no decompiling)
 
 1. **Pan law** (`src/dsp/gain.zig`, `src/engine/graph.zig`). Live's law is constant power with
@@ -648,6 +734,8 @@ In order of how much of Jorik's material each item blocks:
     decides about files in his Music folder.
 - **Round 4 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 947/962 passed, 15 skipped, 0 failed.
 - **Round 5 suite (capped, `zig build test`, deps symlinked):** 101/101 steps, 996/1011 passed, 15 skipped, 0 failed.
+- **Round 5 Live pass suite (capped, `zig build test`, deps symlinked, main a0d124a merged):** 107/107 steps, 1047/1063 passed, 16 skipped, 0 failed.
+- **Round 5 Live pass (§3g):** Live's own recordings of this pass are in `~/Music/Ableton/Live Recordings/2026-12-12 …` (temp projects of the scratch sets). They were not moved or deleted: Jorik decides about his Music folder. Live was left on the P5 scratch copy, stopped, with nothing to undo (unmodified).
 - **Round 5, Live:** nothing played or recorded. Every contact was a read (set path, transport, dialog, Main) except opening the scratch R5lab set in the background; Live then stopped answering while the disk was full. Later Jorik's own set was open again and was left alone.
 
 ## 7. Reproduce
