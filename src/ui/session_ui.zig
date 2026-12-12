@@ -411,10 +411,11 @@ fn prevQuant(q: S.Quant) S.Quant {
     return if (i <= 1) .thirtysecond else @enumFromInt(i - 1);
 }
 
-pub fn pointerDrag(v: *View, x: f32, y: f32) void {
+pub fn pointerDrag(v: *View, x: f32, y: f32, mods: T.Mods) void {
     switch (v.drag) {
-        .sess_clip => |*d| if (!d.held and @abs(x - d.x0) + @abs(y - d.y0) > 4) {
-            d.dragging = true;
+        .sess_clip => |*d| {
+            d.copy = mods.alt; // ⌥ switches move ⇄ copy during the drag (Live); the cursor shows it
+            if (!d.held and @abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
         },
         else => {},
     }
@@ -444,7 +445,7 @@ pub fn pointerUp(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mods)
             if (is_midi != (p.tracks.items[ti].kind == .midi)) return; // kinds stay on their tracks
             const occupant = S.slotClipId(p, ti, p.scenes.items[s.row].id);
             if (occupant != none) return; // the slot is taken (the clip itself: nothing to do)
-            v.edit(.{ .set_clip_slot = .{ .clip = d.clip, .track = p.tracks.items[ti].id, .scene = p.scenes.items[s.row].id, .copy = d.copy or mods.alt } }, 0);
+            v.edit(.{ .set_clip_slot = .{ .clip = d.clip, .track = p.tracks.items[ti].id, .scene = p.scenes.items[s.row].id, .copy = mods.alt } }, 0); // Live: ⌥ held at the release copies (press / let go mid-drag to switch)
             v.sess.sel_slot = pack(ti, s.row);
         },
         else => {},

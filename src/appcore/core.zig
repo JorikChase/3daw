@@ -366,9 +366,13 @@ pub const Core = struct {
 
     pub fn arrange(c: *Core, r: core.arrange.Request) !core.arrange.Outcome {
         c.arrange_ops += 1;
-        const a: ArrangeApplier = .{ .c = c, .group = 0x4152_5200_0000_0000 | @as(u64, c.arrange_ops) }; // "ARR" + counter
+        // "ARR" + counter; a drag that already made a step (⌥ pressed mid-drag) folds into it
+        const group = if (r.group != 0) r.group else 0x4152_5200_0000_0000 | @as(u64, c.arrange_ops);
+        const a: ArrangeApplier = .{ .c = c, .group = group };
         defer c.publish(true);
-        return core.arrange.run(a, c.gpa, r);
+        const out = try core.arrange.run(a, c.gpa, r);
+        if (core.arrange.stepLabel(r.op)) |l| c.history.labelLast(group, l);
+        return out;
     }
 
     /// A UI edit: automation-record it (touched params), then apply it.

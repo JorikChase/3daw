@@ -760,6 +760,86 @@ pub fn moveClips(a: anytype, gpa: std.mem.Allocator, clips: []const Id, tracks: 
     return delta;
 }
 
+/// Destination track of each span: its own, or the matching entry of `to` (per source track in
+/// `tracks`). Audio goes only onto audio tracks, MIDI only onto MIDI tracks (else BadValue).
+fn destTracks(a: anytype, gpa: std.mem.Allocator, spans: []const Span, tracks: []const Id, to: []const Id) ![]Id {
+    const dsts = try gpa.alloc(Id, spans.len);
+    errdefer gpa.free(dsts);
+    for (spans, 0..) |s, k| {
+        const tid = a.project().tracks.items[s.track].id;
+        dsts[k] = tid;
+        if (to.len == tracks.len) if (std.mem.indexOfScalar(Id, tracks, tid)) |j| {
+            dsts[k] = to[j];
+        };
+        const di = a.project().trackIndex(dsts[k]) orelse return error.NotFound;
+        const dt = a.project().tracks.items[di];
+        if (dt.role == .main or s.midi != (dt.kind == .midi)) return error.BadValue;
+    }
+    return dsts;
+}
+
+/// ⌥-drag of selected clips (Live 12: holding Alt/Option while dragging copies): copies of
+/// `clips` land `delta` later (clamped so the earliest stays ≥ 0) and on `to` (per source track
+/// in `tracks`; empty = the same tracks). The originals stay; what the copies land on is
+/// replaced, the originals' covered parts included. Returns the new clip ids (caller frees).
+pub fn copyClipsTo(a: anytype, gpa: std.mem.Allocator, clips: []const Id, tracks: []const Id, to: []const Id, delta_in: Tick) ![]Id {
+    var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(gpa);
+    var lo: Tick = std.math.maxInt(Tick);
+    for (clips) |id| if (spanOf(a.project(), id)) |s| {
+        try spans.append(gpa, s);
+        lo = @min(lo, s.start);
+    };
+    var out: std.ArrayList(Id) = .empty;
+    errdefer out.deinit(gpa);
+    if (spans.items.len == 0) return out.toOwnedSlice(gpa);
+    const delta = @max(delta_in, -lo);
+    const dsts = try destTracks(a, gpa, spans.items, tracks, to);
+    defer gpa.free(dsts);
+    for (spans.items, 0..) |s, k| try out.append(gpa, (try a.apply(.{ .duplicate_clip = .{ .clip = s.id, .start = s.start + delta, .track = dsts[k], .linked = false } })).created);
+    for (spans.items, 0..) |s, k| try clearExcept(a, gpa, dsts[k], .{ .start = s.start + delta, .end = s.end + delta }, out.items);
+    return out.toOwnedSlice(gpa);
+}
+
+/// ⌥-drag of a time selection: the material of `tracks` inside `r` (clip parts, cut at its edges
+/// by value: the originals are not touched) is copied `delta` later and onto `to` (per track;
+/// empty = the same tracks), replacing the destination range on each track; automation inside
+/// `r` is copied too when the tracks stay. A copy onto itself does nothing. Returns the copy's
+/// range.
+pub fn copyRangeTo(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []const Id, r: Range, delta_in: Tick) !Range {
+    if (!r.valid()) return error.BadValue;
+    const delta = @max(delta_in, -r.start);
+    const across = to.len == tracks.len and !std.mem.eql(Id, to, tracks);
+    if (delta == 0 and !across) return r;
+    const dst: Range = .{ .start = r.start + delta, .end = r.end + delta };
+    // everything is read before anything is written: the destination may overlap the source
+    const data = try gpa.alloc([]ClipData, tracks.len);
+    defer gpa.free(data);
+    var n_data: usize = 0;
+    defer for (data[0..n_data]) |d| freeClips(gpa, d);
+    var pts: std.ArrayList(struct { k: usize, pt: P.AutoPoint }) = .empty;
+    defer pts.deinit(gpa);
+    for (tracks, 0..) |tid, k| {
+        data[k] = try capture(gpa, a.project(), &.{tid}, r, &.{});
+        n_data += 1;
+        const dt = if (across) to[k] else tid;
+        const di = a.project().trackIndex(dt) orelse return error.NotFound;
+        const dtr = a.project().tracks.items[di];
+        for (data[k]) |d| if (dtr.role == .main or d.midi != (dtr.kind == .midi)) return error.BadValue;
+        if (!across) if (a.project().trackIndex(tid)) |ti| {
+            for (a.project().tracks.items[ti].auto_points.items) |pt| if (pt.tick >= r.start and pt.tick < r.end) try pts.append(gpa, .{ .k = k, .pt = pt });
+        };
+    }
+    for (tracks, 0..) |tid, k| {
+        const dt = if (across) to[k] else tid;
+        try clear(a, gpa, &.{dt}, dst);
+        if (!across) try clearAuto(a, gpa, dt, dst);
+        for (data[k]) |d| _ = try restore(a, gpa, d, dt, dst.start + d.at);
+    }
+    for (pts.items) |e| _ = try a.apply(.{ .add_auto_point = .{ .lane = e.pt.lane, .tick = e.pt.tick + delta, .value = e.pt.value, .bend = e.pt.bend } });
+    return dst;
+}
+
 /// Main-playlist audio clips of `tracks` lying wholly inside `r` (after a split at its edges
 /// these are the selected parts). `midi` is set when a MIDI clip overlaps `r`. Caller frees.
 pub fn audioInside(gpa: std.mem.Allocator, p: *const Project, tracks: []const Id, r: Range, midi: *bool) ![]Id {
@@ -901,6 +981,9 @@ pub const Op = enum {
     /// by `delta` and onto `to` (one destination per track; empty = same tracks); else `clips`
     /// move (their source tracks in `tracks`, destinations in `to`). What they land on goes.
     move,
+    /// ⌥-drag (Live: Alt/Option while dragging copies): as `.move`, but copies land there and
+    /// the originals stay. The history step is named "duplicate clips".
+    copy,
     /// D118 Shift-drag at a clip edge: `clips` spanning `range` are stretched (warped) to span
     /// `at` .. `at + span`.
     stretch,
@@ -918,7 +1001,17 @@ pub const Request = struct {
     data: []const ClipData = &.{},
     /// `.move`: destination track of each of `tracks` (same length), or empty.
     to: []const Id = &.{},
+    /// Non-zero: the undo-step key to use (a drag that already made a step folds into it).
+    group: u64 = 0,
 };
+
+/// The name of the history step an op makes, when it differs from its first command's.
+pub fn stepLabel(op: Op) ?[]const u8 {
+    return switch (op) {
+        .copy => "duplicate_clips",
+        else => null,
+    };
+}
 
 pub const Outcome = struct {
     /// Splits made, clips created, fades changed … (op-dependent count).
@@ -985,6 +1078,12 @@ pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
             if (r.range.valid()) return .{ .range = try moveRange(a, gpa, r.tracks, r.to, r.range, r.delta) };
             const d = try moveClips(a, gpa, r.clips, r.tracks, r.to, r.delta);
             return .{ .count = r.clips.len, .delta = d };
+        },
+        .copy => {
+            if (r.range.valid()) return .{ .range = try copyRangeTo(a, gpa, r.tracks, r.to, r.range, r.delta) };
+            const ids = try copyClipsTo(a, gpa, r.clips, r.tracks, r.to, r.delta);
+            defer gpa.free(ids);
+            return .{ .count = ids.len };
         },
         .stretch => return .{ .count = try stretch(a, gpa, r.clips, r.range, .{ .start = r.at, .end = r.at + r.span }), .range = .{ .start = r.at, .end = r.at + r.span } },
     }
@@ -1341,4 +1440,90 @@ test "D118 audioInside: the audio parts inside a range; MIDI flagged" {
     const ids2 = try audioInside(gpa, &p, &.{ f.t, f.m }, .{ .start = 2 * q, .end = 4 * q }, &midi);
     defer gpa.free(ids2);
     try testing.expect(midi);
+}
+
+test "⌥-drag copy of clips: copies land on other tracks, originals stay, what they cover goes; one undo step named duplicate clips" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p); // audio 0..8 q on A, MIDI 0..8 q on M
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = P.Name.from("B") } })).created;
+    const media = p.tracks.items[0].clips.items[0].media;
+    const under = (try p.apply(gpa, .{ .add_clip = .{ .track = t2, .media = media, .start = 4 * q, .length = 2 * q } })).created;
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    try testing.expectError(error.BadValue, run(a, gpa, .{ .op = .copy, .clips = &.{f.c}, .tracks = &.{f.t}, .to = &.{f.m}, .delta = 0 })); // audio onto MIDI
+    const out = try run(a, gpa, .{ .op = .copy, .clips = &.{f.c}, .tracks = &.{f.t}, .to = &.{t2}, .delta = 3 * q });
+    try testing.expectEqual(@as(usize, 1), out.count);
+    h.labelLast(7, stepLabel(.copy).?);
+    // the original is where it was, the copy on B at 3 q plays the same window
+    try testing.expectEqual(@as(Tick, 0), p.tracks.items[0].clips.items[p.findClip(f.c).?.clip].start);
+    try testing.expect(p.findClip(under) == null); // 4..6 lay under the copy (3..11)
+    const b = &p.tracks.items[2];
+    try testing.expectEqual(@as(usize, 1), b.clips.items.len);
+    try testing.expectEqual(@as(Tick, 3 * q), b.clips.items[0].start);
+    try testing.expectEqual(@as(Tick, 8 * q), b.clips.items[0].length);
+    try testing.expect(b.clips.items[0].id != f.c);
+    try testing.expectEqualStrings("duplicate_clips", h.tree.?.nodes.items[h.tree.?.head].labelSlice());
+    try testing.expect(try h.undo(gpa, &p)); // one step: B has its own clip back, no copy
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[2].clips.items.len);
+    try testing.expect(p.findClip(under) != null);
+    // a copy onto its own original (half a clip later): the original keeps its uncovered part
+    _ = try run(a, gpa, .{ .op = .copy, .clips = &.{f.mc}, .delta = 4 * q });
+    const ms = p.tracks.items[1].midi_clips.items;
+    try testing.expectEqual(@as(usize, 2), ms.len);
+    var lens: Tick = 0;
+    for (ms) |c| lens += c.length;
+    try testing.expectEqual(@as(Tick, 12 * q), lens); // 0..4 (trimmed original) + 4..12 (copy)
+}
+
+test "⌥-drag copy of a time selection: the parts inside copied by value (originals untouched), automation too; onto itself = nothing" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p);
+    const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = f.t, .addr = .{ .owner = f.t, .param = P.params.track_gain } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 3 * q, .value = 0.2 } });
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const same = try copyRangeTo(a, gpa, &.{ f.t, f.m }, &.{}, .{ .start = 2 * q, .end = 4 * q }, 0);
+    try testing.expectEqual(@as(Tick, 2 * q), same.start);
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].clips.items.len); // nothing happened
+    const nr = try copyRangeTo(a, gpa, &.{ f.t, f.m }, &.{}, .{ .start = 2 * q, .end = 4 * q }, 8 * q);
+    try testing.expectEqual(@as(Tick, 10 * q), nr.start);
+    const t = &p.tracks.items[0];
+    try testing.expectEqual(@as(usize, 2), t.clips.items.len); // the original (not split) + the copy
+    try testing.expectEqual(@as(Tick, 8 * q), t.clips.items[p.findClip(f.c).?.clip].length);
+    var copy: ?P.Clip = null;
+    for (t.clips.items) |c| if (c.start == 10 * q) {
+        copy = c;
+    };
+    try testing.expectEqual(@as(Tick, 2 * q), copy.?.length);
+    try testing.expectEqual(@as(u64, 48_000), copy.?.offset); // plays the source from 2 q = 1 s
+    try testing.expectEqual(@as(usize, 2), t.auto_points.items.len); // 3 q stays, 11 q copied
+    var mfound = false;
+    for (p.tracks.items[1].midi_clips.items) |c| mfound = mfound or (c.start == 10 * q and c.length == 2 * q);
+    try testing.expect(mfound);
+    try testing.expect(try h.undo(gpa, &p)); // one step
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].clips.items.len);
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].auto_points.items.len);
+}
+
+test "⌥-drag copies elsewhere are named in the history: a Session slot copy is \"duplicate_clip\"" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = P.Name.from("K"), .kind = .midi } })).created;
+    const s0 = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    const s1 = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    const s2 = (try p.apply(gpa, .{ .add_scene = .{} })).created;
+    const c = (try p.apply(gpa, .{ .add_session_clip = .{ .track = t, .scene = s0 } })).created;
+    _ = try h.do(gpa, &p, .{ .set_clip_slot = .{ .clip = c, .track = t, .scene = s1, .copy = true } }, 0);
+    try testing.expectEqualStrings("duplicate_clip", h.tree.?.nodes.items[h.tree.?.head].labelSlice());
+    _ = try h.do(gpa, &p, .{ .set_clip_slot = .{ .clip = c, .track = t, .scene = s2, .copy = false } }, 0);
+    try testing.expectEqualStrings("set_clip_slot", h.tree.?.nodes.items[h.tree.?.head].labelSlice());
 }

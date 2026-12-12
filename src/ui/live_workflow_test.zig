@@ -71,11 +71,13 @@ const F = struct {
         for (out) |r| switch (r) {
             .edit => |e| {
                 f.steps += 1;
-                _ = try f.h.do(f.gpa, &f.p, e.cmd, 0);
+                _ = try f.h.do(f.gpa, &f.p, e.cmd, e.coalesce); // a drag's edits are one step (as the app)
             },
-            .arrange => |a| {
+            .arrange => |a| { // as appcore Core.arrange
                 f.steps += 1;
-                _ = try core.arrange.run(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, a);
+                const k = if (a.group != 0) a.group else 0xA000 + f.steps;
+                _ = try core.arrange.run(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = k }, f.gpa, a);
+                if (core.arrange.stepLabel(a.op)) |l| f.h.labelLast(k, l);
             },
             .reverse => |x| { // as appcore Core.reverse + the shell's swap (a stand-in reversed file)
                 const rev = f.p.findMedia(2) orelse blk: {
@@ -192,7 +194,9 @@ test "Live workflow: ⌘D duplicates the selection after itself and moves the se
     try f.key(.d, cmd);
     try testing.expectEqual(@as(Tick, 21 * tpq), f.endOf(0)); // copy at 15..21 replaced 15..16
     try testing.expectEqual(@as(Tick, 15 * tpq), arrsel.range(&f.v).start); // on the copy
-    // ⌘I: 4 beats of silence at 16 q → everything from 16 q moves right
+    // ⌘I: 4 beats of silence at 16 q → everything from 16 q moves right (a click outside the
+    // selection first: a drag inside it would move its material, as in Live; seldrag_ui)
+    try f.clickAt(0, 30 * tpq, .{});
     try f.dragSel(0, 16 * tpq, 0, 20 * tpq, .{});
     try f.key(.i, cmd);
     try testing.expectEqual(@as(Tick, 25 * tpq), f.endOf(0));
@@ -1108,4 +1112,178 @@ test "D118 Shift-drag near a clip's right edge stretches it (warped, not trimmed
         try testing.expectEqual(@as(Tick, 2 * tpq), s.length);
         try testing.expect(s.warp.on);
     }
+}
+
+// ------------------------------------------------------------------ ⌥-drag copies (seldrag_ui)
+
+const alt: T.Mods = .{ .alt = true };
+
+/// Title-bar point of track `ti` at time `t` (where a press grabs the clip).
+fn titleXY(f: *F, ti: usize, t: Tick) [2]f32 {
+    const L = f.v.layout();
+    return .{ f.v.tickToX(L, t), f.v.trackRow(L, ti).y + 6 };
+}
+
+/// A pointer gesture in frames, as a user's: press, each move in its own frame, release.
+fn gesture(f: *F, pts: []const [2]f32, mods: []const T.Mods) !void {
+    try f.frame();
+    try f.v.inject(.{ .pointer_down = .{ .x = pts[0][0], .y = pts[0][1], .mods = mods[0] } });
+    try f.frame();
+    for (pts[1..], mods[1..]) |q, m| {
+        try f.v.inject(.{ .pointer_move = .{ .x = q[0], .y = q[1], .mods = m } });
+        try f.frame();
+    }
+    const last = pts[pts.len - 1];
+    try f.v.inject(.{ .pointer_up = .{ .x = last[0], .y = last[1], .mods = mods[mods.len - 1] } });
+    try f.frame();
+}
+
+fn headLabel(f: *F) []const u8 {
+    const t = f.h.tree orelse return "";
+    return t.nodes.items[t.head].labelSlice();
+}
+
+test "⌥-drag a clip: a copy lands where it is released (another track), the original stays, the copy is selected; one undo step \"duplicate clips\"" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const a = titleXY(&f, 0, 1 * tpq);
+    const mid = titleXY(&f, 1, 12 * tpq);
+    const b = titleXY(&f, 2, 21 * tpq);
+    try f.frame();
+    try f.v.inject(.{ .pointer_down = .{ .x = a[0], .y = a[1], .mods = alt } });
+    try f.v.inject(.{ .pointer_move = .{ .x = mid[0], .y = mid[1], .mods = alt } });
+    try f.frame();
+    try testing.expectEqual(T.Cursor.copy, f.v.cursor()); // the copy cursor while copying
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0)); // nothing changes before the release
+    try f.v.inject(.{ .pointer_move = .{ .x = b[0], .y = b[1], .mods = alt } });
+    try f.v.inject(.{ .pointer_up = .{ .x = b[0], .y = b[1], .mods = alt } });
+    try f.frame();
+    try f.frame();
+    try testing.expect(clipAt(&f, 0, 0) != null); // the original stays
+    const c = clipAt(&f, 2, 20 * tpq) orelse return error.TestUnexpectedResult; // the copy: 20..24 on T2
+    try testing.expectEqual(@as(Tick, 4 * tpq), c.length);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(2));
+    try testing.expectEqual(c.id, f.v.sel_clip.?); // Live: the copy is selected
+    try testing.expectEqualStrings("duplicate_clips", headLabel(&f));
+    try testing.expect(try f.h.undo(gpa, &f.p)); // one step
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(2));
+    try testing.expect(clipAt(&f, 0, 0) != null);
+}
+
+test "⌥ pressed during a clip drag switches it to a copy, let go again to a move; one undo step either way" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // plain drag (the clip moves live), ⌥ pressed on the way: the clip goes back, a copy lands
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), titleXY(&f, 0, 21 * tpq), titleXY(&f, 0, 25 * tpq) }, &.{ .{}, .{}, alt });
+    try f.frame();
+    try testing.expect(clipAt(&f, 0, 0) != null); // back where it was
+    try testing.expect(clipAt(&f, 0, 20 * tpq) == null); // the live move was taken back
+    try testing.expect(clipAt(&f, 0, 24 * tpq) != null); // the copy
+    try testing.expectEqualStrings("duplicate_clips", headLabel(&f));
+    try testing.expect(try f.h.undo(gpa, &f.p)); // move + copy = one step
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expect(clipAt(&f, 0, 0) != null);
+    try testing.expect(!(try f.h.undo(gpa, &f.p))); // and nothing before it
+    // ⌥ at the press, let go before the release: a move
+    try gesture(&f, &.{ titleXY(&f, 1, 1 * tpq), titleXY(&f, 1, 21 * tpq), titleXY(&f, 1, 25 * tpq) }, &.{ alt, alt, .{} });
+    try f.frame();
+    try testing.expect(clipAt(&f, 1, 0) == null);
+    try testing.expect(clipAt(&f, 1, 24 * tpq) != null);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(1));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expect(clipAt(&f, 1, 0) != null);
+}
+
+test "drag one of several selected clips: they all move (across tracks); ⌥: copied; a click without a drag selects just it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(1, 2 * tpq, cmd);
+    // ⌥-drag one of them a track down and 20 beats later: both are copied, one row down
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), titleXY(&f, 1, 11 * tpq), titleXY(&f, 1, 21 * tpq) }, &.{ alt, alt, alt });
+    try f.frame();
+    try testing.expect(clipAt(&f, 0, 0) != null and clipAt(&f, 1, 0) != null); // originals stay
+    try testing.expect(clipAt(&f, 1, 20 * tpq) != null and clipAt(&f, 2, 20 * tpq) != null);
+    try testing.expectEqualStrings("duplicate_clips", headLabel(&f));
+    var sel: std.ArrayList(Id) = .empty;
+    defer sel.deinit(gpa);
+    try arrsel.selectedClips(&f.v, &f.p, &sel, gpa);
+    try testing.expectEqual(@as(usize, 2), sel.items.len); // the copies are the selection now
+    for (sel.items) |id| try testing.expectEqual(@as(Tick, 20 * tpq), f.p.tracks.items[f.p.findClip(id).?.track].clips.items[f.p.findClip(id).?.clip].start);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expect(clipAt(&f, 2, 20 * tpq) == null);
+    // a plain drag moves both (ids kept)
+    try f.clickAt(2, 5 * tpq, .{});
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(1, 2 * tpq, cmd);
+    const id0 = clipAt(&f, 0, 0).?.id;
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), titleXY(&f, 0, 21 * tpq) }, &.{ .{}, .{} });
+    try testing.expectEqual(@as(Tick, 20 * tpq), clipAt(&f, 0, 20 * tpq).?.start);
+    try testing.expectEqual(id0, clipAt(&f, 0, 20 * tpq).?.id);
+    try testing.expect(clipAt(&f, 1, 20 * tpq) != null and clipAt(&f, 1, 0) == null);
+    // a click on one of them (no drag): just it
+    try f.clickTitle(0, 21 * tpq, .{});
+    sel.clearRetainingCapacity();
+    try arrsel.selectedClips(&f.v, &f.p, &sel, gpa);
+    try testing.expectEqual(@as(usize, 1), sel.items.len);
+}
+
+test "drag inside a time selection moves its material, ⌥ copies it (originals untouched); a click there sets the insert marker" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.dragSel(0, 9 * tpq, 1, 11 * tpq, .{}); // 9..11 on T0 + T1 (inside the long clips' bodies)
+    try gesture(&f, &.{ f.xy(0, 10 * tpq), f.xy(0, 15 * tpq), f.xy(0, 20 * tpq) }, &.{ alt, alt, alt });
+    try f.frame();
+    for (0..2) |ti| {
+        try testing.expectEqual(@as(Tick, 8 * tpq), clipAt(&f, ti, 8 * tpq).?.length); // not split
+        const c = clipAt(&f, ti, 19 * tpq) orelse return error.TestUnexpectedResult; // copy 19..21
+        try testing.expectEqual(@as(Tick, 2 * tpq), c.length);
+    }
+    try testing.expectEqual(@as(Tick, 19 * tpq), arrsel.range(&f.v).start); // the selection is on the copy
+    try testing.expectEqualStrings("duplicate_clips", headLabel(&f));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expect(clipAt(&f, 0, 19 * tpq) == null);
+    // without ⌥: the material moves (cut at the selection's edges)
+    try f.dragSel(0, 9 * tpq, 1, 11 * tpq, .{});
+    try gesture(&f, &.{ f.xy(0, 10 * tpq), f.xy(0, 20 * tpq) }, &.{ .{}, .{} });
+    for (0..2) |ti| {
+        try testing.expect(clipAt(&f, ti, 19 * tpq) != null);
+        try testing.expect(clipAt(&f, ti, 8 * tpq).?.length == 1 * tpq); // 8..9 left, 9..11 gone
+    }
+    // a click inside the selection: the insert marker there
+    try f.dragSel(0, 12 * tpq, 1, 14 * tpq, .{});
+    try f.clickAt(0, 13 * tpq, .{});
+    try testing.expectEqual(@as(Tick, 13 * tpq), arrsel.range(&f.v).start);
+    try testing.expectEqual(@as(Tick, 13 * tpq), arrsel.range(&f.v).end);
+}
+
+test "⌥-drag snaps like a move (the grid), ⌘ held during the drag bypasses it" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const g = arrsel.gridTicks(&f.v, 4);
+    const L = f.v.layout();
+    const a = titleXY(&f, 0, 1 * tpq);
+    // release a third of a grid step past 20 beats
+    const off = f.v.tickToX(L, 21 * tpq + @divTrunc(g, 3)) - f.v.tickToX(L, 21 * tpq);
+    const b = [2]f32{ titleXY(&f, 2, 21 * tpq)[0] + off, titleXY(&f, 2, 21 * tpq)[1] };
+    try gesture(&f, &.{ a, b }, &.{ alt, alt });
+    try f.frame();
+    try testing.expect(clipAt(&f, 2, 20 * tpq) != null); // snapped back onto the grid
+    // ⌘ held during the drag (at the press it would be Live's ⌘-click: add to the selection)
+    const altcmd: T.Mods = .{ .alt = true, .cmd = true };
+    try gesture(&f, &.{ a, b }, &.{ alt, altcmd });
+    try f.frame();
+    var off_grid = false;
+    for (f.p.tracks.items[2].clips.items) |c| off_grid = off_grid or (c.start > 20 * tpq and c.start < 20 * tpq + g);
+    try testing.expect(off_grid);
 }

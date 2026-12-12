@@ -607,7 +607,8 @@ pub const Key = enum { v, space, delete, backspace, z, t, l, k, f, g, a, c, d, u
 
 /// Mouse cursor the window shows (M5: resize over dividers/edges, hand over controls).
 /// `stretch` (D118): Shift over a clip edge / a clip stretch (the OS shows its left-right arrows).
-pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand, stretch };
+/// `copy`: an ⌥-drag that copies (macOS dragCopyCursor: the arrow with a "+").
+pub const Cursor = enum { arrow, resize_ew, resize_ns, pointing_hand, open_hand, closed_hand, stretch, copy };
 
 pub const Button = enum { left, right };
 

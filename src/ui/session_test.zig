@@ -98,6 +98,21 @@ const F = struct {
         try f.v.inject(.{ .pointer_up = .{ .x = c1[0], .y = c1[1], .mods = mods } });
         try f.frame();
     }
+    /// A drag whose modifiers change after the press (`late`: the moves and the release).
+    fn dragM(f: *F, a: view.Target, b: view.Target, down: T.Mods, late: T.Mods) !void {
+        const c0 = try f.center(a);
+        const c1 = try f.center(b);
+        try f.v.inject(.{ .pointer_down = .{ .x = c0[0], .y = c0[1], .mods = down } });
+        try f.frame();
+        for (1..9) |s| {
+            const k = @as(f32, @floatFromInt(s)) / 8;
+            try f.v.inject(.{ .pointer_move = .{ .x = c0[0] + (c1[0] - c0[0]) * k, .y = c0[1] + (c1[1] - c0[1]) * k, .mods = late } });
+            try f.frame();
+        }
+        try testing.expectEqual(if (late.alt) T.Cursor.copy else T.Cursor.pointing_hand, f.v.cursor());
+        try f.v.inject(.{ .pointer_up = .{ .x = c1[0], .y = c1[1], .mods = late } });
+        try f.frame();
+    }
     fn last(f: *F) T.SessionReq {
         return f.reqs.items[f.reqs.items.len - 1];
     }
@@ -235,4 +250,18 @@ test "session view: right-click a slot with a clip opens that clip's menu (Live)
     var loop = false;
     for (f.v.ctx.items[0..f.v.ctx.n]) |*it| loop = loop or std.mem.eql(u8, it.text(), "Loop");
     try testing.expect(loop);
+}
+
+test "session view: ⌥ pressed or let go during a clip drag switches move ⇄ copy (Live), with the copy cursor" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    // ⌥ at the press, let go during the drag: a move
+    try f.dragM(.{ .sess_slot = slot(0, 0) }, .{ .sess_slot = slot(0, 1) }, .{ .alt = true }, .{});
+    try testing.expectEqual(core.project.none, S.slotClipId(&f.p, 0, f.scenes[0]));
+    try testing.expectEqual(f.clip_k, S.slotClipId(&f.p, 0, f.scenes[1]));
+    // pressed plain, ⌥ during the drag: a copy (the original stays)
+    try f.dragM(.{ .sess_slot = slot(0, 1) }, .{ .sess_slot = slot(0, 2) }, .{}, .{ .alt = true });
+    try testing.expectEqual(f.clip_k, S.slotClipId(&f.p, 0, f.scenes[1]));
+    const cp = S.slotClipId(&f.p, 0, f.scenes[2]);
+    try testing.expect(cp != core.project.none and cp != f.clip_k);
 }

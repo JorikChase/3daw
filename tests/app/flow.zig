@@ -2748,3 +2748,59 @@ test "app D120: missing media found by hash (moved, renamed), candidates to pick
         for (ids) |id| try testing.expect(app.media.get(id) != null);
     }
 }
+
+test "app ⌥-drag duplicate: the UI's copy request lands copies on another track in one undo step named \"duplicate clips\"; ⌥ pressed mid-drag folds into the drag's step" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pb[0..try tmp.dir.realPath(io, &pb)];
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try writeSaw(gpa, io, tmp.dir, "saw.wav");
+    const app = try App.create(gpa, io, .{ .project_folder = try std.fmt.allocPrint(arena, "{s}/Dup.3daw", .{base}), .device = .none, .plugins = no_scan, .sample_rate = 48_000 });
+    defer app.destroy();
+    const media = try app.importAudio(try std.fmt.allocPrint(arena, "{s}/saw.wav", .{base}));
+    const a = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("A") } })).created;
+    const b = (try app.applyCommand(.{ .add_track = .{ .name = core.Name.from("B") } })).created;
+    const c = (try app.applyCommand(.{ .add_clip = .{ .track = a, .media = media, .start = 0, .length = 2 * q } })).created;
+    const head = struct {
+        fn label(ap: *App) []const u8 {
+            const t = ap.history.tree.?;
+            return t.nodes.items[t.head].labelSlice();
+        }
+    }.label;
+    const depth0 = app.history.undo_stack.items.len;
+
+    // ⌥-drag from A to B, 8 beats later (seldrag_ui sends one `.copy`)
+    try app.applyUiRequest(.{ .arrange = .{ .op = .copy, .clips = &.{c}, .tracks = &.{a}, .to = &.{b}, .delta = 8 * q } });
+    try testing.expectEqual(depth0 + 1, app.history.undo_stack.items.len);
+    try testing.expectEqualStrings("duplicate_clips", head(app));
+    const tb = &app.project.tracks.items[app.project.trackIndex(b).?];
+    try testing.expectEqual(@as(usize, 1), tb.clips.items.len);
+    const copy = tb.clips.items[0];
+    try testing.expectEqual(@as(core.Tick, 8 * q), copy.start);
+    try testing.expectEqual(media, copy.media);
+    try testing.expect(copy.id != c);
+    try testing.expect(app.project.findClip(c) != null); // the original stays
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(usize, 0), app.project.tracks.items[app.project.trackIndex(b).?].clips.items.len);
+
+    // a live move drag (coalesced edits) turned into a copy by ⌥: the clip goes back in the same
+    // step, the copy folds into it — still one undo step, named for the copy
+    const key: u64 = 0x5EED_0000_0001;
+    try app.applyUiRequest(.{ .edit = .{ .cmd = .{ .move_clip = .{ .clip = c, .track = a, .start = 4 * q } }, .coalesce = key } });
+    try app.applyUiRequest(.{ .edit = .{ .cmd = .{ .move_clip = .{ .clip = c, .track = a, .start = 0 } }, .coalesce = key } });
+    try app.applyUiRequest(.{ .arrange = .{ .op = .copy, .clips = &.{c}, .tracks = &.{a}, .delta = 12 * q, .group = key } });
+    try testing.expectEqual(depth0 + 1, app.history.undo_stack.items.len);
+    try testing.expectEqualStrings("duplicate_clips", head(app));
+    const ta = &app.project.tracks.items[app.project.trackIndex(a).?];
+    try testing.expectEqual(@as(usize, 2), ta.clips.items.len);
+    try testing.expectEqual(@as(core.Tick, 0), ta.clips.items[app.project.findClip(c).?.clip].start);
+    try testing.expect(try app.undo());
+    try testing.expectEqual(@as(usize, 1), app.project.tracks.items[app.project.trackIndex(a).?].clips.items.len);
+    try testing.expectEqual(@as(core.Tick, 0), app.project.tracks.items[app.project.trackIndex(a).?].clips.items[0].start);
+    try testing.expectEqual(depth0, app.history.undo_stack.items.len);
+}
