@@ -122,6 +122,8 @@ pub const Counts = struct {
     live_fm: usize = 0,
     /// D100 live-devices: Live Cabinets imported as a fitted 3DAW EQ.
     live_cabinets: usize = 0,
+    /// D100 round 6: Live Auto Filters imported as 3DAW EQs (`als_devices.autoFilterFit`).
+    live_auto_filters: usize = 0,
     /// D100: ... of which Live MIDI effects (Arpeggiator, Chord, Pitch, Velocity, …, Max MIDI effects).
     midi_effects_kept: usize = 0,
     /// D100: ... of which the engine also plays (Pitch; the rest pass notes through).
@@ -1956,6 +1958,18 @@ const Builder = struct {
                 if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
                 if (!pick.exact) try b.line("Cabinet on \"{s}\": this setting was not measured; imported with the nearest measured one", .{track_name});
                 counts.live_cabinets += 1;
+            },
+            .auto_filter => if (plug.builtin.autoFilterFit(&d.bi)) |fit| {
+                // D100 round 6: Auto Filter → a 3DAW EQ with Live's measured filter shape
+                const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .eq } });
+                for (fit.bands[0..fit.n], 0..) |bd, i| _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = bd } });
+                if (fit.out_gain_db != 0) _ = try b.cmd(.{ .set_eq_config = .{ .device = dev, .value = .{ .out_gain_db = fit.out_gain_db } } });
+                if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+                if (fit.loss) |w| try b.line("Auto Filter on \"{s}\": {s} not followed", .{ track_name, w });
+                counts.live_auto_filters += 1;
+            } else {
+                _ = try b.livePlaceholder(tid, tr, di, d, false);
+                try b.line("Auto Filter on \"{s}\": this mode is not measured; kept as a placeholder (passes audio through)", .{track_name});
             },
             .compressor, .glue, .delay, .reverb, .limiter, .saturator => {
                 const bi = &d.bi;
