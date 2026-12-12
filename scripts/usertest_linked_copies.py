@@ -19,6 +19,8 @@ and drives it over MCP like a user:
      the History graph; killed before saving (SIGKILL), recovered from the crash backup with the
      relink; saved and reopened clean.
   5. the project folder is moved as a whole: nothing to relink (relative paths).
+  6. Save As after an unsaved import: the new project gets every media file the history uses;
+     with the old folder deleted, its history still resolves the late step.
 
     zig build -Doptimize=ReleaseFast && python3 scripts/usertest_linked_copies.py
 
@@ -314,6 +316,31 @@ def main():
         S.check(st, "history.intact", g["undo_steps"] >= 5, g["undo_steps"])
         S.check(st, "copy.link.still.ok", g["links"] and not g["links"][0]["missing"], g["links"])
         panel_shot(S, a, "folder-moved-whole")
+        # an import after the save, never saved: only the history uses it
+        tone(os.path.join(work, "src", "late.wav"), 0.75, 880)
+        late = a.call("media_import", path=os.path.join(work, "src", "late.wav"))["media"]
+        tid = a.call("project_get")["tracks"][0]["id"]
+        a.call("clip_add", track=tid, media=late, start=4 * 3840, length=1920)
+        late_node = a.call("history_get")["head"]
+        a.quit()
+
+        # ================= 6. Save As keeps every media file the history uses
+        st = "6 save as"
+        a = App(S, home, song3)
+        S.check(st, "late.only.in.history", all(m["id"] != late for m in a.call("project_get").get("media", [])) and os.path.isfile(os.path.join(song3, "media", f"{late:04d}-late.wav")),
+                [m.get("path") for m in a.call("project_get").get("media", [])])
+        song4 = os.path.join(scratch, "saved as", "Song v2.3daw")
+        a.call("project_save", path=song4)
+        S.check(st, "history.media.copied", os.path.isfile(os.path.join(song4, "media", f"{late:04d}-late.wav")), sorted(os.listdir(os.path.join(song4, "media"))))
+        a.quit()
+        shutil.rmtree(song3)  # the old file is gone: the new one stands on its own
+        a = App(S, home, song4)
+        mm = a.call("media_missing", op="list")
+        S.check(st, "new.project.complete", not mm["media"] and status(a).get("missing_media") == 0, mm["media"])
+        a.call("history_jump", node=late_node)
+        pj = a.call("project_get")
+        S.check(st, "late.step.resolves", any(m["id"] == late for m in pj.get("media", [])) and status(a).get("missing_media") == 0, (late_node, status(a).get("missing_media")))
+        panel_shot(S, a, "save-as-late-step")
         a.quit()
         a = None
     except Exception as e:
@@ -350,7 +377,7 @@ def main():
             "Links remember the other project's id, the step on both sides and its last known absolute path. Opening a project checks each link: one that moved is searched for by id (around its last place and around this project, the recent project folder, ~/Music, ~/Desktop, ~/Documents); one that is there learns this project's current path (its refs are rewritten only when no 3DAW holds its history lock).",
             "D133: clips, take lanes, freezes and sampler zones name media by id, so one relinked entry serves all of them. History.mediaEver reads every step's ops for media entries: media only earlier steps use are loaded on open when present, listed as missing when not. Locate keeps the project path, so every step and checkpoint naming it resolves again.",
             "Unit/app tests: core meta link round trip + v2 compatibility, Tree.mediaEver (removed and replaced media); tests/app/flow.zig `app D132` (copy, edit, move both, delete both, Locate refusing another project, back-links) and `app D133` (clip + take lane + freeze + sampler zone + history-only media, one Locate restores the moved folder incl. a renamed file, one step, undo/redo, jump to the history-only step, crash recovery, save/reopen, whole folder moved).",
-            "Follow-up: Save As still copies only the current media into the new folder; media used only by earlier steps stay behind in the old folder (Save a Copy copies them).",
+            "Save As (D135: continues in the new file) copies the project's media and every media file a history step uses (History.mediaEver), so the new project's undo and history resolve them after the old folder is gone (step 6).",
         ])
 
 
