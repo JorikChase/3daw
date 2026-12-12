@@ -88,6 +88,8 @@ pub const MenuOp = union(enum) {
     swap,
     ws_reset,
     ws_save,
+    /// D157: Report an issue… on this area.
+    report,
 };
 
 pub const Menu = struct {
@@ -1576,6 +1578,7 @@ pub fn openMenu(v: *View, i: u16, x: f32, y: f32) void {
     }
     addItem(m, "Save workspace as user preset", .ws_save, false, true);
     addItem(m, "Reset workspace to its preset", .ws_reset, false, false);
+    addItem(m, @import("ctx_menu.zig").report_label, .report, false, true); // D157
 }
 
 fn runMenu(v: *View, k: usize) void {
@@ -1602,6 +1605,10 @@ fn runMenu(v: *View, k: usize) void {
         },
         .ws_reset => blk: {
             resetActive(v) catch |e| break :blk e;
+            break :blk i;
+        },
+        .report => blk: {
+            @import("ctx_menu.zig").reportAt(v, i, .area, null, m.x, m.y);
             break :blk i;
         },
     };

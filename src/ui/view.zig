@@ -2609,6 +2609,7 @@ pub const View = struct {
         av.emitFloats(v, &e, L, p); // floating + detached areas (D68)
         av.emitMenu(v, &e);
         ctx_menu.emit(v, &e); // D81 panel context menu
+        devtools.report.emit(v, &e); // D157 Report an issue (inline, where the menu was)
         if (v.project) |pp| autoedit.emitPicker(v, &e, pp); // D31 parameter picker
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
@@ -3408,6 +3409,7 @@ pub const View = struct {
 
         try av.writeTree(v, w, &first, filter, L); // workspace tabs, areas, dividers, corners (D27)
         try ctx_menu.writeTree(v, w, &first, filter); // D81
+        try devtools.report.writeTree(v, w, &first, filter); // D157
         try help_ui.writeTree(v, w, &first, filter);
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try clip_view.writeTree(v, w, &first, filter); // Clip View editor handles

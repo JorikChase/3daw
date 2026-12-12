@@ -65,6 +65,8 @@ pub const Panel = enum {
     /// D117: a Live-layout dropdown (key, scale, quantisation, track input / output …; always a
     /// list; live_ui.buildChoice).
     choice,
+    /// D157: a right-click on something with no menu of its own: only "Report an issue…".
+    report_only,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -89,6 +91,7 @@ pub const Panel = enum {
             .pad => "Pad",
             .sample => "Sample editor",
             .choice => "Choose",
+            .report_only => "Report",
         };
     }
 };
@@ -175,6 +178,8 @@ pub const Act = union(enum) {
     live: u16,
     /// D156: group the browser's plug-ins (live_browser_ui.PlugGroup).
     plug_group: u8,
+    /// D157: open the inline report strip for the panel the menu was opened on.
+    report,
 };
 
 pub const Item = struct {
@@ -314,7 +319,16 @@ fn fromEditor(v: *const View, i: u16) Panel {
 /// Open the menu for a right-click at (x, y) on `target`. False when that is not a panel's
 /// empty part (the caller keeps its normal handling).
 pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
-    const pa = panelAt(v, target, x, y) orelse return false;
+    const pa = panelAt(v, target, x, y) orelse {
+        // D157: right-click anywhere offers Report; items with a right-click of their own keep it
+        if (ownRightClick(target)) return false;
+        var sol: at.Solution = .{};
+        av.solve(v, &sol);
+        v.ctx.on_notes = false;
+        open(v, .report_only, av.tree(v).areaAt(&sol, x, y) orelse at.nil, x, y);
+        v.ctx.pressed = pressed;
+        return true;
+    };
     // D93: on a note, that note joins (or is) the selection and the note actions open
     const on_note: ?core.Id = switch (target) {
         .piano_note, .piano_note_r => |id| id,
@@ -328,6 +342,14 @@ pub fn openAt(v: *View, target: vw.Target, x: f32, y: f32, pressed: bool) bool {
     open(v, pa.panel, pa.area, x, y);
     v.ctx.pressed = pressed;
     return true;
+}
+
+/// Targets whose right-click does something of their own (handled after `openAt`).
+fn ownRightClick(t: vw.Target) bool {
+    return switch (t) {
+        .eq_band, .eq_curve, .eq_ctl, .eq_cfg, .eq_menu, .area_corner, .dt_field, .dt_btn, .dt_token, .dt_hit, .ctx_item => true,
+        else => false,
+    };
 }
 
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
@@ -345,8 +367,28 @@ pub fn close(v: *View) void {
 }
 
 fn build(v: *View) void {
+    buildItems(v);
+    addReport(v);
+}
+
+/// D157: every right-click menu ends with "Report an issue…" (the top bar's dropdowns are
+/// left-click menus and do not; a browser Place's right-click menu does).
+fn addReport(v: *View) void {
+    const s = &v.ctx;
+    switch (s.panel) {
+        .settings, .layouts => return,
+        .choice => if (v.lv.menu_kind != .br_place) return,
+        else => {},
+    }
+    _ = add(s, nil, report_label, .report, null);
+}
+
+pub const report_label = "Report an issue\u{2026}";
+
+fn buildItems(v: *View) void {
     const s = &v.ctx;
     const top = nil;
+    if (s.panel == .report_only) return; // D157: only the Report entry
     if (s.panel == .settings) return buildSettings(v);
     if (s.panel == .layouts) return sm.buildLayouts(v, s);
     if (s.panel == .clip) return buildClip(v);
@@ -603,6 +645,7 @@ fn run(v: *View, a: Act) void {
         .cv => |k| @import("clip_view_ui.zig").menuAct(v, p, @enumFromInt(k)),
         .live => |k| @import("live_ui.zig").choose(v, k),
         .plug_group => |k| @import("live_browser_ui.zig").setPlugGroup(v, @enumFromInt(@min(k, 2))),
+        .report => openReport(v),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
@@ -639,6 +682,34 @@ fn run(v: *View, a: Act) void {
             av.say(v, "Saved workspace {s}", .{id});
         },
     }
+}
+
+/// D157: the report strip, in place of the menu, for the panel under the menu's point.
+fn openReport(v: *View) void {
+    const s = &v.ctx;
+    reportAt(v, s.area, s.panel, null, s.x, s.y);
+}
+
+/// D157: open the report strip at (x, y) for area `area_in` (nil: the area under the point);
+/// `panel` / `sub` name the part of it the menu was about ("arrangement/headers", "device_chain/eq").
+pub fn reportAt(v: *View, area_in: u16, panel: Panel, sub: ?[]const u8, x: f32, y: f32) void {
+    var sol: at.Solution = .{};
+    av.solve(v, &sol);
+    const t = av.tree(v);
+    const L = v.layout();
+    const area = if (area_in != at.nil) area_in else (t.areaAt(&sol, x, y) orelse at.nil);
+    var bounds: Rect = .{ .x = 0, .y = 0, .w = L.w, .h = L.h };
+    var editor: []const u8 = "window";
+    if (area != at.nil and area < t.n_nodes) {
+        bounds = sol.rect[area];
+        editor = @tagName(t.nodes[area].editor);
+    }
+    // the menu's own panel when it says more than the area (track headers in the arrangement …)
+    var b: [64]u8 = undefined;
+    const pl = sub orelse @tagName(panel);
+    const plain = sub == null and (panel == .area or panel == .report_only or std.mem.eql(u8, pl, editor));
+    const id = if (plain) editor else std.fmt.bufPrint(&b, "{s}/{s}", .{ editor, pl }) catch editor;
+    @import("devtools/panels.zig").report.open(v, id, sub orelse panel.label(), bounds, x, y);
 }
 
 /// Names of the 16 clip colours (design/tokens.json clipColors order).
@@ -714,7 +785,7 @@ pub fn openClip(v: *View, id: core.Id, x: f32, y: f32) void {
     v.ctx.clip = id;
     v.ctx.at = @max(0, v.snap(v.xToTick(v.layout(), x), .{}));
     v.ctx.n = 0;
-    buildClip(v);
+    build(v);
 }
 
 /// Sampler Rack: right-click on a pad.
@@ -752,7 +823,7 @@ pub fn openPad(v: *View, id: core.Id, x: f32, y: f32) void {
     open(v, .pad, at.nil, x, y);
     v.ctx.pad = id;
     v.ctx.n = 0;
-    buildPad(v);
+    build(v);
 }
 
 /// D106 Settings dropdown: app-wide toggles, one sub-level per setting (add new settings here).
@@ -1047,14 +1118,22 @@ fn placeBranches(g: *Geo, path: []const u8, d: usize, dir: f32, ws: []const f32,
             fanAngles(R.o, r, dir + turn, ws, sw, min_span * scl, ang[0..n]);
             if (n > 1 and ang[n - 1] - ang[0] > max_spread + 0.001) continue; // too tight: grow
             const f = fit(g, path, d, R.o, r, ang[0..n], ws, sw, w, h);
-            const cost = f.out * 1000 + @as(f32, @floatFromInt(f.clash)) * 400 + @as(f32, @floatFromInt(f.soft)) * 15 + @abs(turn) * 10 + sc + (1 - scl) * 4;
+            // every leaf stays one outward stroke: a branch that would come back nearer the
+            // centre than its fork is a fault too (a longer top ring turns forks sideways)
+            var inward: f32 = 0;
+            const d0 = @sqrt((R.o[0] - g.c[0]) * (R.o[0] - g.c[0]) + (R.o[1] - g.c[1]) * (R.o[1] - g.c[1]));
+            for (ang[0..n]) |a| {
+                const q = polar(R.o, a, r);
+                if (@sqrt((q[0] - g.c[0]) * (q[0] - g.c[0]) + (q[1] - g.c[1]) * (q[1] - g.c[1])) <= d0) inward += 1;
+            }
+            const cost = f.out * 1000 + @as(f32, @floatFromInt(f.clash)) * 400 + inward * 200 + @as(f32, @floatFromInt(f.soft)) * 15 + @abs(turn) * 10 + sc + (1 - scl) * 4;
             if (cost < best) {
                 best = cost;
                 best_turn = turn;
                 best_r = r;
                 best_span = min_span * scl;
             }
-            if (f.out == 0 and f.clash == 0 and f.soft == 0) break :search;
+            if (f.out == 0 and f.clash == 0 and f.soft == 0 and inward == 0) break :search;
         };
     }
     fanAngles(R.o, best_r, dir + best_turn, ws, sw, best_span, ang[0..n]);

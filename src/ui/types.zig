@@ -553,6 +553,10 @@ pub const Request = union(enum) {
     dt_theme: struct { json: []const u8, save: bool },
     /// Share a panel as a ticket (scrubbed, screenshot + version + OS added by the app).
     dt_share: struct { panel: DtPanel, note: []const u8, content: []const u8, screenshot: bool = true },
+    /// D157: "Report an issue…" from a right-click: the note, the panel it was opened on (its id
+    /// and bounds in window points), and the screenshot the user picked (none / just that panel,
+    /// cropped to `crop` / the whole window). Sent as a ticket like `dt_share`, only on Send.
+    dt_report: struct { panel: []const u8, note: []const u8, content: []const u8, shot: ReportShot = .panel, crop: [4]f32 = .{ 0, 0, 0, 0 } },
     /// Inspector: open the source file at a line in the user's editor.
     dt_open_source: struct { file: []const u8, line: u32 },
     /// R27 H3 History panel.
@@ -616,6 +620,8 @@ pub const HistAb = struct {
 
 /// The developer panels that can Share a ticket.
 pub const DtPanel = enum(u8) { inspector, cmdline, syslog };
+/// D157: what a report's screenshot shows (none: the D98 screenshot toggle is off).
+pub const ReportShot = enum(u8) { none, panel, window };
 
 pub const Rect4 = struct { x: f32, y: f32, w: f32, h: f32 };
 
