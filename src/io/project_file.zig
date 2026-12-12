@@ -59,6 +59,8 @@ const ClipJ = struct {
     fade_in: core.Tick = 0,
     fade_out: core.Tick = 0,
     fade_shape: P.FadeShape = .equal_power,
+    /// D100: Live's clip-edge declick (absent in older files: off)
+    declick: bool = false,
     warp: P.Warp = .{},
     // v6 (D69)
     link: core.Id = P.none,
@@ -354,7 +356,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     const ts = try a.alloc(TrackJ, p.tracks.items.len);
     for (p.tracks.items, ts) |*t, *o| {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
-        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop };
+        for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .declick = c.declick, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
         for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
@@ -425,7 +427,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
         try tp.clips.ensureTotalCapacity(gpa, t.clips.len);
-        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop });
+        for (t.clips) |c| tp.clips.appendAssumeCapacity(.{ .id = c.id, .name = core.Name.from(c.name), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .declick = c.declick, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop });
         try tp.devices.ensureTotalCapacity(gpa, t.devices.len);
         for (t.devices) |d| {
             tp.devices.appendAssumeCapacity(deviceCore(d));
@@ -656,6 +658,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.fade_in, d.fade_in);
             try testing.expectEqual(c.fade_out, d.fade_out);
             try testing.expectEqual(c.fade_shape, d.fade_shape);
+            try testing.expectEqual(c.declick, d.declick);
         }
         try testing.expectEqual(x.devices.items.len, y.devices.items.len);
         for (x.devices.items, y.devices.items) |c, d| {
@@ -830,7 +833,7 @@ fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
     const t1 = p.tracks.items[0].id;
     const t2 = p.tracks.items[1].id;
     const clip = p.tracks.items[0].clips.items[0].id;
-    _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = clip, .fade_in = 120, .fade_out = 480, .shape = .s_curve } });
+    _ = try p.apply(gpa, .{ .set_clip_fades = .{ .clip = clip, .fade_in = 120, .fade_out = 480, .shape = .s_curve, .declick = true } });
     const sh = (try p.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .shaper } })).created;
     var shape: P.Shape = .{ .target = .filter_cutoff, .rate = .sixteenth_triplet, .depth = 0.5, .phase = 0.25, .n = 4 };
     shape.points[0] = .{ .x = 0, .y = 0 };

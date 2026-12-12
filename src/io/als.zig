@@ -536,6 +536,8 @@ const ClipX = struct {
     pitch_coarse: f64 = 0,
     pitch_fine: f64 = 0,
     fades: bool = false,
+    /// D100: the clip's `Fade` switch (Live's clip-edge declick); absent = off
+    declick: bool = false,
     /// (seconds in the sample, beats in the clip)
     markers: std.ArrayList([2]f64) = .empty,
     // M5 MIDI
@@ -1042,6 +1044,8 @@ fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, 
         c.transient_env = fnum(val);
     } else if (eqPath(s, d, &.{ "Fades", "FadeInLength" }) or eqPath(s, d, &.{ "Fades", "FadeOutLength" })) {
         if (fnum(val) != 0) c.fades = true;
+    } else if (eqPath(s, d, &.{"Fade"})) {
+        c.declick = isTrue(val);
     } else if (eqPath(s, d, &.{ "WarpMarkers", "WarpMarker" })) {
         try c.markers.append(ar, .{ fnum(t.attr("SecTime")), fnum(t.attr("BeatTime")) });
     } else if (eqPath(s, d, &.{ "Envelopes", "Envelopes", "ClipEnvelope" })) {
@@ -2321,6 +2325,7 @@ const Builder = struct {
         const id = try b.cmd(.{ .add_clip = .{ .track = tid, .media = mk.id, .start = start, .length = length, .offset = offset, .name = Name.from(c.name), .color = color } });
         const gdb = linToDb(c.volume);
         if (gdb != 0) _ = try b.cmd(.{ .set_clip_gain = .{ .clip = id, .db = gdb } });
+        if (c.declick) _ = try b.cmd(.{ .set_clip_fades = .{ .clip = id, .fade_in = 0, .fade_out = 0, .declick = true } });
         b.report.counts.clips_created += 1;
         if (c.warped) try b.warpClip(id, c, mk, k);
         return id;
@@ -2716,7 +2721,7 @@ const synth_xml =
     \\      <Sample><ArrangerAutomation><Events>
     \\        <AudioClip Id="0" Time="4"><CurrentStart Value="4"/><CurrentEnd Value="8"/>
     \\          <Loop><LoopStart Value="1"/><LoopEnd Value="5"/><StartRelative Value="0"/><LoopOn Value="false"/></Loop>
-    \\          <Name Value="kick"/><Color Value="5"/><IsWarped Value="true"/><Disabled Value="false"/>
+    \\          <Name Value="kick"/><Color Value="5"/><IsWarped Value="true"/><Disabled Value="false"/><Fade Value="true"/>
     \\          <SampleRef><FileRef><RelativePathType Value="3"/><RelativePath Value="Samples/kick.wav"/><Path Value="/nonexistent/kick.wav"/></FileRef>
     \\            <DefaultDuration Value="48000"/><DefaultSampleRate Value="48000"/></SampleRef>
     \\          <PitchCoarse Value="0"/><PitchFine Value="0"/><SampleVolume Value="1"/>
@@ -2859,6 +2864,8 @@ test "synthetic set imports to the exact expected project" {
     _ = try want.apply(gpa, .{ .add_device = .{ .track = t1, .kind = .reverb } }); // D100: Live's Reverb
     // kick: timeline beat 4..8, content from clip beat 1 = 0.5 s = 24000 frames
     const k1 = (try want.apply(gpa, .{ .add_clip = .{ .track = t1, .media = 1, .start = time.quarters(4), .length = time.quarters(4), .offset = 24000, .name = Name.from("kick"), .color = clip_palette[5] } })).created;
+    // D100: Live's clip-edge declick (the clip's `Fade` switch)
+    _ = try want.apply(gpa, .{ .set_clip_fades = .{ .clip = k1, .fade_in = 0, .fade_out = 0, .declick = true } });
     // M4 stretch: warped clips keep their markers (0 s ↔ beat 0, 0.5 s ↔ beat 1), mode, pitch;
     // D100: the last marker moved along its line to the end of the 1 s media (1 s ↔ beat 2)
     const Warp = struct {

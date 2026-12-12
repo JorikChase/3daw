@@ -196,7 +196,11 @@ for i, (k, v) in enumerate(cvar):
 END = max(b + d for _, _, ns in T for b, d, _, _ in ns) + 6
 
 # ---- build the tracks
-for tr in orig: tracks_el.remove(tr)
+# keep the return tracks: every track's sends must match the set's returns, or Live refuses the
+# set as corrupt ("more send knobs than set has returns") and blocks on a modal error
+returns = [tr for tr in orig if tr.tag == 'ReturnTrack']
+for tr in orig:
+    if tr.tag != 'ReturnTrack': tracks_el.remove(tr)
 def make_track(name, devs, notes, tid):
     tr = copy.deepcopy(midi_t)
     tr.set('Id', str(tid))
@@ -250,7 +254,7 @@ def make_track(name, devs, notes, tid):
     renumber(tr)
     return tr
 for i, (name, devs, notes) in enumerate(T):
-    tracks_el.append(make_track(name, devs, notes, 1000 + i))
+    tracks_el.insert(i, make_track(name, devs, notes, 1000 + i))  # before the returns
 for tr in ls.find('Tracks'):
     pass
 ls.find('NextPointeeId').set('Value', str(next_id[0] + 10))
