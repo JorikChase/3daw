@@ -592,7 +592,12 @@ test "D174 Main's wide header meter: L/R peak + RMS, a hold readout that latches
     f.st.fx_gr = &gr;
     for (0..30) |_| try f.frame(); // RMS / GR ballistics settle
     const node = f.v.findNode(.{ .main_meter = main }) orelse return error.TestUnexpectedResult;
-    try testing.expect(node.rect.w >= 34); // clearly wider than the 4 pt slim meter
+    try testing.expect(node.rect.w >= 25); // clearly wider than the 4 pt slim meter
+    // in the meter column (its right edge), clear of Main's volume / pan / width on the left
+    const pn = f.v.findNode(.{ .pan = main }) orelse return error.TestUnexpectedResult;
+    try testing.expect(pn.rect.x + pn.rect.w < node.rect.x);
+    const L = f.v.layout();
+    try testing.expect(@abs(node.rect.x + node.rect.w - (L.headers.x + L.headers.w - 3)) < 2);
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
     try f.v.writeTree(&aw.writer, &f.p, .{});

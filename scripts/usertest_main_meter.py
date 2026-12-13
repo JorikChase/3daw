@@ -6,7 +6,8 @@ Arrange + Session layout (Live-style headers). A loud test signal (a full-scale 
 +12 dB by its track's volume) plays into a Limiter on Main; the headless engine is advanced over
 MCP (engine_advance), so the meters move without an audio device. Checks:
 
-  1. Main's header has a wide meter block (not the 4 pt strip): L/R peak and RMS in dBFS;
+  1. Main's header has a wide meter block in the meter column (not the 4 pt strip): L/R peak and
+     RMS in dBFS, the hold readout above the bars;
   2. the Limiter's gain reduction shows there (GR > 0 dB of reduction) and Main stays under 0 dBFS;
   3. with the Limiter bypassed, Main goes over 0 dBFS: the over latch and the peak-hold readout
      hold it after the signal stops; a click on the meter resets them;
@@ -40,7 +41,7 @@ def main():
 
 
 NOTES = [
-    "Main's block sits at the right end of Main's name strip (Main has no clip lanes to label there), so the header columns keep their widths. Other tracks keep the slim meter; a setting to widen them was left out (D174 says they keep the slim one by default; it can follow if Jorik wants it).",
+    "Main's block (29 pt, Jorik's feedback on the first 58 pt version) sits where every track's slim L/R strip is: the meter column at the header's right edge, widened on Main's row only, into the mix column's right half (Main stacks its volume, pan and width on the left; it has no sends or arm). The name strip is unchanged. Other tracks keep the slim meter; a setting to widen them was left out (D174 keeps the slim one by default).",
     "The peak bars show the engine's peak (held 60 ms, as every meter); RMS is integrated over ~300 ms on the UI thread from the engine's per-snapshot RMS (sum of squares sent with the peak in the existing lock-free meter message; nothing new on the audio thread but two sums). The hold readout keeps the highest peak since the last click; it turns red on an over (> 0 dBFS) and stays red until clicked. GR is the deepest reduction of the Compressors, Limiters and Multibands on Main, released at ~20 dB/s.",
     "Only the Live-style header (the default layouts) has the wide block; the classic 3DAW header keeps its strip (its volume and pan fill the row).",
 ]
@@ -79,7 +80,10 @@ def run(S, before_bin):
     if before_bin and os.path.exists(before_bin):
         S.data["before_bin"] = before_bin
     n, v = meter()
-    S.check("layout", "wide_block", n is not None and n["bounds"][2] >= 34 and n["states"].get("visible"), f"Main meter node: {n and n['bounds']} (the slim meter is 4 pt wide)")
+    tr0 = {x["id"]: x for x in m.call("ui_get_tree")["nodes"]}
+    pan = tr0.get(f"arrangement.track.{main_t}.header.pan")
+    S.check("layout", "in_meter_column", n is not None and pan is not None and pan["bounds"][0] + pan["bounds"][2] < n["bounds"][0], f"block x {n and n['bounds'][0]}, Main's Pan field ends at {pan and pan['bounds'][0] + pan['bounds'][2]}")
+    S.check("layout", "wide_block", n is not None and n["bounds"][2] >= 25 and n["states"].get("visible"), f"Main meter node: {n and n['bounds']} (the slim meter is 4 pt wide)")
     play(1.5)
     n, v = meter()
     S.shot("limiter-working")
@@ -113,7 +117,7 @@ def run(S, before_bin):
     mid = next((t["id"] for t in m.call("project_get")["tracks"] if t.get("role") == "main"), None)
     n = next((x for x in tr["nodes"] if x["id"] == f"arrangement.track.{mid}.header.main_meter"), None)
     inside = n is not None and n["bounds"][0] >= 0 and n["bounds"][0] + n["bounds"][2] <= W and n["bounds"][1] + n["bounds"][3] <= H
-    S.check("layout", "fits_800x500", inside and n["bounds"][2] >= 34, f"{W:g}x{H:g}: {n and n['bounds']}")
+    S.check("layout", "fits_800x500", inside and n["bounds"][2] >= 25, f"{W:g}x{H:g}: {n and n['bounds']}")
     S.shot("after-800x500")
     # ---- before screenshot with the older build
     if before_bin and os.path.exists(before_bin):
