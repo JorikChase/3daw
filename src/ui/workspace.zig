@@ -118,13 +118,19 @@ pub const Prefs = struct {
     workspaces: []const Workspace = &.{},
     /// D81: context menu style, "list" or "radial".
     menu_style: []const u8 = "",
-    /// D122: which default-workspace rule wrote this file. Files from before D122 (0) whose
-    /// active workspace is the old default (3DAW Default) move to Arrange + Session once.
+    /// The newest default rule that wrote this file. Files from before D122 (0) whose active
+    /// workspace is the old default (3DAW Default) move to Arrange + Session once; files from
+    /// before D172 that saved "radial" (the old default style) open as a list once.
     default_rev: u32 = 0,
 };
 
-/// D122: the decision number `Prefs.default_rev` carries in files written since.
-pub const default_rev = 122;
+/// The decision number `Prefs.default_rev` carries in files written since (D122, then D172).
+pub const default_rev = 172;
+/// D122: files older than this get the Live default workspace once.
+pub const live_default_rev = 122;
+/// D172: files older than this that say "radial" open as a list once (radial was the default,
+/// so it was saved whether or not it was chosen); a radial chosen since is kept.
+pub const list_menu_rev = 172;
 /// D122: the faithful Live setup is the default workspace (D117) …
 pub const live_default_id = "arrange_session";
 /// … with the look closest to Live (measured in docs/tests/live-default/report.md).

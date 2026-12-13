@@ -203,9 +203,10 @@ pub const max_depth = 3;
 pub const State = struct {
     open: bool = false,
     /// How the open menu is drawn: `pref`, except the Settings dropdown, which is always a list.
-    style: Style = .radial,
-    /// D89/D106: the user's right-click menu style (saved with the workspace prefs).
-    pref: Style = .radial,
+    style: Style = .list,
+    /// D89/D106/D172: the user's right-click menu style (saved with the workspace prefs). The list
+    /// is the default until the D170 radial is approved; a radial chosen in Settings is kept.
+    pref: Style = .list,
     /// The clip a clip menu was opened on, and the timeline tick under the pointer.
     clip: core.Id = 0,
     at: core.Tick = 0,
@@ -724,7 +725,7 @@ pub fn colourRgb(v: *const View, k: usize) u32 {
     return (c & 0xff) << 16 | (c & 0xff00) | ((c >> 16) & 0xff);
 }
 
-/// Live workflow: right-click on a clip (radial by default, D89; a list via Settings).
+/// Live workflow: right-click on a clip (a list by default, D172; the radial via Settings).
 fn buildClip(v: *View) void {
     clipItems(v, nil);
 }
