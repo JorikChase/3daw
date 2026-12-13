@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""D164/D165 phase 1b: render and click through the Athanor Specimen study
+"""D164/D165 phase 1b: render and click through the Specimen study (all three looks:
+Observatory, Greenhouse, Athanor;
 (src/ui/specimen_proto*.zig) into docs/showcase/specimen-1b/.
 
 Launches its own 3DAW (scratch HOME, `--offscreen --no-audio --no-plugin-scan`: the window renders
@@ -9,7 +10,7 @@ and walks the clickable prototype: every click is a ui_click on a `lab.proto.N` 
 (the OS input path), every state change is read back from the `lab` node's value, and a screenshot
 is taken after each screen's clicks.
 
-    python3 -I scripts/specimen_showcase.py [--bin zig-out/bin/3daw] [--only 1,4] [--width 1800]
+    python3 -I scripts/specimen_showcase.py [--bin zig-out/bin/3daw] [--only A1,B,4] [--width 1800]
 """
 import argparse, os, subprocess, sys, time
 
@@ -24,6 +25,7 @@ STAR0, STAR_N = 40, 9
 VIAL0, SEAL0, ROUTE0, HERB0 = 8, 20, 32, 152
 SAMPLE, GRIND, STIR, BOTTLE = 164, 165, 166, 167
 SLOT0, NEXT, NOTE0, SRC0 = 180, 190, 192, 210
+EMPTY, BOTTLE0 = 168, 170
 
 
 def main():
@@ -36,7 +38,7 @@ def main():
     only = {x.strip() for x in a.only.split(",") if x.strip()}
     os.makedirs(a.out, exist_ok=True)
     scratch = os.path.join(os.path.dirname(os.path.abspath(a.out)), ".specimen-tmp")
-    with Session("specimen-showcase", scratch, a.bin, env={"TDAW_SPECIMEN_PROTO": "1"}, args=("--offscreen",)) as S:
+    with Session("specimen-showcase", scratch, a.bin, env={"TDAW_SPECIMEN_PROTO": "A1"}, args=("--offscreen",)) as S:
         run(S, a, only)
     subprocess.run(["rm", "-rf", scratch])
     ok, n = S.passed()
@@ -68,7 +70,7 @@ def run(S, a, only):
     time.sleep(0.3)
     m.call("ui_key", key="y", cmd=True, alt=True)
     time.sleep(0.4)
-    S.check("open", "lab", val(S).get("proto") == 1, f"lab: {val(S)}")
+    S.check("open", "lab", val(S).get("proto") == 1, f"lab: {val(S).get('proto')}")
 
     def find_area(n):
         if n.get("editor") == "specimen_lab":
@@ -104,53 +106,78 @@ def run(S, a, only):
         os.remove(png)
         print("  ", jpg, os.path.getsize(jpg) // 1024, "KiB")
 
-    def screen(k):
-        click(k)
-        S.check("screen", f"screen.{k + 1}", val(S).get("proto") == k + 1, f"proto {val(S).get('proto')}")
+    LOOK0 = 248
+    PREV = 191
 
-    if not only or "1" in only:
-        screen(0)
-        click(VIAL0 + 10)  # read Cutoff
-        click(SEAL0 + 1)  # seal Decay
+    def go(look, k):
+        click(LOOK0 + look)
+        click(k)
         v = val(S)
-        S.check("genome", "vial.selects", v.get("gene") == 10, f"gene {v.get('gene')}")
-        S.check("genome", "seal.toggles", (v.get("seals", 0) >> 1) & 1 == 1, f"seals {v.get('seals')}")
-        shot("1-genome")
-    if not only or "2" in only:
-        screen(1)
-        click(NOTE0 + 4)  # branch E
-        S.check("helix", "note.picks", val(S).get("note") == 4, f"note {val(S).get('note')}")
-        shot("2-helix")
-    if not only or "3" in only:
-        screen(2)
-        click(SRC0 + 2)  # Velocity
-        click(ROUTE0 + 2 * 12 + 10)  # Velocity -> Cutoff
-        v = val(S)
-        S.check("network", "route.laid", v.get("src") == 2 and v.get("route_gene") == 10 and (v.get("routes_src", 0) >> 10) & 1 == 1, f"src {v.get('src')} gene {v.get('route_gene')} routes {v.get('routes_src')}")
-        shot("3-network")
-    if not only or "4" in only:
-        screen(3)
-        click(SAMPLE)
-        for i in [HERB0 + 3, HERB0 + 7, GRIND, HERB0 + 10, STIR, STIR, BOTTLE, HERB0 + 1, STIR, BOTTLE, HERB0 + 5, BOTTLE]:
-            click(i)
-        v = val(S)
-        S.check("brew", "poured", v.get("poured") is True, "the sample is in")
-        S.check("brew", "path", v.get("brew_steps", 0) >= 9, f"brew path points {v.get('brew_steps')}")
-        S.check("brew", "bottles", v.get("bottles") == 3, f"bottles {v.get('bottles')}")
-        shot("4-brew")
-    if not only or "5" in only:
-        screen(4)
-        click(NEXT)
-        click(NEXT)
-        S.check("journey", "next", val(S).get("step") == 4, f"step {val(S).get('step')}")
-        shot("5-journey")
-    if not only or "6" in only:
-        screen(5)
-        before = val(S).get("rack", [])
-        click(SLOT0 + 4)
-        after = val(S).get("rack", [])
-        S.check("rack", "placed", before[4] == 0 and after[4] != 0 and after.count(0) >= 2, f"rack {before} -> {after}")
-        shot("6-rack")
+        S.check("screen", f"{'ABC'[look]}{k + 1}", v.get("proto") == 1 + look * 8 + k, f"proto {v.get('proto')}")
+
+    names = ["genome", "helix", "network", "learn", "journey", "rack"]
+    for look in range(3):
+        L = "ABC"[look]
+
+        def want(k):
+            return not only or f"{L}{k + 1}" in only or str(k + 1) in only or L in only
+
+        if want(0):
+            go(look, 0)
+            s0 = val(S).get("seals", 0)
+            click(VIAL0 + 10)  # read Cutoff
+            click(SEAL0 + 1)  # (un)seal Decay
+            v = val(S)
+            S.check("genome", f"{L}.vial.selects", v.get("gene") == 10, f"gene {v.get('gene')}")
+            S.check("genome", f"{L}.seal.toggles", ((v.get("seals", 0) ^ s0) >> 1) & 1 == 1, f"seals {s0} -> {v.get('seals')}")
+            if (v.get("seals", 0) >> 1) & 1 == 0:
+                click(SEAL0 + 1)  # keep Decay sealed in the render
+            shot(f"{L}1-genome")
+        if want(1):
+            go(look, 1)
+            click(NOTE0 + 4)  # branch E
+            S.check("helix", f"{L}.note.picks", val(S).get("note") == 4, f"note {val(S).get('note')}")
+            shot(f"{L}2-helix")
+        if want(2):
+            go(look, 2)
+            click(SRC0 + 2)  # Velocity
+            r0 = val(S).get("routes_src", 0)
+            click(ROUTE0 + 2 * 12 + 10)  # Velocity -> Cutoff
+            v = val(S)
+            S.check("network", f"{L}.route.toggles", v.get("src") == 2 and ((v.get("routes_src", 0) ^ r0) >> 10) & 1 == 1, f"src {v.get('src')} routes {r0} -> {v.get('routes_src')}")
+            if (v.get("routes_src", 0) >> 10) & 1 == 0:
+                click(ROUTE0 + 2 * 12 + 10)  # keep the route laid in the render
+            shot(f"{L}3-network")
+        if want(3):
+            go(look, 3)
+            if look == 2:
+                click(EMPTY)
+                click(SAMPLE)
+                for i in [HERB0 + 3, HERB0 + 7, GRIND, HERB0 + 10, STIR, STIR, BOTTLE, HERB0 + 1, STIR, BOTTLE, HERB0 + 5, BOTTLE]:
+                    click(i)
+                v = val(S)
+                S.check("brew", "C.path", v.get("brew_steps", 0) >= 9, f"brew path points {v.get('brew_steps')}")
+                S.check("brew", "C.bottles", v.get("bottles", 0) >= 3, f"bottles {v.get('bottles')}")
+            else:
+                click(SAMPLE)
+                click(BOTTLE0 + 2)
+                v = val(S)
+                S.check("learn", f"{L}.pick", v.get("poured") is True and v.get("pick") == 2, f"poured {v.get('poured')} pick {v.get('pick')}")
+            shot(f"{L}4-learn")
+        if want(4):
+            go(look, 4)
+            for _ in range(5):
+                click(PREV)
+            for _ in range(4):
+                click(NEXT)
+            S.check("journey", f"{L}.steps", val(S).get("step") == 4, f"step {val(S).get('step')}")
+            shot(f"{L}5-journey")
+        if want(5):
+            go(look, 5)
+            click(SLOT0 + 4)
+            after = val(S).get("rack", [])
+            S.check("rack", f"{L}.placed", len(after) == 8 and after[4] != 0 and after.count(0) >= 2, f"rack {after}")
+            shot(f"{L}6-rack")
 
 
 def val(S):

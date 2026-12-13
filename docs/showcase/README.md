@@ -4,55 +4,76 @@ Design renders and screenshots of 3DAW (D161). Every image here is 3DAW's own re
 offscreen and draws with its own WebGPU renderer. There are no reference images, mock-ups from
 other tools, or borrowed art.
 
-## Specimen redesign: phase 1b, Athanor (D164, D165)
+## Specimen redesign: phase 1b, all three looks (D164, D165)
 
-Athanor, taken much further. Every screen is a **clickable prototype** running in the real app.
-Each render below was taken after real clicks through 3DAW's UI tree, with the state read back
-after each click (17/17 checks). The look is a hand-drawn alchemy shop: ink and watercolour on
-paper over a dark walnut bench. Reply "OK", or give notes per screen number.
+All three looks stay in development (D164). Each was reworked from Jorik's feedback on phase 1.
+Every screen is a **clickable prototype** running in the real app: each render below was taken
+after real clicks through 3DAW's UI tree, with the state read back after each click (42/42
+checks). Reply per screen, e.g. "B1 ok, A3 more", or with general notes.
 
-| # | Screen | What you can click |
-|---|---|---|
-| [1](specimen-1b/1-genome.jpg) | **The apothecary** (genome, redone) | a vial (reads it in the ledger); its seal (locks it) |
-| [2](specimen-1b/2-helix.jpg) | **The ring** (helix, upgraded) | a rung (picks the gene); a note medallion (its branch) |
-| [3](specimen-1b/3-network.jpg) | **The rune circle** (network: 3A's routing + 3C's circuit) | a source vial or row; a ledger cell (lays or removes a pipe) |
-| [4](specimen-1b/4-brew.jpg) | **Brew & learn** (learn, redone) | Pour in, a herb, Grind, Stir, Bottle, a bottle, Empty |
-| [5](specimen-1b/5-journey.jpg) | **The journey** (orb journey, upgraded) | Back / Next through the six steps |
-| [6](specimen-1b/6-rack.jpg) | **The rack** (D165 landing, new) | a free place (the next bottle lands there) |
+| Screen | A Observatory | B Greenhouse | C Athanor |
+|---|---|---|---|
+| 1 Genome | [A1](specimen-1b/A1-genome.jpg) | [B1](specimen-1b/B1-genome.jpg) **reworked** | [C1](specimen-1b/C1-genome.jpg) **reworked** |
+| 2 Helix | [A2](specimen-1b/A2-helix.jpg) | [B2](specimen-1b/B2-helix.jpg) **reworked** | [C2](specimen-1b/C2-helix.jpg) upgraded |
+| 3 Network | [A3](specimen-1b/A3-network.jpg) **reworked** | [B3](specimen-1b/B3-network.jpg) | [C3](specimen-1b/C3-network.jpg) **rune circle** |
+| 4 Learn | [A4](specimen-1b/A4-learn.jpg) | [B4](specimen-1b/B4-learn.jpg) | [C4](specimen-1b/C4-learn.jpg) **reworked** |
+| 5 Orb journey | [A5](specimen-1b/A5-journey.jpg) | [B5](specimen-1b/B5-journey.jpg) | [C5](specimen-1b/C5-journey.jpg) |
+| 6 Rack (new, D165) | [A6](specimen-1b/A6-rack.jpg) | [B6](specimen-1b/B6-rack.jpg) | [C6](specimen-1b/C6-rack.jpg) |
 
-- **3D orbs (D165).** A new renderer mode, `OrbLook.sphere`, exceeds the Alien Studio orb, which
-  is a disc with a liquid line. It is a ray-traced glass sphere:
-  - Fresnel reflection of a soft workshop light, two speculars and a rim;
-  - an inner liquid volume under a tilted surface seen from above, so the top of the liquid and
-    its meniscus are visible;
-  - light absorption by depth, diffuse shading of the volume, drifting bubbles and strata;
-  - a contact shadow and caustic below.
+**What you can click, in every look:**
+- **Genome:** a gene to read it; its lock.
+- **Helix:** a rung, or a branch / note.
+- **Network:** a source, then a gene cell to lay or remove a route.
+- **Learn:** drop the sample; pick a child (Athanor also has herbs, Grind, Stir, Bottle and
+  Empty).
+- **Journey:** Back / Next.
+- **Rack:** a free place (the next bottle lands there).
 
-  It draws in two passes, so a real 3D helix sits *inside* the glass. It is still one instance
-  per pass, cheap enough for a rack of them.
-- **Hand-painted materials.** Watercolour washes (blooms, wobbly edges, pigment pooling at the
-  rim) and cold-press paper are new shader materials. The ink is wobbling, breathing hand strokes,
-  and the runes are original procedural glyphs.
-- **Vials with life (D105).** Each gene vial has cylinder-shaded liquid, a meniscus, a cork or a
-  wax seal (the lock), a paper tag and glass highlights. A small cellular automaton lives in the
-  liquid, fed by the gene's value: strain growth for envelope genes, flame for oscillator genes,
-  crystal for filter genes.
-- **The brewing loop is the synth.**
-  - The 12 herbs are the real 12 branch directions. Each is named after what it moves most, e.g.
-    "E slow growth".
-  - Grind sets how far a herb pushes.
-  - The map is the genome seen on two real axes: dark → bright is the mean of Tone, Cutoff and FM
-    Index; short → long is the mean of Attack and Decay.
-  - Pouring in a sample puts the learned target on the map, and Stir steps the fit toward it.
-  - The dissonant marsh grows with Heat (Atonality).
-  - Bottle stores a slot, and a bottle becomes an orb.
-- **Landing (D165).** A finished orb floats onto a MIDI clip ("this clip now plays F3"), onto a
-  new track, or into a free place in the synth rack. The rack always keeps free places for the
-  producer's own samples, and grows a row when only two are left. Its MIDI clip has one row per
-  place.
+The looks share one prototype state, so a lock set in one look shows in the others.
 
-As in phase 1, learning, lineage, valves and the rack are stand-in prototype state (tagged NEW
-where drawn). Phase 2 makes each one a device parameter or project state.
+### What changed, per look
+
+- **Observatory.**
+  - **A3:** routing is now explained in the UI itself. Numbered callouts sit on the real
+    controls: 1 pick a source, 2 tick a gene in the route grid, 3 set depth and curve, 4 the bond
+    appears on the ring, with a "what you hear" line. It also has the richer rendering back:
+    the coupling chords, band arcs, the 12 branches, sources as orbs, and live routes drawn as
+    glowing bonds into the ring.
+  - **Everywhere:** gene cards, rungs and branch rows are clickable. The orbs are 3D. The
+    journey's frames follow Back / Next, and finished orbs float onto the MIDI clip.
+- **Greenhouse** (the Aero lineage; the Frutiger Aero study thread will feed it later).
+  - **B1, the seed vault:** every gene is a living 3D glass orb in a gel cup. Its fill is the
+    value, a frosted cap is the lock, and bubbles show what mutated. The Specimen's orb has its 12
+    branches orbiting it, and a side card reads the picked gene.
+  - **B2, the glass helix:** a double helix of glossy glass tubes. Gene orbs ride the rungs, gold
+    beads mark the partner, and the 12 branch orbs orbit the tower. Ancestors form a chain of
+    orbs.
+  - **Elsewhere:** B3's weather and gene orbs lay real routes. B4's fruits are 3D and
+    pickable. B5's orb floats in 3D, follows the steps and lands on the clip.
+- **Athanor.** As in the previous 1b round: a hand-drawn alchemy shop in ink and watercolour.
+  - **C1:** the apothecary shelf with a gene ledger.
+  - **C3:** the rune circle with volumetric vials that have cellular automata living in them.
+  - **C4:** the brewing loop. The herbs are the 12 branch directions, you grind them, steer the
+    brew across a map of the genome toward the learned sample, then bottle the results.
+
+### Shared by all three
+
+- **3D orbs (D165).** The new `OrbLook.sphere` renderer is a ray-traced glass sphere:
+  - a Fresnel reflection of the room, two speculars and a rim;
+  - a liquid volume under a tilted surface seen from above, so its top and meniscus show;
+  - light absorption by depth, diffuse shading and drifting bubbles;
+  - a contact shadow and caustic below;
+  - the far glass wall tinted by the orb's own colour.
+
+  It draws in body and shell passes, so a real 3D helix sits inside the glass.
+- **The rack (D165).** Finished orbs float onto a MIDI clip or a new track, or go into a synth
+  rack. The rack always keeps free places for the producer's own samples, and grows a row when
+  only two are left. Its MIDI clip has one row per place.
+- **Athanor's materials.** Watercolour and paper shader materials, hand-inked strokes, original
+  procedural runes, and cellular automata in the vials (D105).
+
+Learning, lineage, routes v2 and the rack are prototype state (tagged NEW where drawn). Phase 2
+makes each one a device parameter or project state.
 
 To reproduce:
 
@@ -62,7 +83,7 @@ python3 -I scripts/specimen_showcase.py
 
 ## Specimen redesign: phase 1, the three directions (D158, D159)
 
-**Outcome (D164):** Athanor is the direction and is carried on in phase 1b above. Greenhouse is dropped. Observatory lends its information density to Athanor's genome screen and its clear routing to the network.
+**Outcome (D164):** all three looks stay in development; phase 1b above reworks them from Jorik's feedback.
 
 Three design directions for the Specimen synth, five screens each. To answer, give a direction and
 screen, e.g. **"1B, 2A, 3A, 4C, 5B"** (screen number + direction letter). You can mix directions

@@ -29,20 +29,40 @@ pub const mix = tk.mix;
 pub const tau = std.math.tau;
 pub const pi = std.math.pi;
 
-pub const screens = [_][]const u8{ "1 Genome", "2 Helix", "3 Network", "4 Brew & learn", "5 Orb journey", "6 Rack" };
+pub const screens = [_][]const u8{ "1 Genome", "2 Helix", "3 Network", "4 Learn", "5 Orb journey", "6 Rack" };
 pub const n_screen = screens.len;
 
-/// `v.lab.proto`: 0 = off, else 1 + screen.
+/// The three looks (D164: all stay in development).
+pub const looks = [_][]const u8{ "A  Observatory", "B  Greenhouse", "C  Athanor" };
+pub const n_look = looks.len;
+
+/// `v.lab.proto`: 0 = off, else 1 + look * 8 + screen.
+pub fn encode(look: usize, scr: usize) u8 {
+    const l: usize = @min(look, n_look - 1);
+    const s: usize = @min(scr, n_screen - 1);
+    return @intCast(1 + l * 8 + s);
+}
 pub fn screenOf(p: u8) usize {
     return @min(n_screen - 1, (p - 1) % 8);
 }
+pub fn lookOf(p: u8) usize {
+    return @min(n_look - 1, (p - 1) / 8);
+}
 
-/// Reads `TDAW_SPECIMEN_PROTO` ("1" … "6"; a leading letter, e.g. "C3", is ignored) once.
+/// Reads `TDAW_SPECIMEN_PROTO` ("A1" … "C6"; a bare digit means Athanor) once.
 pub fn fromEnv() u8 {
     const raw = std.c.getenv("TDAW_SPECIMEN_PROTO") orelse return 0;
     const s = std.mem.span(raw);
-    for (s) |ch| if (ch >= '1' and ch <= '6') return 1 + (ch - '1');
-    return if (s.len > 0) 1 else 0;
+    if (s.len == 0) return 0;
+    var look: usize = 2;
+    var scr: usize = 0;
+    for (s) |ch| switch (ch) {
+        'A'...'C' => look = ch - 'A',
+        'a'...'c' => look = ch - 'a',
+        '1'...'6' => scr = ch - '1',
+        else => {},
+    };
+    return encode(look, scr);
 }
 
 // ------------------------------------------------------------------ prototype play state
@@ -52,6 +72,7 @@ pub fn fromEnv() u8 {
 
 /// Clickable ids (the low byte of the `.proto` Lab hit code).
 pub const Id = struct {
+    pub const look0: u8 = 248; // 248..250: the look
     pub const vial0: u8 = 8; // 8..19: select gene k
     pub const seal0: u8 = 20; // 20..31: toggle the (prototype) seal on gene k
     pub const route0: u8 = 32; // 32..151: route cell src * 12 + gene
@@ -434,8 +455,10 @@ pub fn rungS(k: usize, n: usize) f32 {
 
 pub const strip_h: f32 = 28;
 
+/// Screen chip `k` (0..5), or look chip `n_screen + l`.
 pub fn chipRect(r: Rect, k: usize) Rect {
-    return .{ .x = r.x + 220 + fi(k) * 112, .y = r.y + 5, .w = 106, .h = 18 };
+    if (k >= n_screen) return .{ .x = r.x + 150 + fi(k - n_screen) * 104, .y = r.y + 5, .w = 98, .h = 18 };
+    return .{ .x = r.x + 150 + 3 * 104 + 14 + fi(k) * 98, .y = r.y + 5, .w = 92, .h = 18 };
 }
 
 /// A clickable prototype node (recorded for the MCP tree).
@@ -449,7 +472,19 @@ fn drawStrip(c: *const Ctx, full: Rect, cur: u8) void {
     const e = c.e;
     e.rect(.{ .x = full.x, .y = full.y, .w = full.w, .h = strip_h }, hex("#120c09"), 0, full);
     e.rect(.{ .x = full.x, .y = full.y + strip_h - 1, .w = full.w, .h = 1 }, hex("#5a3f2a"), 0, full);
-    e.text(.xs_medium, "ATHANOR  ·  SPECIMEN STUDY 1b", full.x + 10, full.y + 18, hex("#f0d9a8"), full);
+    e.text(.xs_medium, "SPECIMEN STUDY 1b", full.x + 10, full.y + 18, hex("#f0d9a8"), full);
+    for (0..n_look) |l| {
+        const cr = chipRect(full, n_screen + l);
+        const on = l == lookOf(cur);
+        const acc = lookAccent(l);
+        e.rect(cr, if (on) alpha(acc, 80) else hex("#1d1510"), 9, full);
+        prim.shape(e, cr, alpha(acc, if (on) 240 else 80), .{ .corner = @splat(.round), .size = @splat(9), .stroke = 1 }, full);
+        e.text(.micro, looks[l], cr.x + (cr.w - e.measure(.micro, looks[l])) / 2, cr.y + 12.5, if (on) hex("#ffffff") else hex("#a8907a"), full);
+        const id: u8 = Id.look0 + @as(u8, @intCast(l));
+        c.v.node(.{ .lab = c.code(id) }, cr, full);
+        c.v.lab.play.nodes[id] = cr;
+        c.v.lab.play.live[id] = true;
+    }
     const s = screenOf(cur);
     for (0..n_screen) |k| {
         const cr = chipRect(full, k);
@@ -470,7 +505,8 @@ fn drawStrip(c: *const Ctx, full: Rect, cur: u8) void {
 pub fn press(v: *View, cur: u8, id: u8, dev: ?*const core.Device) u8 {
     const pl = &v.lab.play;
     switch (id) {
-        0...7 => return 1 + @min(id, n_screen - 1),
+        0...7 => return encode(lookOf(cur), id),
+        Id.look0...Id.look0 + 2 => return encode(id - Id.look0, screenOf(cur)),
         Id.vial0...Id.vial0 + 11 => pl.gene = id - Id.vial0,
         Id.seal0...Id.seal0 + 11 => pl.seals ^= @as(u16, 1) << @intCast(id - Id.seal0),
         Id.route0...Id.route0 + n_src * 12 - 1 => {
@@ -581,7 +617,11 @@ pub fn draw_(v: *View, e: *E, p: *const core.Project, dev: *const core.Device, r
         v.lab.play.seals_init = true;
         v.lab.play.seals = @intCast(G.locksOf(&dev.fx));
     }
-    @import("specimen_proto_c.zig").screen(&c, screenOf(cur));
+    switch (lookOf(cur)) {
+        0 => @import("specimen_proto_a.zig").screen(&c, screenOf(cur)),
+        1 => @import("specimen_proto_b.zig").screen(&c, screenOf(cur)),
+        else => @import("specimen_proto_c.zig").screen(&c, screenOf(cur)),
+    }
     drawStrip(&c, r, cur);
 }
 
@@ -589,6 +629,7 @@ pub fn draw_(v: *View, e: *E, p: *const core.Project, dev: *const core.Device, r
 pub fn nodeName(id: u8) []const u8 {
     return switch (id) {
         0...7 => if (id < n_screen) screens[id] else "screen",
+        Id.look0...Id.look0 + 2 => looks[id - Id.look0],
         Id.vial0...Id.vial0 + 11 => "Gene vial",
         Id.seal0...Id.seal0 + 11 => "Seal (lock)",
         Id.route0...Id.route0 + n_src * 12 - 1 => "Route",
@@ -605,6 +646,14 @@ pub fn nodeName(id: u8) []const u8 {
         Id.prev => "Previous step",
         Id.note0...Id.note0 + 11 => "Note medallion",
         else => "node",
+    };
+}
+
+pub fn lookAccent(l: usize) Rgba {
+    return switch (l) {
+        0 => hex("#4fe3ff"),
+        1 => hex("#b4ff39"),
+        else => hex("#e0b860"),
     };
 }
 
@@ -980,4 +1029,102 @@ test "D164 prototype: the brew walks the real branch directions and stays on the
     const d0 = @abs(before[0] - target[0]) + @abs(before[1] - target[1]);
     const d1 = @abs(after[0] - target[0]) + @abs(after[1] - target[1]);
     try std.testing.expect(d1 < d0);
+}
+
+// ------------------------------------------------------------------ the rack (D165), any look
+
+pub const RackTheme = struct {
+    panel: *const fn (c: *const Ctx, r: Rect, title: []const u8) void,
+    cabinet: Rgba,
+    socket: Rgba,
+    ink: Rgba,
+    dim: Rgba,
+    on_cab: Rgba,
+    accent: Rgba,
+    /// Orb liquid colours for rack contents 1..8.
+    cols: [9]Rgba,
+};
+pub const rack_names = [_][]const u8{ "", "this Specimen", "F3", "F5", "kick.wav", "pad sample", "F1", "F4", "F2" };
+
+/// Finished orbs sit in a synth rack that keeps places free for the producer's own samples; a
+/// click on a free place drops the next bottle there (`Id.slot0 + i`).
+pub fn rackScreen(c: *const Ctx, th: RackTheme) void {
+    const r = c.r;
+    var nb: [96]u8 = undefined;
+    const pl = &c.v.lab.play;
+    text(c, .xl, "The rack", r.x + 24, r.y + 34, th.on_cab);
+    text(c, .sm, "finished orbs land in a synth rack that always keeps places free for your own samples  ·  click a free place", r.x + 28 + c.e.measure(.xl, "The rack") + 12, r.y + 33, th.dim);
+    const K = rect(r.x + r.w * 0.22, r.y + 60, r.w * 0.56, r.h * 0.56);
+    prim.shape(c.e, K, th.cabinet, .{ .corner = @splat(.round), .size = @splat(16), .material = .gradient, .mat = 0.4, .glow = 8 }, c.r);
+    prim.shape(c.e, K.inset(10), alpha(th.accent, 90), .{ .corner = @splat(.round), .size = @splat(12), .stroke = 1 }, c.r);
+    var free: usize = 0;
+    for (pl.rack) |s| {
+        if (s == 0) free += 1;
+    }
+    for (0..8) |i| {
+        const sx = K.x + 20 + (K.w - 40) * (fi(i % 4) + 0.5) / 4;
+        const sy = K.y + 24 + (K.h - 56) * (fi(i / 4) + 0.5) / 2;
+        const rad = @min((K.w - 40) / 4, (K.h - 56) / 2) * 0.25;
+        prim.shape(c.e, rect(sx - rad * 1.15, sy + rad * 0.45 - rad * 1.15, rad * 2.3, rad * 2.3), th.socket, .{ .corner = @splat(.round), .size = @splat(rad * 1.15), .material = .gradient, .mat = -0.6 }, c.r);
+        const slot = pl.rack[i];
+        if (slot != 0) {
+            const sample = slot == 4 or slot == 5;
+            orb3d(c, sx, sy, rad, .{ .col = th.cols[slot], .level = if (sample) 0.7 else 0.55, .helix = !sample, .bubbles = if (sample) 0.1 else 0.4, .shadow = true });
+            textC(c, .micro, rack_names[slot], sx, sy + rad * 1.75, th.on_cab);
+            textC(c, .micro, fmt(&nb, "plays on {s}1", .{note_names[i]}), sx, sy + rad * 1.75 + 13, th.dim);
+        } else {
+            dashedRing(c, sx, sy, rad, 1.5, alpha(th.on_cab, 200), 18);
+            textC(c, .micro, "free", sx, sy + 3, th.on_cab);
+            textC(c, .micro, "drop a sample", sx, sy + rad * 1.75, th.dim);
+        }
+        if (pl.rack_sel == i) ring(c, sx, sy, rad * 1.42, 2, th.accent);
+        hot(c, Id.slot0 + @as(u8, @intCast(i)), rect(sx - rad * 1.4, sy - rad * 1.4, rad * 2.8, rad * 2.8 + 26));
+    }
+    textC(c, .micro, fmt(&nb, "{d} places free  ·  a new row appears when only two are left", .{free}), K.x + K.w / 2, K.y + K.h - 10, th.on_cab);
+    const L = rect(r.x + 24, r.y + 60, r.w * 0.22 - 40, r.h * 0.56);
+    th.panel(c, L, "Bottles waiting");
+    const fnum = [_]usize{ 1, 4, 2 };
+    for (0..3) |i| {
+        const y = L.y + 60 + fi(i) * (L.h - 80) / 3;
+        orb3d(c, L.x + 50, y + 20, 22, .{ .col = th.cols[6 + i], .level = 0.6, .shadow = true });
+        text(c, .xs_medium, fmt(&nb, "F{d}", .{fnum[i]}), L.x + 86, y + 18, th.ink);
+        text(c, .micro, if (pl.pick % 3 == i) "next into the rack" else "waiting", L.x + 86, y + 32, th.dim);
+    }
+    const R = rect(r.x + r.w * 0.78 + 16, r.y + 60, r.w * 0.22 - 40, r.h * 0.56);
+    th.panel(c, R, "What it is");
+    const lines = [_][]const u8{ "a synth rack of Specimens", "and samples, one per key", "", "an orb keeps its genome:", "double-click it to open it", "in the Lab again", "", "free places take any", "sample you drag in", "", "every place is project", "state: undo, save, collab" };
+    for (lines, 0..) |ln, i| text(c, .micro, ln, R.x + 16, R.y + 48 + fi(i) * 15, th.ink);
+    const Mc = rect(r.x + 24, K.y + K.h + 16, r.w - 48, r.y + r.h - (K.y + K.h + 16) - 20);
+    th.panel(c, Mc, "The rack's MIDI clip  (each row is a rack place)");
+    const rh = (Mc.h - 44) / 8;
+    for (0..8) |i| {
+        const y = Mc.y + 34 + fi(i) * rh;
+        const slot = pl.rack[i];
+        text(c, .micro, if (slot != 0) rack_names[slot] else "(free)", Mc.x + 16, y + rh / 2 + 3.5, if (slot != 0) th.ink else th.dim);
+        c.e.rect(rect(Mc.x + 120, y + rh, Mc.w - 136, 1), alpha(th.ink, 40), 0, c.r);
+        if (slot == 0) continue;
+        var h = hash(i * 31 + 7);
+        var x = Mc.x + 124;
+        while (x < Mc.x + Mc.w - 30) : (x += 26) {
+            h = hash(h);
+            if (unit(h) < 0.45) c.e.rect(rect(x, y + 2, 20, rh - 4), alpha(th.cols[slot], 210), 3, c.r);
+        }
+    }
+}
+
+/// Journey step buttons shared by the looks (`Id.prev` / `Id.next`).
+pub fn stepButtons(c: *const Ctx, x: f32, y: f32, col: Rgba, txt: Rgba) void {
+    const b = [_]struct { s: []const u8, id: u8, dx: f32 }{ .{ .s = "Back", .id = Id.prev, .dx = 0 }, .{ .s = "Next", .id = Id.next, .dx = 96 } };
+    for (b) |q| {
+        const r = rect(x + q.dx, y, 90, 24);
+        c.e.rect(r, alpha(col, if (q.id == Id.next) 200 else 70), 12, c.r);
+        prim.shape(c.e, r, col, .{ .corner = @splat(.round), .size = @splat(12), .stroke = 1 }, c.r);
+        textC(c, .micro, q.s, r.x + r.w / 2, r.y + 15.5, txt);
+        hot(c, q.id, r);
+    }
+}
+
+/// The prototype's lock state for gene `k` (starts as the device's locks; seals toggle it).
+pub fn sealedK(c: *const Ctx, k: usize) bool {
+    return (c.v.lab.play.seals >> @intCast(k)) & 1 != 0;
 }

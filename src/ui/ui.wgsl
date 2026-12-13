@@ -430,7 +430,8 @@ fn sphereFrag(in: VOut) -> vec4f {
     // the back wall of the glass, seen through: dark, warm, lit at the bottom by the liquid
     // the far wall: the workshop seen through glass, dim and warm, a soft refracted window
     let bw = (v - vec2f(0.30, -0.35)) / vec2f(0.34, 0.24);
-    let back = mix(vec3f(0.20, 0.14, 0.10), vec3f(0.06, 0.045, 0.04), rr) + vec3f(0.35, 0.30, 0.24) * clamp(1.0 - length(bw), 0.0, 1.0) * 0.6;
+    let wall = mix(vec3f(0.20, 0.14, 0.10), col * 0.55 + vec3f(0.10, 0.10, 0.10), 0.6);
+    let back = mix(wall, wall * 0.3, rr) + vec3f(0.35, 0.30, 0.24) * clamp(1.0 - length(bw), 0.0, 1.0) * 0.6;
     acc = vec4f(back * 0.62, 0.62);
     // refraction: the interior is seen pulled toward the centre near the rim
     let vi = v * (1.0 - 0.16 * (1.0 - z));
