@@ -1897,6 +1897,7 @@ pub const App = struct {
         return .{
             .peers = app.ui_peers.items,
             .sharing = true,
+            .guest = s.joined, // D177 J3: "Leave" for a guest, "Stop sharing" for the host
             .ticket = app.ticket,
             .link = switch (lk.state) {
                 .none => .none,

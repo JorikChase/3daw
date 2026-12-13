@@ -813,6 +813,8 @@ pub const ChatLine = struct { name: []const u8, color: u8 = 0, mine: bool = fals
 pub const Presence = struct {
     peers: []const Peer = &.{},
     sharing: bool = false,
+    /// D177 J3: this user joined someone else's session (a guest); else they started sharing.
+    guest: bool = false,
     /// Ticket for the Share dialog once the app created it.
     ticket: ?[]const u8 = null,
     // ---- collab polish

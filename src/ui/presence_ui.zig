@@ -452,7 +452,8 @@ pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
             k.end();
             k.leaf(.{ .w = .grow });
             wg.button(k, t, vw.LK.Opts{ .id = "dialog.collab.chat", .tag = .chat_button, .role = "button", .name = "Chat", .actions = "[\"click\"]", .w = .fixed, .wv = 64, .h = .fixed, .hv = 26 }, "Chat", false, t.accent);
-            btn(k, t, "dialog.share.stop", .dialog_stop, "Leave", "", false);
+            // D177 J3: the host stops sharing; a guest leaves the host's session
+            btn(k, t, "dialog.share.stop", .dialog_stop, if (v.presence.guest) "Leave" else "Stop sharing", "", false);
             btn(k, t, "dialog.share.copy", .dialog_copy, "Copy code", "", false);
         } else {
             heading(k, t, "Share this project");

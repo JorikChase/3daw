@@ -3705,3 +3705,20 @@ test "live gaps: warp markers — double-click adds, drag stretches (snapped), d
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
 }
+
+test "D177 J3: the Collaborate popup offers the host \"Stop sharing\", a guest \"Leave\"" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    f.v.dialog = .collab;
+    inline for (.{ false, true }) |guest| {
+        const reqs = f.v.update(&f.p, .{}, .{ .sharing = true, .guest = guest });
+        _ = reqs;
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try f.v.writeTree(&aw.writer, &f.p, .{});
+        const at = std.mem.indexOf(u8, aw.written(), "\"dialog.share.stop\"") orelse return error.TestUnexpectedResult;
+        const want = if (guest) "\"name\":\"Leave\"" else "\"name\":\"Stop sharing\"";
+        try testing.expect(std.mem.indexOf(u8, aw.written()[at..][0..200], want) != null);
+    }
+}
