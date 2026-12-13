@@ -1,0 +1,826 @@
+[
+ {
+  "n": "0",
+  "name": "Current (Classic)",
+  "rows": [
+   {
+    "group": "body",
+    "pair": "text.primary on bg.app",
+    "value": 9.17,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.panel",
+    "value": 7.03,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on area.header",
+    "value": 6.33,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.raised",
+    "value": 5.49,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on device.body",
+    "value": 6.33,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.inset",
+    "value": 10.49,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on bg.app",
+    "value": 6.37,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.panel",
+    "value": 4.88,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on area.header",
+    "value": 4.39,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": false
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.raised",
+    "value": 3.81,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": false
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on device.body",
+    "value": 4.39,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": false
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.inset",
+    "value": 7.28,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.inset (note placeholder)",
+    "value": 4.56,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.panel",
+    "value": 3.06,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": false
+   },
+   {
+    "group": "key off",
+    "pair": "control.text on surface.hover (unlit key)",
+    "value": 4.57,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "text.on.accent on accent (lit key)",
+    "value": 9.26,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "lit key is dark text on a saturated fill",
+    "value": "yes",
+    "need": "no",
+    "unit": "",
+    "pass": false
+   },
+   {
+    "group": "off≠dis",
+    "pair": "ΔL* control.text vs text.dim (unlit vs disabled)",
+    "value": 26.2,
+    "need": 30,
+    "unit": "",
+    "pass": false
+   },
+   {
+    "group": "on≠off",
+    "pair": "accent vs surface.hover (lit vs unlit fill)",
+    "value": 3.72,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on bg.app",
+    "value": 7.47,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on surface.raised",
+    "value": 4.47,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.play on surface.raised",
+    "value": 4.87,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.record on surface.raised",
+    "value": 2.82,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": false
+   },
+   {
+    "group": "focus",
+    "pair": "focus.ring on surface.panel",
+    "value": 11.94,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "clips",
+    "pair": "clip name ink, worst clip (#5c6570)",
+    "value": 3.48,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": false
+   }
+  ]
+ },
+ {
+  "n": "1",
+  "name": "Palette 1 · Mono",
+  "rows": [
+   {
+    "group": "body",
+    "pair": "text.primary on bg.app",
+    "value": 16.6,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.panel",
+    "value": 14.72,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on area.header",
+    "value": 13.34,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.raised",
+    "value": 12.47,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on device.body",
+    "value": 13.52,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.inset",
+    "value": 17.58,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on bg.app",
+    "value": 10.43,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.panel",
+    "value": 9.25,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on area.header",
+    "value": 8.39,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.raised",
+    "value": 7.84,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on device.body",
+    "value": 8.5,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.inset",
+    "value": 11.05,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.inset (note placeholder)",
+    "value": 6.01,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.panel",
+    "value": 5.03,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key off",
+    "pair": "control.text on surface.hover (unlit key)",
+    "value": 10.16,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "text.on.accent on accent (lit key)",
+    "value": 17.56,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "lit key is dark text on a saturated fill",
+    "value": "no",
+    "need": "no",
+    "unit": "",
+    "pass": true
+   },
+   {
+    "group": "off≠dis",
+    "pair": "ΔL* control.text vs text.dim (unlit vs disabled)",
+    "value": 36.47,
+    "need": 30,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "group": "on≠off",
+    "pair": "accent vs surface.hover (lit vs unlit fill)",
+    "value": 10.15,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on bg.app",
+    "value": 16.58,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on surface.raised",
+    "value": 12.46,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.play on surface.raised",
+    "value": 7.83,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.record on surface.raised",
+    "value": 4.24,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "focus",
+    "pair": "focus.ring on surface.panel",
+    "value": 16.48,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "clips",
+    "pair": "clip name ink, worst clip (#5c6570)",
+    "value": 5.28,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   }
+  ]
+ },
+ {
+  "n": "2",
+  "name": "Palette 2 · Signal",
+  "rows": [
+   {
+    "group": "body",
+    "pair": "text.primary on bg.app",
+    "value": 15.32,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.panel",
+    "value": 12.85,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on area.header",
+    "value": 11.46,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.raised",
+    "value": 10.64,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on device.body",
+    "value": 11.63,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.inset",
+    "value": 17.03,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on bg.app",
+    "value": 10.09,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.panel",
+    "value": 8.46,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on area.header",
+    "value": 7.55,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.raised",
+    "value": 7.01,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on device.body",
+    "value": 7.66,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.inset",
+    "value": 11.22,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.inset (note placeholder)",
+    "value": 6.36,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.panel",
+    "value": 4.8,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key off",
+    "pair": "control.text on surface.hover (unlit key)",
+    "value": 8.29,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "text.on.accent on accent (lit key)",
+    "value": 8.1,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "lit key is dark text on a saturated fill",
+    "value": "no",
+    "need": "no",
+    "unit": "",
+    "pass": true
+   },
+   {
+    "group": "off≠dis",
+    "pair": "ΔL* control.text vs text.dim (unlit vs disabled)",
+    "value": 33.99,
+    "need": 30,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "group": "on≠off",
+    "pair": "accent vs surface.hover (lit vs unlit fill)",
+    "value": 3.82,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on bg.app",
+    "value": 7.07,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on surface.raised",
+    "value": 4.91,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.play on surface.raised",
+    "value": 6.55,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.record on surface.raised",
+    "value": 3.63,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "focus",
+    "pair": "focus.ring on surface.panel",
+    "value": 9.23,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "clips",
+    "pair": "clip name ink, worst clip (#5c6570)",
+    "value": 5.38,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   }
+  ]
+ },
+ {
+  "n": "3",
+  "name": "Palette 3 · Ember",
+  "rows": [
+   {
+    "group": "body",
+    "pair": "text.primary on bg.app",
+    "value": 16.9,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.panel",
+    "value": 15.78,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on area.header",
+    "value": 14.96,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.raised",
+    "value": 14.47,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on device.body",
+    "value": 14.96,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "body",
+    "pair": "text.primary on surface.inset",
+    "value": 17.56,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on bg.app",
+    "value": 11.36,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.panel",
+    "value": 10.6,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on area.header",
+    "value": 10.05,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.raised",
+    "value": 9.73,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on device.body",
+    "value": 10.05,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "secondary",
+    "pair": "text.secondary on surface.inset",
+    "value": 11.8,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.inset (note placeholder)",
+    "value": 5.95,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "hint",
+    "pair": "text.dim on surface.panel",
+    "value": 5.35,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key off",
+    "pair": "control.text on surface.hover (unlit key)",
+    "value": 12.72,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "text.on.accent on accent (lit key)",
+    "value": 4.52,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "key on",
+    "pair": "lit key is dark text on a saturated fill",
+    "value": "no",
+    "need": "no",
+    "unit": "",
+    "pass": true
+   },
+   {
+    "group": "off≠dis",
+    "pair": "ΔL* control.text vs text.dim (unlit vs disabled)",
+    "value": 36.6,
+    "need": 30,
+    "unit": "",
+    "pass": true
+   },
+   {
+    "group": "on≠off",
+    "pair": "accent vs surface.hover (lit vs unlit fill)",
+    "value": 3.19,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on bg.app",
+    "value": 4.24,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "accent",
+    "pair": "accent on surface.raised",
+    "value": 3.63,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.play on surface.raised",
+    "value": 8.73,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "state",
+    "pair": "state.record on surface.raised",
+    "value": 4.94,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "focus",
+    "pair": "focus.ring on surface.panel",
+    "value": 10.13,
+    "need": 3.0,
+    "unit": ":1",
+    "pass": true
+   },
+   {
+    "group": "clips",
+    "pair": "clip name ink, worst clip (#5c6570)",
+    "value": 5.22,
+    "need": 4.5,
+    "unit": ":1",
+    "pass": true
+   }
+  ]
+ }
+]

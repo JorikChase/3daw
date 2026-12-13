@@ -677,6 +677,7 @@ pub fn inkOn(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
     }.f;
     const y = 0.2126 * lin(bg, 0) + 0.7152 * lin(bg, 8) + 0.0722 * lin(bg, 16);
     if (y <= 0.18) return t.text_primary;
+    if (t.ink_dark != 0) return t.ink_dark;
     return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(14, 14, 14, 255);
 }
 

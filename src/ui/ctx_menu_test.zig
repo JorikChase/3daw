@@ -702,3 +702,74 @@ test "D130: track header menu — Freeze Track on a normal track; a frozen one o
     };
     try testing.expect(got.?.track_render.op == .unfreeze);
 }
+
+// ------------------------------------------------------------------ D170
+
+test "D170: mid-window the top ring sits close round the pointer, the hub on the press" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    try f.frame();
+    openHeaders(&f, 720, 450);
+    const g = cm.geo(&f.v);
+    const R0 = &g.rings[0];
+    try testing.expect(!R0.arc);
+    try testing.expectEqual(@as(f32, 720), g.c[0]);
+    try testing.expectEqual(@as(f32, 450), g.c[1]);
+    // closer than the pre-D170 fixed ring (92 / 108 pt)
+    try testing.expect(R0.r < cm.topRadius(R0.n));
+    try testing.expect(R0.r >= cm.ring_min);
+    try expectClean(&f, g);
+}
+
+test "D170: at edges and corners the menu stays on the pointer and fans away from the edges, nested branches too" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    cm.setStyle(&f.v, .radial);
+    var arcs: usize = 0;
+    for ([_][2]f32{ .{ 1440, 900 }, .{ 1100, 700 }, .{ 800, 500 } }) |size| {
+        f.v.resize(size[0], size[1], 2);
+        try f.frame();
+        const w = f.v.w;
+        const h = f.v.h;
+        const pts = [_][2]f32{
+            .{ 12, 12 },     .{ w - 12, 12 },    .{ 12, h - 12 },    .{ w - 12, h - 12 },
+            .{ w / 2, 12 },  .{ w / 2, h - 12 }, .{ 12, h / 2 },     .{ w - 12, h / 2 },
+            .{ 90, h / 2 },  .{ w / 2, h - 70 }, .{ w / 2, h / 2 },
+        };
+        for (pts) |pt| {
+            for ([_][]const []const u8{ &.{}, &.{"Track colour"}, &.{ "Customize", "Look" }, &.{ "Customize", "Show" } }) |route| {
+                openHeaders(&f, pt[0], pt[1]);
+                for (route) |l| chooseLabel(&f, l);
+                const g = cm.geo(&f.v);
+                const R0 = &g.rings[0];
+                try testing.expectEqual(@as(u8, @intCast(route.len + 1)), g.n);
+                // the hub stays on the press, give or take keeping its own disc and chip inside
+                try testing.expect(@abs(g.c[0] - pt[0]) <= 50 and @abs(g.c[1] - pt[1]) <= 50);
+                try expectClean(&f, g);
+                if (R0.arc) {
+                    arcs += 1;
+                    // the arc faces away from every edge the press is near
+                    const mx = @cos(R0.mid);
+                    const my = @sin(R0.mid);
+                    if (pt[0] < 100) try testing.expect(mx > 0);
+                    if (pt[0] > w - 100) try testing.expect(mx < 0);
+                    if (pt[1] < 100) try testing.expect(my > 0);
+                    if (pt[1] > h - 100) try testing.expect(my < 0);
+                    // the hub stays on the press wherever its disc fits (only the arc moved)
+                    try testing.expect(@abs(g.c[0] - pt[0]) <= 45 and @abs(g.c[1] - pt[1]) <= 45);
+                }
+                // every leaf is still one outward stroke
+                if (g.n > 1) {
+                    var buf: [cm.max_depth + 2][2]f32 = undefined;
+                    const D = &g.rings[g.n - 1];
+                    const leaves = D.items;
+                    const nl = D.n;
+                    for (leaves[0..nl]) |k| try expectOutward(cm.strokeTo(&f.v, k, &buf));
+                }
+                cm.close(&f.v);
+            }
+        }
+    }
+    try testing.expect(arcs > 20);
+}

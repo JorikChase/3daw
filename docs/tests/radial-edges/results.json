@@ -1,0 +1,1917 @@
+{
+ "part": "radial-edges",
+ "date": "2026-12-13",
+ "passed": 129,
+ "total": 129,
+ "checks": [
+  {
+   "step": "1440×900 top-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 6) hub (48, 26) panel control_bar"
+  },
+  {
+   "step": "1440×900 top-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 36°, r 66 pt; inward normals of the near edges [(1, 0), (0, 1)]"
+  },
+  {
+   "step": "1440×900 top-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 top",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (720, 6) hub (720, 26) panel control_bar"
+  },
+  {
+   "step": "1440×900 top",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 90°, r 58 pt; inward normals of the near edges [(0, 1)]"
+  },
+  {
+   "step": "1440×900 top",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 top-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1434, 6) hub (1392, 26) panel control_bar"
+  },
+  {
+   "step": "1440×900 top-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 144°, r 66 pt; inward normals of the near edges [(-1, 0), (0, 1)]"
+  },
+  {
+   "step": "1440×900 top-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 450) hub (48, 450) panel report_only"
+  },
+  {
+   "step": "1440×900 left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 0°, r 50 pt; inward normals of the near edges [(1, 0)]"
+  },
+  {
+   "step": "1440×900 left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path [], 1 levels, 1 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 middle",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (720, 450) hub (720, 450) panel arrangement"
+  },
+  {
+   "step": "1440×900 middle",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 70 pt (was 92 / 108)"
+  },
+  {
+   "step": "1440×900 middle",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1434, 450) hub (1392, 450) panel headers"
+  },
+  {
+   "step": "1440×900 right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 180°, r 74 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "1440×900 right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 bottom-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 894) hub (48, 851) panel status_bar"
+  },
+  {
+   "step": "1440×900 bottom-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid -31°, r 62 pt; inward normals of the near edges [(1, 0), (0, -1)]"
+  },
+  {
+   "step": "1440×900 bottom-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 bottom",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (720, 894) hub (720, 851) panel status_bar"
+  },
+  {
+   "step": "1440×900 bottom",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 270°, r 62 pt; inward normals of the near edges [(0, -1)]"
+  },
+  {
+   "step": "1440×900 bottom",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 bottom-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1434, 894) hub (1392, 851) panel status_bar"
+  },
+  {
+   "step": "1440×900 bottom-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 211°, r 62 pt; inward normals of the near edges [(-1, 0), (0, -1)]"
+  },
+  {
+   "step": "1440×900 bottom-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 near-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1370, 360) hub (1370, 360) panel headers"
+  },
+  {
+   "step": "1440×900 near-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 180°, r 82 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "1440×900 near-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 near-bottom",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (576, 840) hub (576, 840) panel devices"
+  },
+  {
+   "step": "1440×900 near-bottom",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 270°, r 66 pt; inward normals of the near edges [(0, -1)]"
+  },
+  {
+   "step": "1440×900 near-bottom",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 clip-top-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (267, 119) hub (267, 119) panel clip"
+  },
+  {
+   "step": "1440×900 clip-top-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 90°, r 66 pt; inward normals of the near edges [(0, 1)]"
+  },
+  {
+   "step": "1440×900 clip-top-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Colour'], 2 levels, 25 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 clip-low-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (267, 289) hub (267, 289) panel clip"
+  },
+  {
+   "step": "1440×900 clip-low-left",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 70 pt (was 92 / 108)"
+  },
+  {
+   "step": "1440×900 clip-low-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Colour'], 2 levels, 25 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 header-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1432, 120) hub (1392, 120) panel headers"
+  },
+  {
+   "step": "1440×900 header-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 166°, r 66 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "1440×900 header-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1440×900 harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "step": "1100×700 top-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 6) hub (48, 26) panel control_bar"
+  },
+  {
+   "step": "1100×700 top-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 36°, r 66 pt; inward normals of the near edges [(1, 0), (0, 1)]"
+  },
+  {
+   "step": "1100×700 top-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 top",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (550, 6) hub (550, 26) panel control_bar"
+  },
+  {
+   "step": "1100×700 top",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 90°, r 58 pt; inward normals of the near edges [(0, 1)]"
+  },
+  {
+   "step": "1100×700 top",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 top-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1094, 6) hub (1052, 26) panel control_bar"
+  },
+  {
+   "step": "1100×700 top-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 144°, r 66 pt; inward normals of the near edges [(-1, 0), (0, 1)]"
+  },
+  {
+   "step": "1100×700 top-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 350) hub (48, 350) panel report_only"
+  },
+  {
+   "step": "1100×700 left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 0°, r 50 pt; inward normals of the near edges [(1, 0)]"
+  },
+  {
+   "step": "1100×700 left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path [], 1 levels, 1 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 middle",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (550, 350) hub (550, 350) panel arrangement"
+  },
+  {
+   "step": "1100×700 middle",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 70 pt (was 92 / 108)"
+  },
+  {
+   "step": "1100×700 middle",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1094, 350) hub (1052, 350) panel headers"
+  },
+  {
+   "step": "1100×700 right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 180°, r 74 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "1100×700 right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 bottom-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 694) hub (48, 651) panel status_bar"
+  },
+  {
+   "step": "1100×700 bottom-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid -31°, r 62 pt; inward normals of the near edges [(1, 0), (0, -1)]"
+  },
+  {
+   "step": "1100×700 bottom-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 bottom",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (550, 694) hub (550, 651) panel status_bar"
+  },
+  {
+   "step": "1100×700 bottom",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 270°, r 62 pt; inward normals of the near edges [(0, -1)]"
+  },
+  {
+   "step": "1100×700 bottom",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 bottom-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1094, 694) hub (1052, 651) panel status_bar"
+  },
+  {
+   "step": "1100×700 bottom-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 211°, r 62 pt; inward normals of the near edges [(-1, 0), (0, -1)]"
+  },
+  {
+   "step": "1100×700 bottom-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 near-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1030, 280) hub (1030, 280) panel report_only"
+  },
+  {
+   "step": "1100×700 near-right",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 50 pt (was 92 / 108)"
+  },
+  {
+   "step": "1100×700 near-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path [], 1 levels, 1 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 near-bottom",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (440, 640) hub (440, 640) panel devices"
+  },
+  {
+   "step": "1100×700 near-bottom",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 270°, r 66 pt; inward normals of the near edges [(0, -1)]"
+  },
+  {
+   "step": "1100×700 near-bottom",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 clip-top-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (267, 119) hub (267, 119) panel clip"
+  },
+  {
+   "step": "1100×700 clip-top-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 90°, r 66 pt; inward normals of the near edges [(0, 1)]"
+  },
+  {
+   "step": "1100×700 clip-top-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Colour'], 2 levels, 25 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 clip-low-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (267, 289) hub (267, 289) panel clip"
+  },
+  {
+   "step": "1100×700 clip-low-left",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 70 pt (was 92 / 108)"
+  },
+  {
+   "step": "1100×700 clip-low-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Colour'], 2 levels, 25 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 header-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (1092, 120) hub (1052, 120) panel headers"
+  },
+  {
+   "step": "1100×700 header-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 166°, r 66 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "1100×700 header-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "1100×700 harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "step": "800×560 top-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 6) hub (48, 26) panel control_bar"
+  },
+  {
+   "step": "800×560 top-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 36°, r 66 pt; inward normals of the near edges [(1, 0), (0, 1)]"
+  },
+  {
+   "step": "800×560 top-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 top",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (400, 6) hub (400, 26) panel control_bar"
+  },
+  {
+   "step": "800×560 top",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 90°, r 58 pt; inward normals of the near edges [(0, 1)]"
+  },
+  {
+   "step": "800×560 top",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 top-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (794, 6) hub (752, 26) panel control_bar"
+  },
+  {
+   "step": "800×560 top-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 144°, r 66 pt; inward normals of the near edges [(-1, 0), (0, 1)]"
+  },
+  {
+   "step": "800×560 top-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 13 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 280) hub (48, 280) panel report_only"
+  },
+  {
+   "step": "800×560 left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 0°, r 50 pt; inward normals of the near edges [(1, 0)]"
+  },
+  {
+   "step": "800×560 left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path [], 1 levels, 1 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 middle",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (400, 280) hub (400, 280) panel selection"
+  },
+  {
+   "step": "800×560 middle",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 86 pt (was 92 / 108)"
+  },
+  {
+   "step": "800×560 middle",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 20 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (794, 280) hub (752, 280) panel report_only"
+  },
+  {
+   "step": "800×560 right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 180°, r 50 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "800×560 right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path [], 1 levels, 1 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 bottom-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (6, 554) hub (48, 511) panel status_bar"
+  },
+  {
+   "step": "800×560 bottom-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid -31°, r 62 pt; inward normals of the near edges [(1, 0), (0, -1)]"
+  },
+  {
+   "step": "800×560 bottom-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 bottom",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (400, 554) hub (400, 511) panel status_bar"
+  },
+  {
+   "step": "800×560 bottom",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 270°, r 62 pt; inward normals of the near edges [(0, -1)]"
+  },
+  {
+   "step": "800×560 bottom",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 bottom-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (794, 554) hub (752, 511) panel status_bar"
+  },
+  {
+   "step": "800×560 bottom-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 211°, r 62 pt; inward normals of the near edges [(-1, 0), (0, -1)]"
+  },
+  {
+   "step": "800×560 bottom-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 12 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 near-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (730, 224) hub (730, 224) panel headers"
+  },
+  {
+   "step": "800×560 near-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 180°, r 102 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "800×560 near-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 16 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 near-bottom",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (320, 500) hub (320, 500) panel devices"
+  },
+  {
+   "step": "800×560 near-bottom",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 270°, r 66 pt; inward normals of the near edges [(0, -1)]"
+  },
+  {
+   "step": "800×560 near-bottom",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 15 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 clip-top-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (267, 119) hub (267, 119) panel clip"
+  },
+  {
+   "step": "800×560 clip-top-left",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 90°, r 66 pt; inward normals of the near edges [(0, 1)]"
+  },
+  {
+   "step": "800×560 clip-top-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Colour'], 2 levels, 25 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 clip-low-left",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (267, 289) hub (267, 289) panel selection"
+  },
+  {
+   "step": "800×560 clip-low-left",
+   "id": "ring.closer",
+   "pass": true,
+   "detail": "full ring, r 86 pt (was 92 / 108)"
+  },
+  {
+   "step": "800×560 clip-low-left",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 19 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 header-right",
+   "id": "hub.on_press",
+   "pass": true,
+   "detail": "press (792, 120) hub (752, 120) panel headers"
+  },
+  {
+   "step": "800×560 header-right",
+   "id": "arc.faces_away",
+   "pass": true,
+   "detail": "arc mid 160°, r 90 pt; inward normals of the near edges [(-1, 0)]"
+  },
+  {
+   "step": "800×560 header-right",
+   "id": "nested.inside_and_clear",
+   "pass": true,
+   "detail": "path ['Customize', 'Look'], 3 levels, 16 pills; all inside True; overlaps []"
+  },
+  {
+   "step": "800×560 harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "1440x900-01-window.png",
+  "1440x900-02-top-left.png",
+  "1440x900-03-top.png",
+  "1440x900-04-top-right.png",
+  "1440x900-05-left.png",
+  "1440x900-06-middle.png",
+  "1440x900-07-right.png",
+  "1440x900-08-bottom-left.png",
+  "1440x900-09-bottom.png",
+  "1440x900-10-bottom-right.png",
+  "1440x900-11-near-right.png",
+  "1440x900-12-near-bottom.png",
+  "1440x900-13-clip-top-left.png",
+  "1440x900-14-clip-low-left.png",
+  "1440x900-15-header-right.png",
+  "1100x700-01-window.png",
+  "1100x700-02-top-left.png",
+  "1100x700-03-top.png",
+  "1100x700-04-top-right.png",
+  "1100x700-05-left.png",
+  "1100x700-06-middle.png",
+  "1100x700-07-right.png",
+  "1100x700-08-bottom-left.png",
+  "1100x700-09-bottom.png",
+  "1100x700-10-bottom-right.png",
+  "1100x700-11-near-right.png",
+  "1100x700-12-near-bottom.png",
+  "1100x700-13-clip-top-left.png",
+  "1100x700-14-clip-low-left.png",
+  "1100x700-15-header-right.png",
+  "800x560-01-window.png",
+  "800x560-02-top-left.png",
+  "800x560-03-top.png",
+  "800x560-04-top-right.png",
+  "800x560-05-left.png",
+  "800x560-06-middle.png",
+  "800x560-07-right.png",
+  "800x560-08-bottom-left.png",
+  "800x560-09-bottom.png",
+  "800x560-10-bottom-right.png",
+  "800x560-11-near-right.png",
+  "800x560-12-near-bottom.png",
+  "800x560-13-clip-top-left.png",
+  "800x560-14-clip-low-left.png",
+  "800x560-15-header-right.png"
+ ],
+ "data": {
+  "1440x900": {
+   "top-left": {
+    "press": [
+     6,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 6,
+     "cx": 48,
+     "cy": 26,
+     "r": 66,
+     "arc": true,
+     "mid": 36
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "top": {
+    "press": [
+     720.0,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 720,
+     "y": 6,
+     "cx": 720,
+     "cy": 26,
+     "r": 58,
+     "arc": true,
+     "mid": 90
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "top-right": {
+    "press": [
+     1434,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 1434,
+     "y": 6,
+     "cx": 1392,
+     "cy": 26,
+     "r": 66,
+     "arc": true,
+     "mid": 144
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "left": {
+    "press": [
+     6,
+     450.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "report_only",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 450,
+     "cx": 48,
+     "cy": 450,
+     "r": 50,
+     "arc": true,
+     "mid": 0
+    },
+    "nested": {
+     "path": [],
+     "rings": 1
+    }
+   },
+   "middle": {
+    "press": [
+     720.0,
+     450.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "arrangement",
+     "depth": 0,
+     "rings": 1,
+     "x": 720,
+     "y": 450,
+     "cx": 720,
+     "cy": 450,
+     "r": 70,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "right": {
+    "press": [
+     1434,
+     450.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 1434,
+     "y": 450,
+     "cx": 1392,
+     "cy": 450,
+     "r": 74,
+     "arc": true,
+     "mid": 180
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom-left": {
+    "press": [
+     6,
+     894
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 894,
+     "cx": 48,
+     "cy": 851,
+     "r": 62,
+     "arc": true,
+     "mid": -31
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom": {
+    "press": [
+     720.0,
+     894
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 720,
+     "y": 894,
+     "cx": 720,
+     "cy": 851,
+     "r": 62,
+     "arc": true,
+     "mid": 270
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom-right": {
+    "press": [
+     1434,
+     894
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 1434,
+     "y": 894,
+     "cx": 1392,
+     "cy": 851,
+     "r": 62,
+     "arc": true,
+     "mid": 211
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "near-right": {
+    "press": [
+     1370,
+     360.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 1370,
+     "y": 360,
+     "cx": 1370,
+     "cy": 360,
+     "r": 82,
+     "arc": true,
+     "mid": 180
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "near-bottom": {
+    "press": [
+     576.0,
+     840
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "devices",
+     "depth": 0,
+     "rings": 1,
+     "x": 576,
+     "y": 840,
+     "cx": 576,
+     "cy": 840,
+     "r": 66,
+     "arc": true,
+     "mid": 270
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "clip-top-left": {
+    "press": [
+     267.0,
+     119.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "clip",
+     "depth": 0,
+     "rings": 1,
+     "x": 267,
+     "y": 119,
+     "cx": 267,
+     "cy": 119,
+     "r": 66,
+     "arc": true,
+     "mid": 90
+    },
+    "nested": {
+     "path": [
+      "Colour"
+     ],
+     "rings": 2
+    }
+   },
+   "clip-low-left": {
+    "press": [
+     267.0,
+     288.6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "clip",
+     "depth": 0,
+     "rings": 1,
+     "x": 267,
+     "y": 289,
+     "cx": 267,
+     "cy": 289,
+     "r": 70,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [
+      "Colour"
+     ],
+     "rings": 2
+    }
+   },
+   "header-right": {
+    "press": [
+     1432,
+     120.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 1432,
+     "y": 120,
+     "cx": 1392,
+     "cy": 120,
+     "r": 66,
+     "arc": true,
+     "mid": 166
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "wall_seconds": 12.8,
+   "app_log_tail": "info: 3DAW 74731fc-20261213 starting; macOS 26.6.2; pid 66270\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-66270/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:53899/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  },
+  "1100x700": {
+   "top-left": {
+    "press": [
+     6,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 6,
+     "cx": 48,
+     "cy": 26,
+     "r": 66,
+     "arc": true,
+     "mid": 36
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "top": {
+    "press": [
+     550.0,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 550,
+     "y": 6,
+     "cx": 550,
+     "cy": 26,
+     "r": 58,
+     "arc": true,
+     "mid": 90
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "top-right": {
+    "press": [
+     1094,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 1094,
+     "y": 6,
+     "cx": 1052,
+     "cy": 26,
+     "r": 66,
+     "arc": true,
+     "mid": 144
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "left": {
+    "press": [
+     6,
+     350.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "report_only",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 350,
+     "cx": 48,
+     "cy": 350,
+     "r": 50,
+     "arc": true,
+     "mid": 0
+    },
+    "nested": {
+     "path": [],
+     "rings": 1
+    }
+   },
+   "middle": {
+    "press": [
+     550.0,
+     350.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "arrangement",
+     "depth": 0,
+     "rings": 1,
+     "x": 550,
+     "y": 350,
+     "cx": 550,
+     "cy": 350,
+     "r": 70,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "right": {
+    "press": [
+     1094,
+     350.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 1094,
+     "y": 350,
+     "cx": 1052,
+     "cy": 350,
+     "r": 74,
+     "arc": true,
+     "mid": 180
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom-left": {
+    "press": [
+     6,
+     694
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 694,
+     "cx": 48,
+     "cy": 651,
+     "r": 62,
+     "arc": true,
+     "mid": -31
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom": {
+    "press": [
+     550.0,
+     694
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 550,
+     "y": 694,
+     "cx": 550,
+     "cy": 651,
+     "r": 62,
+     "arc": true,
+     "mid": 270
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom-right": {
+    "press": [
+     1094,
+     694
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 1094,
+     "y": 694,
+     "cx": 1052,
+     "cy": 651,
+     "r": 62,
+     "arc": true,
+     "mid": 211
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "near-right": {
+    "press": [
+     1030,
+     280.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "report_only",
+     "depth": 0,
+     "rings": 1,
+     "x": 1030,
+     "y": 280,
+     "cx": 1030,
+     "cy": 280,
+     "r": 50,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [],
+     "rings": 1
+    }
+   },
+   "near-bottom": {
+    "press": [
+     440.0,
+     640
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "devices",
+     "depth": 0,
+     "rings": 1,
+     "x": 440,
+     "y": 640,
+     "cx": 440,
+     "cy": 640,
+     "r": 66,
+     "arc": true,
+     "mid": 270
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "clip-top-left": {
+    "press": [
+     267.0,
+     119.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "clip",
+     "depth": 0,
+     "rings": 1,
+     "x": 267,
+     "y": 119,
+     "cx": 267,
+     "cy": 119,
+     "r": 66,
+     "arc": true,
+     "mid": 90
+    },
+    "nested": {
+     "path": [
+      "Colour"
+     ],
+     "rings": 2
+    }
+   },
+   "clip-low-left": {
+    "press": [
+     267.0,
+     288.6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "clip",
+     "depth": 0,
+     "rings": 1,
+     "x": 267,
+     "y": 289,
+     "cx": 267,
+     "cy": 289,
+     "r": 70,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [
+      "Colour"
+     ],
+     "rings": 2
+    }
+   },
+   "header-right": {
+    "press": [
+     1092,
+     120.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 1092,
+     "y": 120,
+     "cx": 1052,
+     "cy": 120,
+     "r": 66,
+     "arc": true,
+     "mid": 166
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "wall_seconds": 11.3,
+   "app_log_tail": "info: 3DAW 74731fc-20261213 starting; macOS 26.6.2; pid 66362\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-66362/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:54165/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  },
+  "800x560": {
+   "top-left": {
+    "press": [
+     6,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 6,
+     "cx": 48,
+     "cy": 26,
+     "r": 66,
+     "arc": true,
+     "mid": 36
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "top": {
+    "press": [
+     400.0,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 400,
+     "y": 6,
+     "cx": 400,
+     "cy": 26,
+     "r": 58,
+     "arc": true,
+     "mid": 90
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "top-right": {
+    "press": [
+     794,
+     6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "control_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 794,
+     "y": 6,
+     "cx": 752,
+     "cy": 26,
+     "r": 66,
+     "arc": true,
+     "mid": 144
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "left": {
+    "press": [
+     6,
+     280.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "report_only",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 280,
+     "cx": 48,
+     "cy": 280,
+     "r": 50,
+     "arc": true,
+     "mid": 0
+    },
+    "nested": {
+     "path": [],
+     "rings": 1
+    }
+   },
+   "middle": {
+    "press": [
+     400.0,
+     280.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "selection",
+     "depth": 0,
+     "rings": 1,
+     "x": 400,
+     "y": 280,
+     "cx": 400,
+     "cy": 280,
+     "r": 86,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "right": {
+    "press": [
+     794,
+     280.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "report_only",
+     "depth": 0,
+     "rings": 1,
+     "x": 794,
+     "y": 280,
+     "cx": 752,
+     "cy": 280,
+     "r": 50,
+     "arc": true,
+     "mid": 180
+    },
+    "nested": {
+     "path": [],
+     "rings": 1
+    }
+   },
+   "bottom-left": {
+    "press": [
+     6,
+     554
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 6,
+     "y": 554,
+     "cx": 48,
+     "cy": 511,
+     "r": 62,
+     "arc": true,
+     "mid": -31
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom": {
+    "press": [
+     400.0,
+     554
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 400,
+     "y": 554,
+     "cx": 400,
+     "cy": 511,
+     "r": 62,
+     "arc": true,
+     "mid": 270
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "bottom-right": {
+    "press": [
+     794,
+     554
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "status_bar",
+     "depth": 0,
+     "rings": 1,
+     "x": 794,
+     "y": 554,
+     "cx": 752,
+     "cy": 511,
+     "r": 62,
+     "arc": true,
+     "mid": 211
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "near-right": {
+    "press": [
+     730,
+     224.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 730,
+     "y": 224,
+     "cx": 730,
+     "cy": 224,
+     "r": 102,
+     "arc": true,
+     "mid": 180
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "near-bottom": {
+    "press": [
+     320.0,
+     500
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "devices",
+     "depth": 0,
+     "rings": 1,
+     "x": 320,
+     "y": 500,
+     "cx": 320,
+     "cy": 500,
+     "r": 66,
+     "arc": true,
+     "mid": 270
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "clip-top-left": {
+    "press": [
+     267.0,
+     119.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "clip",
+     "depth": 0,
+     "rings": 1,
+     "x": 267,
+     "y": 119,
+     "cx": 267,
+     "cy": 119,
+     "r": 66,
+     "arc": true,
+     "mid": 90
+    },
+    "nested": {
+     "path": [
+      "Colour"
+     ],
+     "rings": 2
+    }
+   },
+   "clip-low-left": {
+    "press": [
+     267.0,
+     288.6
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "selection",
+     "depth": 0,
+     "rings": 1,
+     "x": 267,
+     "y": 289,
+     "cx": 267,
+     "cy": 289,
+     "r": 86,
+     "arc": false,
+     "mid": 0
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "header-right": {
+    "press": [
+     792,
+     120.0
+    ],
+    "top": {
+     "style": "radial",
+     "panel": "headers",
+     "depth": 0,
+     "rings": 1,
+     "x": 792,
+     "y": 120,
+     "cx": 752,
+     "cy": 120,
+     "r": 90,
+     "arc": true,
+     "mid": 160
+    },
+    "nested": {
+     "path": [
+      "Customize",
+      "Look"
+     ],
+     "rings": 3
+    }
+   },
+   "wall_seconds": 10.3,
+   "app_log_tail": "info: 3DAW 74731fc-20261213 starting; macOS 26.6.2; pid 66398\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-66398/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:54422/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  }
+ }
+}

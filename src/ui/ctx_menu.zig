@@ -859,20 +859,27 @@ fn areaOp(v: *View, op: av.Op) void {
 
 pub const row_h: f32 = 20;
 pub const list_w: f32 = 184;
+/// D170: the top ring starts this close to the centre and grows (4 pt steps) only until its
+/// pills clear each other and the hub; `ring_r` is the old fixed radius, kept as the cap the
+/// list-style fallback for a tiny window uses.
+pub const ring_min: f32 = 50;
 pub const ring_r: f32 = 92;
 pub const dead_r: f32 = 22;
 const pill_h: f32 = 22;
+/// The level-name chip under the hub: half its width (as laid out) and its height.
+const chip_hw: f32 = 44;
+const chip_h: f32 = 19;
 /// Branches (after the seed-garden synth's path menu): the children of the item a stroke has
 /// reached grow out of that item, centred on the direction the stroke came in, `branch_r` long
 /// (longer only when they need the room), spread no wider than `max_spread`, ideally
 /// `branch_gap` apart. A choice is one stroke outwards; there is no ring to hop round.
-pub const branch_r: f32 = 76;
+pub const branch_r: f32 = 60;
 pub const max_spread: f32 = 150.0 * std.math.pi / 180.0;
 pub const branch_gap: f32 = 0.5;
 /// A stroke takes a branch once it is `pick_k` × the branch length out from the fork, and steps
 /// back a level when it returns within `back_r` of the fork before.
 pub const pick_k: f32 = 0.72;
-pub const back_r: f32 = 34;
+pub const back_r: f32 = 30;
 /// A colour item is drawn as a swatch dot this wide, not a labelled pill.
 pub const swatch_d: f32 = 20;
 /// Window margin every ring keeps.
@@ -905,7 +912,8 @@ pub fn itemRect(v: *const View, d: u8, idx: usize) Rect {
     return .{ .x = r.x + 2, .y = r.y + 4 + @as(f32, @floatFromInt(idx)) * row_h, .w = r.w - 4, .h = row_h };
 }
 
-/// Ring 0's radius for `n` top-level items.
+/// Ring 0's radius for `n` top-level items when the window is too small for anything better
+/// (the pre-D170 fixed ring, used only by the clamped fallback).
 pub fn topRadius(n: usize) f32 {
     return if (n > 6) ring_r + 16 else ring_r;
 }
@@ -926,12 +934,24 @@ fn itemW(v: *const View, it: *const Item) f32 {
     return @round(v.emitter(&.{}).measure(.xs_medium, it.text())) + 38; // check dot + text + arrow
 }
 
-/// Radial: the centre, kept inside the window so the whole top ring is reachable (deeper rings
-/// turn instead, `placeBranches`). Only the top level counts, so the centre never moves while
-/// sub-levels grow.
+/// Radial: the centre (the hub). D170: it stays on the press point; only the hub disc and its
+/// name chip are kept inside the window. Near an edge the top level lays out on an arc facing
+/// away from it instead of the whole menu moving off the pointer (`placeTop`).
 pub fn centre(v: *const View) [2]f32 {
-    // the margin is the ring plus its widest pill: side pills grow outwards from the ring, so a
-    // fixed ring + 80 let a long label ("Add MIDI track") run past the window edge (polish-2)
+    var g: Geo = undefined;
+    geometry(v, &g);
+    return g.c;
+}
+
+fn hubCentre(v: *const View) [2]f32 {
+    const mx = chip_hw + margin;
+    const top = dead_r + margin;
+    const bot = dead_r + chip_h + 4 + margin;
+    return .{ std.math.clamp(v.ctx.x, mx, @max(mx, v.w - mx)), std.math.clamp(v.ctx.y, top, @max(top, v.h - bot)) };
+}
+
+/// The pre-D170 centre: moved inwards until the whole fixed ring fits (the tiny-window fallback).
+fn clampedCentre(v: *const View) [2]f32 {
     const s = &v.ctx;
     var buf: [max_items]u8 = undefined;
     const kids = children(s, nil, &buf);
@@ -943,7 +963,8 @@ pub fn centre(v: *const View) [2]f32 {
     return .{ std.math.clamp(v.ctx.x, mx, @max(mx, v.w - mx)), std.math.clamp(v.ctx.y, my, @max(my, v.h - my)) };
 }
 
-/// Radial: angle of top-level slot `k` of `n` (the first at the top, clockwise), radians.
+/// Radial: angle of top-level slot `k` of `n` on the full ring (the first at the top,
+/// clockwise), radians.
 pub fn slotAngle(k: usize, n: usize) f32 {
     return -std.math.pi / 2.0 + @as(f32, @floatFromInt(k)) * 2 * std.math.pi / @as(f32, @floatFromInt(@max(n, 1)));
 }
@@ -959,10 +980,13 @@ pub fn rectAt(c: [2]f32, a: f32, r: f32, w: f32, swatch: bool) Rect {
     return .{ .x = @round(x), .y = @round(py - pill_h / 2), .w = w, .h = pill_h };
 }
 
-/// Radial: the pill of top-level slot `k` of `n`.
+/// Radial: the pill of top-level slot `k` of `n` (as laid out for the open menu).
 pub fn pillRect(v: *const View, label: []const u8, k: usize, n: usize) Rect {
-    const w = @round(v.emitter(&.{}).measure(.xs_medium, label)) + 38;
-    return rectAt(centre(v), slotAngle(k, n), topRadius(n), w, false);
+    _ = label;
+    _ = n;
+    var g: Geo = undefined;
+    geometry(v, &g);
+    return g.rings[0].rects[k];
 }
 
 /// One level of the radial: the top level round the centre, or the branches growing out of the
@@ -989,6 +1013,9 @@ pub const Ring = struct {
     turn: f32 = 0,
     /// Off-path items a deeper level had to grow over: not drawn, not hit (bit j = slot j).
     hidden: u64 = 0,
+    /// D170, the top level only: laid out on an arc facing away from the nearest window edges
+    /// (`mid` ± `half`) instead of a full ring.
+    arc: bool = false,
 
     pub fn shown(R: *const Ring, j: usize) bool {
         return R.hidden & (@as(u64, 1) << @intCast(j)) == 0;
@@ -1016,6 +1043,13 @@ pub const Geo = struct {
 
 fn overlaps(a: Rect, b: Rect, pad: f32) bool {
     return a.x < b.x + b.w + pad and b.x < a.x + a.w + pad and a.y < b.y + b.h + pad and b.y < a.y + a.h + pad;
+}
+
+/// Whether `r` covers the centre disc or the level-name chip under it.
+fn onHub(c: [2]f32, r: Rect) bool {
+    const disc = Rect{ .x = c[0] - dead_r, .y = c[1] - dead_r, .w = 2 * dead_r, .h = 2 * dead_r };
+    const chip = Rect{ .x = c[0] - chip_hw, .y = c[1] + dead_r + 3, .w = 2 * chip_hw, .h = chip_h };
+    return overlaps(r, disc, 3) or overlaps(r, chip, 2);
 }
 
 fn overflow(r: Rect, w: f32, h: f32) f32 {
@@ -1063,6 +1097,9 @@ pub fn fanAngles(c: [2]f32, r: f32, mid: f32, ws: []const f32, sw: []const bool,
         while (a > out[lo] - std.math.pi and overlaps(prev, rectAt(c, a, r, ws[lo - 1], sw[lo - 1]), pad)) a -= inc;
         out[lo - 1] = a;
     }
+    // centred on `mid` (axis-aligned rects pack a little unevenly off the axes)
+    const sh = mid - (out[0] + out[n - 1]) / 2;
+    for (out[0..n]) |*a| a.* += sh;
     // spread to the preferred gap
     const span = out[n - 1] - out[0];
     if (span > 0 and span < min_span) {
@@ -1083,10 +1120,8 @@ fn fit(g: *const Geo, path: []const u8, d: usize, o: [2]f32, r: f32, ang: []cons
         rects[j] = rectAt(o, a, r, ws[j], sw[j]);
         f.out += overflow(rects[j], w, h);
     }
-    // the centre disc and the level-name chip under it
-    const hub = Rect{ .x = g.c[0] - dead_r - 40, .y = g.c[1] - dead_r, .w = 2 * dead_r + 80, .h = 2 * dead_r + 22 };
     for (rects[0..ang.len], 0..) |a, i| {
-        if (overlaps(a, hub, 0)) f.clash += 1;
+        if (onHub(g.c, a)) f.clash += 1;
         for (rects[i + 1 .. ang.len]) |b| f.clash += @intFromBool(overlaps(a, b, 1));
         for (g.rings[0..d], 0..) |*R, dd| for (R.rects[0..R.n], 0..) |b, j| {
             if (!overlaps(a, b, 2)) continue;
@@ -1149,21 +1184,139 @@ fn placeBranches(g: *Geo, path: []const u8, d: usize, dir: f32, ws: []const f32,
     R.gap = if (n > 1) (ang[n - 1] - ang[0]) / @as(f32, @floatFromInt(n - 1)) else 0.8;
 }
 
+/// How far past its pill a top-level item with sub-levels needs room for its branches (D170:
+/// "when the branches would touch the edge (or their children)").
+const branch_room: f32 = branch_r + 14;
+
+/// The full ring's angles for `n` items, or `n` angles packed then spread over `mid` ± `half`.
+fn topAngles(c: [2]f32, r: f32, arc: bool, mid: f32, half: f32, ws: []const f32, sw: []const bool, out: []f32) bool {
+    const n = ws.len;
+    if (!arc) {
+        for (0..n) |j| out[j] = slotAngle(j, n);
+        return true;
+    }
+    fanAngles(c, r, mid, ws, sw, 2 * half, out[0..n]);
+    return n < 2 or out[n - 1] - out[0] <= 2 * half + 0.001;
+}
+
+/// Whether the top level at radius `r`, angles `ang`, is clean: no pill covers another or the
+/// hub, every pill is inside the window and (with `subs`) every direction keeps `branch_room`.
+fn topClean(c: [2]f32, r: f32, ang: []const f32, ws: []const f32, sw: []const bool, subs: bool, w: f32, h: f32, rects: []Rect) bool {
+    for (ang, 0..) |a, j| {
+        rects[j] = rectAt(c, a, r, ws[j], sw[j]);
+        if (overflow(rects[j], w, h) > 0 or onHub(c, rects[j])) return false;
+        if (subs and !reachIn(c, a, r, w, h)) return false;
+        for (rects[0..j]) |o| if (overlaps(rects[j], o, 2)) return false;
+    }
+    return true;
+}
+
+/// A branch growing out at angle `a` from radius `r` stays inside the window.
+fn reachIn(c: [2]f32, a: f32, r: f32, w: f32, h: f32) bool {
+    const q = polar(c, a, r + branch_room);
+    return q[0] >= margin and q[0] <= w - margin and q[1] >= margin and q[1] <= h - margin;
+}
+
+/// D170: the top level as close round the hub as its pills allow. A full ring when it (and the
+/// room its branches need) fits the window; else an arc over the directions facing away from
+/// the nearest edges, the widest such run at the smallest radius that packs every pill.
+/// Returns false when no clean layout exists (a tiny window).
+fn placeTop(g: *Geo, ws: []const f32, sw: []const bool, subs: bool, w: f32, h: f32) bool {
+    const R = &g.rings[0];
+    const c = g.c;
+    const n = ws.len;
+    if (n == 0) return true;
+    var wmax: f32 = 0;
+    for (ws) |x| wmax = @max(wmax, x);
+    const samples = 180;
+    const da = 2 * std.math.pi / @as(f32, samples);
+    var r: f32 = ring_min;
+    while (r <= 300) : (r += 4) {
+        // 1. the full ring
+        if (topAngles(c, r, false, 0, std.math.pi, ws, sw, R.ang[0..n]) and topClean(c, r, R.ang[0..n], ws, sw, subs, w, h, R.rects[0..n])) {
+            R.r = r;
+            R.arc = false;
+            R.mid = 0;
+            R.half = std.math.pi;
+            R.gap = 2 * std.math.pi / @as(f32, @floatFromInt(n));
+            return true;
+        }
+        // the full ring's pills only clash (no edge in the way): grow it
+        var ok: [samples]bool = undefined;
+        var all = true;
+        for (0..samples) |i| {
+            const a = -std.math.pi + @as(f32, @floatFromInt(i)) * da;
+            const pr = rectAt(c, a, r, wmax, false);
+            ok[i] = overflow(pr, w, h) == 0 and (!subs or reachIn(c, a, r, w, h));
+            all = all and ok[i];
+        }
+        if (all) continue;
+        // 2. the longest run of free directions (circular)
+        var best_len: usize = 0;
+        var best_start: usize = 0;
+        var st: usize = 0;
+        while (st < samples) : (st += 1) {
+            if (!ok[st] or ok[(st + samples - 1) % samples]) continue; // a run starts here
+            var len: usize = 0;
+            while (len < samples and ok[(st + len) % samples]) len += 1;
+            if (len > best_len) {
+                best_len = len;
+                best_start = st;
+            }
+        }
+        if (best_len < 2) continue;
+        const a0 = -std.math.pi + @as(f32, @floatFromInt(best_start)) * da;
+        const half = @as(f32, @floatFromInt(best_len - 1)) * da / 2;
+        const mid = a0 + half;
+        if (!topAngles(c, r, true, mid, half, ws, sw, R.ang[0..n])) continue;
+        if (!topClean(c, r, R.ang[0..n], ws, sw, subs, w, h, R.rects[0..n])) continue;
+        R.r = r;
+        R.arc = true;
+        R.mid = mid;
+        R.half = half;
+        R.gap = if (n > 1) (R.ang[n - 1] - R.ang[0]) / @as(f32, @floatFromInt(n - 1)) else 2 * half;
+        return true;
+    }
+    if (subs) return placeTopNoRoom(g, ws, sw, w, h);
+    return false;
+}
+
+/// No layout keeps room for every branch (a small window): lay the top level out cleanly
+/// anyway; its branches turn on their own (`placeBranches`).
+fn placeTopNoRoom(g: *Geo, ws: []const f32, sw: []const bool, w: f32, h: f32) bool {
+    return placeTop(g, ws, sw, false, w, h);
+}
+
 /// The radial layout for the open levels.
 pub fn geometry(v: *const View, g: *Geo) void {
     const s = &v.ctx;
-    g.* = .{ .c = centre(v) };
     var buf: [max_items]u8 = undefined;
     var ws: [max_items]f32 = undefined;
     var sw: [max_items]bool = undefined;
     const top = children(s, nil, &buf);
-    const r0 = topRadius(top.len);
-    const R0 = &g.rings[0];
-    R0.* = .{ .o = g.c, .r = r0, .n = @intCast(top.len), .gap = 2 * std.math.pi / @as(f32, @floatFromInt(@max(top.len, 1))) };
+    var subs = false;
     for (top, 0..) |k, j| {
-        R0.items[j] = k;
-        R0.ang[j] = slotAngle(j, top.len);
-        R0.rects[j] = rectAt(g.c, R0.ang[j], r0, itemW(v, &s.items[k]), isSwatch(&s.items[k]));
+        ws[j] = itemW(v, &s.items[k]);
+        sw[j] = isSwatch(&s.items[k]);
+        subs = subs or (s.items[k].isSub() and countChildren(s, k) > 0);
+    }
+    g.* = .{ .c = hubCentre(v) };
+    const R0 = &g.rings[0];
+    R0.* = .{ .o = g.c, .n = @intCast(top.len) };
+    @memcpy(R0.items[0..top.len], top);
+    if (!placeTop(g, ws[0..top.len], sw[0..top.len], subs, v.w, v.h)) {
+        // a window too small for any arc: the pre-D170 ring, its centre moved inwards
+        g.c = clampedCentre(v);
+        R0.o = g.c;
+        R0.arc = false;
+        R0.r = topRadius(top.len);
+        R0.mid = 0;
+        R0.half = std.math.pi;
+        R0.gap = 2 * std.math.pi / @as(f32, @floatFromInt(@max(top.len, 1)));
+        for (0..top.len) |j| {
+            R0.ang[j] = slotAngle(j, top.len);
+            R0.rects[j] = rectAt(g.c, R0.ang[j], R0.r, ws[j], sw[j]);
+        }
     }
     g.n = 1;
     var d: usize = 1;
@@ -1232,11 +1385,19 @@ pub fn hitAt(g: *const Geo, x: f32, y: f32) ?u8 {
     if (dx * dx + dy * dy < dead_r * dead_r) return null;
     const R0 = &g.rings[0];
     if (R0.n == 0) return null;
-    const step = 2 * std.math.pi / @as(f32, @floatFromInt(R0.n));
-    var w = std.math.atan2(dy, dx) + std.math.pi / 2.0 + step / 2;
-    while (w < 0) w += 2 * std.math.pi;
-    while (w >= 2 * std.math.pi) w -= 2 * std.math.pi;
-    return R0.items[@min(R0.n - 1, @as(usize, @intFromFloat(w / step)))];
+    // the wedge round each item (D170: on an arc, nothing behind it, towards the edge)
+    const a = std.math.atan2(dy, dx);
+    var best: usize = 0;
+    var bd: f32 = 9;
+    for (R0.ang[0..R0.n], 0..) |ia, j| {
+        const e = @abs(wrapPi(a - ia));
+        if (e < bd) {
+            bd = e;
+            best = j;
+        }
+    }
+    if (R0.arc and bd > @max(R0.gap, 0.5) * 0.75) return null;
+    return R0.items[best];
 }
 
 /// The stroke that selects item `k` from the centre: the centre, then each ancestor's anchor,
@@ -1371,7 +1532,7 @@ fn stroke(v: *View, x: f32, y: f32) void {
     const steps = @max(1, @ceil(@sqrt(dx * dx + dy * dy) / 6));
     // D113: the opening stroke is measured from the press, shifted onto the hub
     const off: [2]f32 = if (s.rel) blk: {
-        const c = centre(v);
+        const c = geo(v).c;
         break :blk .{ c[0] - s.x, c[1] - s.y };
     } else .{ 0, 0 };
     var i: f32 = 1;
@@ -1639,15 +1800,20 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     if (!s.open) return;
     const put = View.put;
     const F = std.fmt.bufPrint;
-    var vb: [192]u8 = undefined;
+    var vb: [256]u8 = undefined;
     var idb: [64]u8 = undefined;
     var xb: [128]u8 = undefined;
     const full = Rect{ .w = v.w, .h = v.h };
     var g: Geo = undefined;
     if (s.style == .radial) geometry(v, &g);
     const rings: u8 = if (s.style == .radial) g.n else s.depth + 1;
-    const hub: [2]f32 = if (s.style == .radial) centre(v) else .{ s.x, s.y };
-    try put(w, first, filter, .{ .id = "ctx_menu", .parent = "app", .role = "menu", .name = s.panel.label(), .rect = full, .visible = true, .value = try F(&vb, "{{\"style\":\"{s}\",\"panel\":\"{s}\",\"depth\":{d},\"rings\":{d},\"x\":{d:.0},\"y\":{d:.0},\"cx\":{d:.0},\"cy\":{d:.0}}}", .{ @tagName(s.style), @tagName(s.panel), s.depth, rings, s.x, s.y, hub[0], hub[1] }), .actions = "[\"escape\"]" });
+    const hub: [2]f32 = if (s.style == .radial) g.c else .{ s.x, s.y };
+    // D170: the top level's radius, and whether it is an arc (its middle direction, degrees)
+    const R0: ?*const Ring = if (s.style == .radial) &g.rings[0] else null;
+    const arc = if (R0) |r| r.arc else false;
+    const r0: f32 = if (R0) |r| r.r else 0;
+    const mid_deg: f32 = if (R0) |r| r.mid * 180 / std.math.pi else 0;
+    try put(w, first, filter, .{ .id = "ctx_menu", .parent = "app", .role = "menu", .name = s.panel.label(), .rect = full, .visible = true, .value = try F(&vb, "{{\"style\":\"{s}\",\"panel\":\"{s}\",\"depth\":{d},\"rings\":{d},\"x\":{d:.0},\"y\":{d:.0},\"cx\":{d:.0},\"cy\":{d:.0},\"r\":{d:.0},\"arc\":{},\"mid\":{d:.0}}}", .{ @tagName(s.style), @tagName(s.panel), s.depth, rings, s.x, s.y, hub[0], hub[1], r0, arc, mid_deg }), .actions = "[\"escape\"]" });
     var buf: [max_items]u8 = undefined;
     var d: u8 = 0;
     while (d < rings) : (d += 1) {

@@ -128,6 +128,9 @@ pub const Tokens = struct {
     control_well: Rgba = 0,
     arrangement_lane: Rgba = 0,
     text_on_accent: Rgba = 0,
+    /// (ink.dark) D169: dark ink for labels on light clip / track colours (`View.inkOn`). 0 =
+    /// `text.on.accent` keeps that job, as before; a look whose lit controls carry light text sets it.
+    ink_dark: Rgba = 0,
     control_text: Rgba = 0,
     loop_bar: Rgba = 0,
     /// (selection.lane.alpha) tint of the selected track's lane, 0–255.
@@ -301,6 +304,7 @@ pub fn applyColors(t: *Tokens, c: std.json.ObjectMap) void {
         J.color(c, "control.well", &t.control_well);
         J.color(c, "arrangement.lane", &t.arrangement_lane);
         J.color(c, "text.on.accent", &t.text_on_accent);
+        J.color(c, "ink.dark", &t.ink_dark);
         J.color(c, "control.text", &t.control_text);
         J.color(c, "loop.bar", &t.loop_bar);
         for (0..8) |i| {
