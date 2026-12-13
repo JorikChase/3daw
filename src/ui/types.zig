@@ -70,6 +70,8 @@ pub const Status = struct {
     /// One-line status shown in the transport bar (.als import summary, preview errors,
     /// render done …). The UI copies it each frame; empty = nothing shown.
     message: []const u8 = "",
+    /// D177 J4: changes whenever a message is (re)posted, the same text included (0 = unknown).
+    message_seq: u64 = 0,
     severity: Severity = .info,
     /// The running long job (render, export, save …) and its progress 0..1 (D111 sheet).
     job: ?JobView = null,

@@ -3722,3 +3722,25 @@ test "D177 J3: the Collaborate popup offers the host \"Stop sharing\", a guest \
         try testing.expect(std.mem.indexOf(u8, aw.written()[at..][0..200], want) != null);
     }
 }
+
+test "D177 J4: a \"… first\" hint clears once the selection changes; posted again it shows; other messages stay" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const t0 = f.p.tracks.items[0].id;
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 1 }));
+    try testing.expectEqualStrings("Select a track first", f.v.status.message);
+    f.v.sel_track = t0; // the user selects a track
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 1 }));
+    try testing.expectEqualStrings("", f.v.status.message);
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 1 }));
+    try testing.expectEqualStrings("", f.v.status.message); // stays gone
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 2 })); // asked again
+    try testing.expectEqualStrings("Select a track first", f.v.status.message);
+    gpa.free(try f.frame(.{ .message = "Saved Song.3daw", .message_seq = 3 }));
+    f.v.sel_track = null;
+    gpa.free(try f.frame(.{ .message = "Saved Song.3daw", .message_seq = 3 }));
+    try testing.expectEqualStrings("Saved Song.3daw", f.v.status.message); // not a hint: stays
+    try testing.expect(view.isHint("Open a MIDI clip first."));
+    try testing.expect(!view.isHint("Saved"));
+}

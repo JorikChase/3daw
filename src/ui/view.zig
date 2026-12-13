@@ -671,6 +671,33 @@ pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: 
 /// Value drags read both axes (UX audit F6): right or up raises the value, left or down lowers
 /// it. The header gain/pan bars looked horizontal but Live's habit (A4) is vertical drag, and
 /// tempo was vertical only; now either gesture works on each.
+/// D177 J4: a "Select a track first"-style hint is a message ending in "first".
+pub fn isHint(msg: []const u8) bool {
+    const m = std.mem.trimEnd(u8, msg, " .!");
+    return m.len >= 5 and std.ascii.eqlIgnoreCase(m[m.len - 5 ..], "first");
+}
+
+/// What a hint can ask for: the selected track / clip, the time selection, the open clips.
+fn selSig(v: *const View) u64 {
+    var h = std.hash.Wyhash.init(0x4a34);
+    const sel = [_]u64{ v.sel_track orelse 0, v.sel_clip orelse 0, @intFromBool(v.arr.on), @bitCast(v.arr.t0), @bitCast(v.arr.t1), v.arr.tr_anchor, v.arr.tr_end, v.pr.clip orelse 0, v.cv.clip orelse 0, v.sel_device orelse 0 };
+    h.update(std.mem.asBytes(&sel));
+    return h.final();
+}
+
+/// D177 J4: hints clear as soon as they stop being true. A message seen for the first time
+/// records the selection; a hint whose selection has changed since is no longer shown (until a
+/// new message, the same hint posted again included).
+fn staleHint(v: *View) void {
+    const key = std.hash.Wyhash.hash(v.status.message_seq, v.status.message);
+    if (key != v.hint_key) {
+        v.hint_key = key;
+        v.hint_sel = selSig(v);
+        v.hint_hidden = false;
+    } else if (!v.hint_hidden and isHint(v.status.message) and selSig(v) != v.hint_sel) v.hint_hidden = true;
+    if (v.hint_hidden) v.status.message = "";
+}
+
 pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
     return (x - x0) + (y0 - y);
 }
@@ -1021,6 +1048,11 @@ pub const View = struct {
     num_edit: ?num_edit.State = null,
     /// D167: the value control being dragged is collapsed to a glyph (horizontal fine, vertical coarse).
     glyph_drag: bool = false,
+    /// D177 J4: the message last seen (text hash ^ seq), the selection when it appeared, and
+    /// whether a "… first" hint has stopped being true (the status line then shows nothing).
+    hint_key: u64 = 0,
+    hint_sel: u64 = 0,
+    hint_hidden: bool = false,
     /// D174: Main's wide meter (hold, over latch, ballistics).
     main_meter: main_meter.State = .{},
     /// D117 Live layout state (live_ui.zig).
@@ -1715,6 +1747,7 @@ pub const View = struct {
         const ml = @min(status.message.len, v.message_buf.len);
         @memcpy(v.message_buf[0..ml], status.message[0..ml]);
         v.status.message = v.message_buf[0..ml];
+        staleHint(v);
         v.param_vals.clearRetainingCapacity();
         v.param_vals.appendSlice(v.gpa, status.param_values) catch {};
         v.status.param_values = v.param_vals.items;
