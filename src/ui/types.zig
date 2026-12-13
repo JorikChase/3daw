@@ -6,6 +6,8 @@ const core = @import("core");
 pub const Meter = struct {
     /// Linear peak per channel, 0..1+ (values above 1 show as clipping).
     peak: [2]f32 = .{ 0, 0 },
+    /// D174 (Main only): RMS per channel since the last status, linear.
+    rms: [2]f32 = .{ 0, 0 },
     /// D75: the track's session state.
     sess: SessView = .{},
 };

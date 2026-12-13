@@ -1,8 +1,8 @@
 {
  "part": "arr-moves",
  "date": "2026-12-13",
- "passed": 68,
- "total": 68,
+ "passed": 72,
+ "total": 72,
  "checks": [
   {
    "step": "setup",
@@ -230,7 +230,7 @@
    "step": "persist",
    "id": "reopen.same_project",
    "pass": true,
-   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
+   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-2026nl48/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
   },
   {
    "step": "persist",
@@ -248,13 +248,13 @@
    "step": "persist",
    "id": "backup.current",
    "pass": true,
-   "detail": "backup written 1.1 s after the move"
+   "detail": "backup written 0.9 s after the move"
   },
   {
    "step": "persist",
    "id": "crash.offer",
    "pass": true,
-   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797160340278, \"undo_steps\": 17, \"undo_dropped\": 0}"
+   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797164504110, \"undo_steps\": 17, \"undo_dropped\": 0}"
   },
   {
    "step": "persist",
@@ -362,7 +362,19 @@
    "step": "D163 export",
    "id": "dialog.defaults",
    "pass": true,
-   "detail": "opens on the selection 2..6 (selection, start 2, length 4 beats), Rendered Track main; range chips [('selection', True), ('loop', False), ('song', False)]"
+   "detail": "opens on the selection 2..6 (selection, start 2, length 4 beats); Rendered Track Main, Render Range Time Selection"
+  },
+  {
+   "step": "D168 dialog",
+   "id": "chooser.opens",
+   "pass": true,
+   "detail": "Sample Rate chooser open: ['0', '176400', '192000', '44100', '48000', '88200', '96000']"
+  },
+  {
+   "step": "D168 dialog",
+   "id": "chooser.esc_closes_first",
+   "pass": true,
+   "detail": "Esc closes the open chooser, the sheet stays"
   },
   {
    "step": "D163 export",
@@ -407,6 +419,18 @@
    "detail": "Whole Song: 16 beats"
   },
   {
+   "step": "D168 dialog",
+   "id": "fits.800x500",
+   "pass": true,
+   "detail": "800x500: 27 dialog nodes, 2 column(s), outside the window: []"
+  },
+  {
+   "step": "D168 dialog",
+   "id": "fits.1024x640",
+   "pass": true,
+   "detail": "1024x640: 27 dialog nodes, 2 column(s), outside the window: []"
+  },
+  {
    "step": "harness",
    "id": "no.crash_report",
    "pass": true,
@@ -421,6 +445,9 @@
   "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways; double-clicking an empty MIDI lane makes a clip of one grid step. MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
   "**Fixed (D162):** ⌘L with a time selection set the brace and then toggled the switch (two requests), did nothing useful with ⌘-clicked clips (it only toggled the switch), and none of it could be undone: the loop brace and switch lived only in the transport, not in the song. They are song state now (`Project.loop_start/loop_end/loop_on`, one `set_loop` command): saved with the project, shared with peers, undone like any edit. ⌘L sets the brace to exactly the time selection, or to the selected clips' joint span, and switches the loop on in one undo step; a brace drag is one step too. The engine follows the project's loop after every edit, undo, redo or peer change.",
   "**Added (D163):** the Export Audio sheet gets a Render Range row (Time Selection / Loop / Whole Song; the loop brace counts when it exists, on or off). Rendered Track defaults to Main; before, a selection over two or more tracks preselected Selected Tracks Only. Selected Tracks Only means the selection's tracks, or else the selected track. Checked offline: the export is exactly the selection's length, and with All Individual Tracks the track files sum to the Main file to −147 dBFS (32-bit float rounding).",
+  "**D168 (Export Audio dialog, Live's layout tidied):** the sheet now follows the groups of Live's Export Audio/Video dialog in Live's order (from the Live 12 manual, `docs/research/R10-formats.md` §2.1): **Selection** (Rendered Track, Render Start, Render Length), **Rendering Options** (Include Return and Main Effects, Render as Loop, Convert to Mono, Normalize, Create Analysis File, Sample Rate), **Encode PCM** (Encode PCM, File Type, Bit Depth, Dither Options), **Encode MP3**, **Video** (Create Video, shown greyed: 3DAW has no video clips). The many-option settings are pop-up choosers like Live's instead of rows of chips. 3DAW's additions sit where Live would put them: Render Range (D163) between Rendered Track and Render Start, MP3 bitrate under Encode MP3. Two columns (Selection + Rendering Options | Encode PCM + MP3 + Video) whenever the sheet is ≥ 620 pt wide (every supported window, 800 pt and up), one column below that; the sheet never runs past the window (max height = window − 56 pt, it clips). Before / after: `d168/before-1440x900.png`, `d168/after-*.png`. The headless responsive test opens it with a chooser at all 7 ladder sizes: nothing outside, nothing tiny, no overlaps. Not verified against Live itself (no Live in this thread): Live's exact column split and heading names may differ; the groups and their order are the manual's.",
+  "**D167 (collapsing value controls):** one shared rule in `layout/widgets.zig`: a number field or slider narrower than 30 pt (where its value no longer fits) is drawn as one glyph, a letter over a fill showing the value. That covers every `sliderLeaf`, parameter bar and the track header's Volume (V) and Pan (P) in both header looks. A drag on a glyph maps horizontal = fine (×0.2), vertical = coarse (×1, the normal speed); ⇧ is still finer; click-to-type and Delete-to-reset work as on the full field. The tree marks such controls (`\"glyph\":true`) and the Info line explains the gesture. In the shipped layouts at all 7 ladder sizes nothing is narrow enough today (the responsive test prints `glyphs 0` everywhere), so the glyph appears when a field is squeezed: a narrow track header (tested), a narrow panel. Lowering the header column's 150 pt minimum, now that fields collapse instead of becoming unreadable, would make it reachable in the arrangement; that is Jorik's call.",
+  "**Jorik's audio app, studied (read-only, `~/Desktop/code/iori/audio/`):** it has **no** control that collapses to a glyph, and its fine / coarse is not \"horizontal fine, vertical coarse\". In the synth a value is dragged vertically and moving the finger sideways makes that drag finer (`t/synth.html:467`: gain 1/(1+|dx|/30)). The metronome uses one axis per parameter (horizontal tempo, vertical beat count) with an axis lock (`t/metro.html:195`). D167 is implemented as Jorik worded it. Ideas from the app worth considering for 3DAW, **not implemented**, each needing his OK: (1) sideways offset as a continuous fine control, no modifier needed (`t/synth.html:467`); (2) the distance from a rotary control sets its gear ×1 / ×0.2 / ×0.04 (`t/metro.html:196`); (3) an axis lock with dead zones so one glyph can carry two meanings safely (`t/metro.html:195`); (4) round coarse drags on release (`t/metro.html:199`); (5) a tap without movement opens a wheel of musically sensible steps (semitones, E24 cutoffs, 1-2-5 times) instead of a text field (`t/synth.html:402-421`, `wheel.js`); (6) the glyph's size or colour encodes its value and category (`t/synth.html:551`); (7) the live value replaces the label while dragging (`t/synth.html:559`); (8) Cancel always restores the value from before the gesture (`t/synth.html:481`); (9) a one-time ghost-hand hint shown when a gesture first matters or after a failed try, dismissed by doing it (`shared.js:318-382`); (10) pop-ups that never cover reserved areas (`wheel.js:146-150`).",
   "Engine tests: core `arrange_auto` (envelope cut and move exact to 1e-4 incl. curves and steps, one undo step; ↑/↓ lanes onto the target's volume, a missing device parameter stays), core `arrange` (D118 move and ⌥-copy tests updated to the cut envelopes); UI `live_workflow_test` (→×3 over audio/MIDI/automation sticking out both sides with undo/redo fingerprints, ↓ with automation, drag/arrow/⌥-drag overlaps partly/inside/covering, partly empty ranges by keys and by drag, drop below the last track, wheel/Shift/⌘/pinch, trim vs ⌘ vs Shift-stretch)."
  ],
  "shots": [
@@ -439,7 +466,10 @@
   "13-cmd-l-range.png",
   "14-cmd-l-clip.png",
   "15-export-dialog.png",
-  "16-export-done.png"
+  "16-export-dialog-chooser.png",
+  "17-export-done.png",
+  "18-export-dialog-800x500.png",
+  "19-export-dialog-1024x640.png"
  ],
  "data": {
   "geo": {
@@ -534,7 +564,7 @@
    "height_before": 99.0,
    "height_after": 99.0
   },
-  "wall_seconds": 40.8,
-  "app_log_tail": "e.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Moves\" from 2026-12-13 12:12 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-z1t63f9o/prefs/recovery/40793, 17 undo steps)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-40806/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:64611/mcp  (Ctrl-C to quit)\ninfo: recovery: recovered \"Moves\" from 2026-12-13 12:12 into /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/Moves.3daw: 17 undo step(s), 0 media missing\ninfo: Recovered Moves (unsaved, from 2026-12-13 12:12). Save to keep it.\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/main (313.9x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 5 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/all (146.9x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 2 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/selected (154.5x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/song (337.4x real time)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 48.7,
+  "app_log_tail": "; pid 55218\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-55218/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61541/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --offscreen --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-g8154uuv/prefs --size 1024x640\ninfo: 3DAW e10b1ad-20261213 starting; macOS 26.6.2; pid 55244\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-55244/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61563/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

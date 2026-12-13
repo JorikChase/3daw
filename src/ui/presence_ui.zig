@@ -139,19 +139,31 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 
 /// D103: the one collaboration button (where Share and Join sat).
 pub fn collabRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 194 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 260 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
 /// Left edge of the top bar's right-hand controls (views stop their labels before it).
 pub const shareRect = collabRect;
 /// D106: the Settings dropdown button, right of Collab.
 pub fn settingsRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 132 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 198 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
 }
-/// Left edge of a top-bar dropdown under `r`: far enough left that three cascading levels open
-/// to the right (a cascade that had to flip left would cover its own parent).
-pub fn dropX(v: *const View, r: Rect) f32 {
-    const lw = @import("ctx_menu.zig").list_w;
-    return @max(4, @min(r.x, v.w - 3 * (lw - 2) - 8));
+/// Where a dropdown `w` wide opens under the bar button `r`: its top touches the bar (the
+/// button's own bottom when `r` is not in the top bar), its left edge on the button's left
+/// edge, or its right edge on the button's right edge when it would leave the window. Deeper
+/// cascades flip side at the window edge on their own (`ctx_menu.levelRect`). Before, the
+/// list was pushed left to leave room for three cascades and opened far from its button.
+pub fn dropAt(v: *const View, r: Rect, w: f32) [2]f32 {
+    const L = v.layout();
+    const in_top = r.y >= L.top.y and r.y + r.h <= L.top.y + L.top.h + 0.5;
+    const y = if (in_top) L.top.y + L.top.h else r.y + r.h;
+    const x = if (r.x + w <= v.w - 4) r.x else r.x + r.w - w;
+    return .{ @max(4, x), y };
+}
+
+/// `dropAt` for a list menu, opened with `ctx_menu.open`.
+pub fn openDrop(v: *View, panel: @import("ctx_menu.zig").Panel, area: u16, r: Rect) void {
+    const p = dropAt(v, r, @import("ctx_menu.zig").list_w);
+    @import("ctx_menu.zig").open(v, panel, area, p[0], p[1]);
 }
 
 /// R25 / D122: the workspace menu button (every workspace and look), right of Settings.
@@ -160,7 +172,7 @@ pub fn layoutsRect(L: Layout) Rect {
     return .{ .x = s.x + s.w + 4, .y = s.y, .w = 30, .h = 24 };
 }
 pub fn avatarRect(L: Layout, k: usize) Rect {
-    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 218 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 284 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -198,6 +210,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     const lc = iconColor(v, lopen);
     for (0..4) |q| e.rect(.{ .x = lr.x + 8 + @as(f32, @floatFromInt(q % 2)) * 8, .y = lr.y + 5 + @as(f32, @floatFromInt(q / 2)) * 8, .w = 6, .h = 6 }, lc, 1, full);
     v.node(.layouts_button, lr, full);
+    @import("guide_ui.zig").emitButton(v, e, L); // D166: ? (Report a problem, guides)
     for (v.presence.peers, 0..) |*pr, k| {
         if (k >= 8) break;
         const r = avatarRect(L, k);
@@ -305,6 +318,7 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
         .collab_button => if (v.presence.sharing) "Collaborating: code, chat, leave" else "Collaborate: share this project or join one",
         .settings_button => "Settings: audio, record, MIDI",
         .layouts_button => "Workspaces and looks (⌘⌥W): switch, save, rename, reset · window, tools",
+        .help_button => "Help: report a problem, workflow guides, shortcuts",
         // area editor chips: the hints that used to sit in the header (D96)
         .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
             .browser => "Browser: ⌘K searches the same sources. Click to change this area",
@@ -362,8 +376,10 @@ fn drawGlass(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, _: Rect) void {
     palette.glass(c.v, e, r, c.full);
 }
 
-/// D103: one Collaborate dialog on the D55 kit (backdrop, a floating glass box 480 wide, 90 from
-/// the top). Not connected: "Share this project" (Start sharing) and "Join a project" (paste a
+pub const collab_w: f32 = 480;
+
+/// D103: one Collaborate dialog on the D55 kit (backdrop, a floating glass box 480 wide, opening
+/// under the Collaborate button like the bar's other dropdowns, `dropAt`). Not connected: "Share this project" (Start sharing) and "Join a project" (paste a
 /// code, Join). Connected: the code with Copy, who is here, Chat and Leave. Ids of the former
 /// Share / Join dialogs are kept for MCP (dialog.share.*, dialog.join.*).
 pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -373,6 +389,8 @@ pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
     const full = Rect{ .w = L.w, .h = L.h };
     const sharing = v.presence.sharing;
     const did = "dialog.collab";
+    // under its button like the other bar dropdowns (left-aligned, right-aligned at the edge)
+    const drop = dropAt(v, collabRect(L), collab_w);
     const btn = struct {
         fn f(kk: *vw.LK, tt: *const tk.Tokens, id: []const u8, tag: vw.Target, name: []const u8, states: []const u8, on: bool) void {
             wg.button(kk, tt, vw.LK.Opts{ .id = id, .tag = tag, .role = "button", .name = name, .states = states, .actions = "[\"click\"]", .w = .fixed, .wv = 120, .h = .fixed, .hv = 26 }, name, on, tt.accent);
@@ -399,11 +417,11 @@ pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
             .pad = .{ .l = 20, .r = 20, .t = 14, .b = 14 },
             .gap = 6,
             .w = .fixed,
-            .wv = 480,
+            .wv = collab_w,
             .h = .fixed,
             .hv = if (sharing) 220 else 250,
             .clip = true,
-            .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 90 }, .z = 20, .capture = true },
+            .floating = .{ .to_root = true, .parent_anchor = .{ 0, 0 }, .self_anchor = .{ 0, 0 }, .offset = .{ drop[0], drop[1] }, .z = 20, .capture = true },
             .custom = drawGlass,
             .custom_ctx = k.keep(GlassCtx, .{ .v = v, .full = full }),
         });
@@ -470,9 +488,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
         .collab_button => toggleCollab(v),
         .settings_button => {
             if (v.ctx.open and v.ctx.panel == .settings) return @import("ctx_menu.zig").close(v);
-            const L = v.layout();
-            const r = settingsRect(L);
-            @import("ctx_menu.zig").open(v, .settings, @import("area_tree.zig").nil, dropX(v, r), r.y + r.h + 2);
+            openDrop(v, .settings, @import("area_tree.zig").nil, settingsRect(v.layout()));
         },
         .layouts_button => {
             if (v.ctx.open and v.ctx.panel == .layouts) return @import("ctx_menu.zig").close(v);
@@ -539,6 +555,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     try put(w, first, filter, .{ .id = "transport.collab", .parent = "transport", .role = "button", .name = dwellText(v, .collab_button).?, .rect = collabRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{},\"sharing\":{},\"peers\":{d},\"open\":{}", .{ v.dialog == .collab, v.presence.sharing, v.presence.peers.len, v.dialog == .collab }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Workspaces and looks", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.help", .parent = "transport", .role = "button", .name = "Help: report a problem, workflow guides", .rect = @import("guide_ui.zig").helpRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\",\"guide_active\":{}", .{ v.ctx.open and v.ctx.panel == .help, v.guide.active }), .actions = "[\"click\"]" });
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {

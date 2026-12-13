@@ -150,4 +150,6 @@ pub fn addSrcmap(b: *std.Build, mod: *std.Build.Module) void {
         S.owner = b;
     }
     mod.addAnonymousImport("ui_srcmap", .{ .root_source_file = S.out.? });
+    // D166: the shipped workflow guides (design/guides/*.zon, embedded) ride along with the map
+    mod.addAnonymousImport("guide_lib", .{ .root_source_file = b.path("design/guides/lib.zig") });
 }

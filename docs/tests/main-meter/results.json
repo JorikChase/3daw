@@ -1,0 +1,89 @@
+{
+ "part": "main-meter",
+ "date": "2026-12-13",
+ "passed": 9,
+ "total": 9,
+ "checks": [
+  {
+   "step": "layout",
+   "id": "wide_block",
+   "pass": true,
+   "detail": "Main meter node: [1224.0, 582.0, 58.0, 44.0] (the slim meter is 4 pt wide)"
+  },
+  {
+   "step": "limiter",
+   "id": "peak_and_rms",
+   "pass": true,
+   "detail": "peak [-1.01, -1.01] dBFS, RMS [-10.21, -10.21] dBFS"
+  },
+  {
+   "step": "limiter",
+   "id": "gain_reduction_shown",
+   "pass": true,
+   "detail": "GR -6.23 dB (the +6 dB push is being limited)"
+  },
+  {
+   "step": "limiter",
+   "id": "main_under_0dbfs",
+   "pass": true,
+   "detail": "hold -1.01 dBFS, over False"
+  },
+  {
+   "step": "over",
+   "id": "latched",
+   "pass": true,
+   "detail": "over True, hold 5.22 dBFS, GR None"
+  },
+  {
+   "step": "over",
+   "id": "holds_after_stop",
+   "pass": true,
+   "detail": "the over and the hold stay after the transport stops"
+  },
+  {
+   "step": "over",
+   "id": "click_resets",
+   "pass": true,
+   "detail": "after a click: over False, hold -120.0"
+  },
+  {
+   "step": "layout",
+   "id": "fits_800x500",
+   "pass": true,
+   "detail": "800x500: [584.0, 182.0, 58.0, 44.0]"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-limiter-working.png",
+  "02-over-latched.png",
+  "03-after-800x500.png",
+  "04-before-1440x900.png"
+ ],
+ "data": {
+  "before_bin": "/Users/iori/Desktop/code/3DAW/zig-out/bin/3daw",
+  "limiter": {
+   "peak_db": [
+    -1.01,
+    -1.01
+   ],
+   "rms_db": [
+    -10.21,
+    -10.21
+   ],
+   "hold_db": -1.01,
+   "over": false,
+   "gr_db": -6.23,
+   "unit": "dBFS"
+  },
+  "wall_seconds": 7.1,
+  "app_log_tail": "info: 3DAW 03de3af-20261213 starting; macOS 26.6.2; pid 73680\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.693 (build 693); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-73680/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:55071/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --offscreen --size 800x500\ninfo: 3DAW 03de3af-20261213 starting; macOS 26.6.2; pid 73689\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.693 (build 693); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-73689/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:55148/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

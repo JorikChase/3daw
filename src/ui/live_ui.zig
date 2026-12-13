@@ -847,7 +847,7 @@ pub fn choose(v: *View, k: u16) void {
 pub fn openMenu(v: *View, kind: Kind, id: Id, r: Rect) void {
     v.lv.menu_kind = kind;
     v.lv.menu_id = id;
-    ctx.open(v, .choice, @import("area_tree.zig").nil, r.x, r.y + r.h);
+    @import("presence_ui.zig").openDrop(v, .choice, @import("area_tree.zig").nil, r);
 }
 
 /// D139: the Link switch is on (the session's state where the build has Link).
@@ -979,7 +979,7 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
         },
         .loop_start, .loop_len => { // Live's fields: drag up / right by bars (⇧: beats)
             const unit: Tick = if (mods.shift) tpq else bar;
-            const steps: Tick = @intFromFloat(@round(vw.dragDelta(d.x0, d.y0, x, y) / 6));
+            const steps: Tick = @intFromFloat(@round(v.valueDelta(d.x0, d.y0, x, y) / 6));
             if (d.kind == .loop_start) {
                 const len = d.t1 - d.t0;
                 const s = @max(0, d.t0 + steps * unit);

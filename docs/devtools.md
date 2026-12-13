@@ -121,6 +121,24 @@ Code: `src/ui/devtools/report.zig` (the strip), `ctx_menu.zig` (`report_label`, 
 `report.cancel`, `report.status`. User test: `scripts/usertest_report_issue.py` →
 `docs/tests/report-issue/` (against a local fake ticket server).
 
+## The ? button: Report a problem and the guides (D166)
+
+The top bar's **?** (right of the workspace grid) opens a menu (D112: no popup):
+- **Report a problem…** opens the D157 strip under the button. "Just this panel" is the panel the
+  user last clicked (the focused area); Whole window and the screenshot switch as in D157. Nothing
+  is sent before Send; the ticket goes the same way (`dt_report`, scrubbed, queued).
+- **Resume: …** when a guide was left with Exit (kept in `<prefs>/guides.zon`).
+- **Guide: …** one per file in `design/guides/` (checked once finished): interactive workflow
+  guides over the real UI, see `design/guides/README.md`.
+- **Keyboard shortcuts ⌘?** the existing overlay.
+
+Code: `src/ui/guide_ui.zig` (button, menu, guide engine, card), `src/ui/guide_test.zig`,
+`design/guides/*.zon` (embedded by `design/guides/lib.zig`). MCP ids: `transport.help`, `guide`,
+`guide.say`, `guide.target`, `guide.back`, `guide.skip`, `guide.show`, `guide.exit`,
+`guide.close`. User test: `scripts/usertest_help_guides.py` → `docs/tests/help-guides/`; UX
+findings: `docs/ux-review-2026-12.md`. Test hook: `TDAW_NO_CLIPBOARD=1` keeps "Copy code" off the
+real clipboard.
+
 ## Server (iori repo, branch `claude/3daw-tickets`, not deployed)
 
 - **`api/daw.py`**, mounted in `api/main.py`:

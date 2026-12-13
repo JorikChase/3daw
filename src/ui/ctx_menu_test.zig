@@ -214,6 +214,70 @@ test "polish-2: a radial menu opened at a window edge keeps every pill inside th
     }
 }
 
+// ------------------------------------------------------------------ top-bar dropdowns
+
+/// A top-bar dropdown sits under its button: touching the bar, its left edge on the button's
+/// (or its right edge on the button's when it would leave the window), inside the window.
+fn expectUnder(f: *F, r: Rect, d: Rect, what: []const u8) !void {
+    const L = f.v.layout();
+    const bar = L.top.y + L.top.h;
+    const W = f.v.w;
+    const H = f.v.h;
+    const left = @abs(d.x - r.x) < 0.5;
+    const right = @abs(d.x + d.w - (r.x + r.w)) < 0.5;
+    const fits = d.h + bar + 4 <= H; // else the list is lifted to stay inside the window
+    const top_ok = !fits or @abs(d.y - bar) < 0.5;
+    const inside = d.x >= 0 and d.y >= 0 and d.x + d.w <= W + 0.5 and d.y + d.h <= H + 0.5;
+    // left-aligned unless that would leave the window
+    const align_ok = if (r.x + d.w <= W - 4) left else right or d.x <= 4.5;
+    if (!(top_ok and align_ok and inside)) {
+        std.debug.print("{s} at {d}x{d}: button {any} list {any} bar {d}\n", .{ what, W, H, r, d, bar });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "navbar dropdowns open under their button at every window size; cascades flip at the edge" {
+    var f = try F.init(testing.allocator, 2);
+    defer f.deinit();
+    var right_aligned = false;
+    for ([_][2]f32{ .{ 1440, 900 }, .{ 1100, 700 }, .{ 800, 560 }, .{ 640, 480 } }) |size| {
+        f.v.resize(size[0], size[1], 2);
+        try f.frame();
+        for ([_]view.Target{ .settings_button, .layouts_button }) |tg| {
+            const n = f.v.findNode(tg) orelse return error.NoButton;
+            const r = n.rect;
+            try f.click(r.x + r.w / 2, r.y + r.h / 2);
+            try testing.expect(f.v.ctx.open and f.v.ctx.style == .list);
+            const d0 = cm.levelRect(&f.v, 0);
+            try expectUnder(&f, r, d0, @tagName(tg));
+            right_aligned = right_aligned or @abs(d0.x + d0.w - (r.x + r.w)) < 0.5;
+            // a sub-level cascades beside it, flipping to the left at the window's right edge
+            var buf: [cm.max_items]u8 = undefined;
+            const kids = cm.children(&f.v.ctx, cm.nil, &buf);
+            for (kids) |k| if (f.v.ctx.items[k].isSub() and cm.countChildren(&f.v.ctx, k) > 0) {
+                cm.choose(&f.v, k);
+                break;
+            };
+            if (f.v.ctx.depth > 0) {
+                const d1 = cm.levelRect(&f.v, 1);
+                try testing.expect(d1.x >= 0 and d1.x + d1.w <= f.v.w + 0.5 and d1.y >= 0 and d1.y + d1.h <= f.v.h + 0.5);
+                try testing.expect(d1.x >= d0.x + d0.w - 2.5 or d1.x + d1.w <= d0.x + 2.5); // beside, not over it
+            }
+            cm.close(&f.v);
+            try f.frame();
+        }
+        // the Collaborate popup (D103) follows the same rule
+        const cn = f.v.findNode(.collab_button) orelse return error.NoButton;
+        try f.click(cn.rect.x + cn.rect.w / 2, cn.rect.y + cn.rect.h / 2);
+        try testing.expectEqual(view.Dialog.collab, f.v.dialog);
+        const el = f.v.lk.byId("dialog.collab", null) orelse return error.NoDialog;
+        try expectUnder(&f, cn.rect, view.LK.rectOf(el), "collab");
+        f.v.dialog = .none;
+        try f.frame();
+    }
+    try testing.expect(right_aligned); // the Layouts menu at the right edge
+}
+
 // ------------------------------------------------------------------ D81 list
 
 test "D81: right-click on an empty lane opens the arrangement menu; on a clip it does not" {
@@ -247,7 +311,7 @@ test "D81: right-click on an empty lane opens the arrangement menu; on a clip it
 test "D81: list menu — Add audio track, Customize ▸ Look ▸ Console, Density, Escape walks back" {
     var f = try F.init(testing.allocator, 1);
     defer f.deinit();
-    cm.setStyle(&f.v, .list); // radial is the default (D89)
+    try testing.expectEqual(cm.Style.list, f.v.ctx.pref); // the default (D172)
     try f.frame();
     const pt = f.emptyLane();
     const n0 = f.p.tracks.items.len;
@@ -421,17 +485,29 @@ test "D81: MCP — menu_style op, ctx_menu nodes in ui_get_tree, style kept in p
         has_customize = true;
     };
     try testing.expect(has_customize);
-    // prefs round trip (list, since radial is the default, D89)
-    try av.mcp(&f.v, .{ .op = "menu_style", .name = "list" }, &aw.writer);
+    // prefs round trip (radial, since the list is the default, D172)
+    try av.mcp(&f.v, .{ .op = "menu_style", .name = "radial" }, &aw.writer);
     aw.clearRetainingCapacity();
     try av.writePrefs(&f.v, &aw.writer);
     const src = try testing.allocator.dupeZ(u8, aw.written());
     defer testing.allocator.free(src);
     var g = try F.init(testing.allocator, 1);
     defer g.deinit();
-    try testing.expectEqual(cm.Style.radial, g.v.ctx.style);
-    try testing.expect(av.readPrefs(&g.v, src));
     try testing.expectEqual(cm.Style.list, g.v.ctx.style);
+    try testing.expect(av.readPrefs(&g.v, src));
+    try testing.expectEqual(cm.Style.radial, g.v.ctx.style); // chosen since D172: kept
+    // D172: a file from before D172 saved "radial" because it was the default: it opens as a list
+    const rev = try std.fmt.allocPrint(testing.allocator, ".default_rev = {d}", .{wsp.default_rev});
+    defer testing.allocator.free(rev);
+    const old = try std.mem.replaceOwned(u8, testing.allocator, src, rev, ".default_rev = 122");
+    defer testing.allocator.free(old);
+    try testing.expect(std.mem.indexOf(u8, old, ".default_rev = 122") != null);
+    const oz = try testing.allocator.dupeZ(u8, old);
+    defer testing.allocator.free(oz);
+    var h = try F.init(testing.allocator, 1);
+    defer h.deinit();
+    try testing.expect(av.readPrefs(&h.v, oz));
+    try testing.expectEqual(cm.Style.list, h.v.ctx.style);
 }
 
 // ------------------------------------------------------------------ radial fan-out (docs/ux/radial)

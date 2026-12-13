@@ -1,0 +1,1067 @@
+{
+ "part": "help-guides",
+ "date": "2026-12-13",
+ "passed": 146,
+ "total": 146,
+ "checks": [
+  {
+   "step": "menu",
+   "id": "button",
+   "pass": true,
+   "detail": "? at [1178.0, 1.0, 30.0, 24.0]"
+  },
+  {
+   "step": "menu",
+   "id": "items",
+   "pass": true,
+   "detail": "menu: ['Report a problem…', 'Guide: Make a track, beat to render', 'Guide: Grow a sound (Specimen)', 'Guide: Share and save a copy', 'Guide: Report a problem', 'Keyboard shortcuts  ⌘?']"
+  },
+  {
+   "step": "menu",
+   "id": "is_menu",
+   "pass": true,
+   "detail": "a list menu under the button, not a popup window (D112)"
+  },
+  {
+   "step": "default",
+   "id": "start",
+   "pass": true,
+   "detail": "? ▸ Guide: Make a track, beat to render"
+  },
+  {
+   "step": "default",
+   "id": "exit.card_gone",
+   "pass": true,
+   "detail": "Exit takes the card away"
+  },
+  {
+   "step": "default",
+   "id": "resume.offered",
+   "pass": true,
+   "detail": "? menu: ['Report a problem…', 'Resume: Make a track, beat to render (2/', 'Guide: Make a track, beat to render']"
+  },
+  {
+   "step": "default",
+   "id": "resume.same_step",
+   "pass": true,
+   "detail": "resumed at step 2"
+  },
+  {
+   "step": "default",
+   "id": "back",
+   "pass": true,
+   "detail": "Back → step 1"
+  },
+  {
+   "step": "default",
+   "id": "skip.one",
+   "pass": true,
+   "detail": "Skip → step 2 (the track from step 1 is already there)"
+  },
+  {
+   "step": "default",
+   "id": "hand.step2",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step3",
+   "pass": true,
+   "detail": "by hand: dclick → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step4",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step5",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step6",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step7",
+   "pass": true,
+   "detail": "by hand: click + click + click + click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step8",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step9",
+   "pass": true,
+   "detail": "by hand: dclick → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step10",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step11",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step12",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step13",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step14",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step15",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step16",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step17",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step18",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step19",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step20",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step21",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step22",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step23",
+   "pass": true,
+   "detail": "by hand: drag → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step24",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step25",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step26",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.step27",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "default",
+   "id": "hand.finished",
+   "pass": true,
+   "detail": "finished: True, outcomes ['skipped', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']"
+  },
+  {
+   "step": "default",
+   "id": "restart",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "default",
+   "id": "skip.all",
+   "pass": true,
+   "detail": "Skip ×21 of 27 steps: finished=True; steps already true when they began (no Skip needed): [3, 6, 8, 11, 17, 27]"
+  },
+  {
+   "step": "default",
+   "id": "skip.no_change",
+   "pass": true,
+   "detail": "skipping every step changed nothing in the project"
+  },
+  {
+   "step": "default",
+   "id": "skip.closed",
+   "pass": true,
+   "detail": "Close takes the card away"
+  },
+  {
+   "step": "default",
+   "id": "restart2",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "default",
+   "id": "show.step1",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step2",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step3",
+   "pass": true,
+   "detail": "Show me (dclick) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step4",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step5",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step7",
+   "pass": true,
+   "detail": "Show me (click + click + click + click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step9",
+   "pass": true,
+   "detail": "Show me (dclick) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step10",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step11",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step12",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step13",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step14",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step15",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step16",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step17",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step18",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step19",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step20",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step21",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step22",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step23",
+   "pass": true,
+   "detail": "Show me (drag) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step24",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step25",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step26",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.step27",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "default",
+   "id": "show.finished",
+   "pass": true,
+   "detail": "outcomes ['shown', 'shown', 'shown', 'shown', 'shown', 'done', 'shown', 'done', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown']"
+  },
+  {
+   "step": "specimen",
+   "id": "start",
+   "pass": true,
+   "detail": "? ▸ Guide: Grow a sound (Specimen)"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step1",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step2",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step3",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step4",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step5",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step6",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step7",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.step8",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "specimen",
+   "id": "hand.finished",
+   "pass": true,
+   "detail": "finished: True, outcomes ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']"
+  },
+  {
+   "step": "specimen",
+   "id": "restart",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "specimen",
+   "id": "skip.all",
+   "pass": true,
+   "detail": "Skip ×6 of 8 steps: finished=True; steps already true when they began (no Skip needed): [2, 7]"
+  },
+  {
+   "step": "specimen",
+   "id": "skip.no_change",
+   "pass": true,
+   "detail": "skipping every step changed nothing in the project"
+  },
+  {
+   "step": "specimen",
+   "id": "skip.closed",
+   "pass": true,
+   "detail": "Close takes the card away"
+  },
+  {
+   "step": "specimen",
+   "id": "restart2",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step1",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step2",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step3",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step4",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step5",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step6",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step7",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.step8",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "specimen",
+   "id": "show.finished",
+   "pass": true,
+   "detail": "outcomes ['shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown']"
+  },
+  {
+   "step": "share",
+   "id": "start",
+   "pass": true,
+   "detail": "? ▸ Guide: Share and save a copy"
+  },
+  {
+   "step": "share",
+   "id": "hand.step1",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step2",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step3",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step4",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step5",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step6",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step7",
+   "pass": true,
+   "detail": "by hand: key + text → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step8",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.step9",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "share",
+   "id": "hand.finished",
+   "pass": true,
+   "detail": "finished: True, outcomes ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']"
+  },
+  {
+   "step": "share",
+   "id": "restart",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "share",
+   "id": "skip.all",
+   "pass": true,
+   "detail": "Skip ×6 of 9 steps: finished=True; steps already true when they began (no Skip needed): [4, 6, 8]"
+  },
+  {
+   "step": "share",
+   "id": "skip.no_change",
+   "pass": true,
+   "detail": "skipping every step changed nothing in the project"
+  },
+  {
+   "step": "share",
+   "id": "skip.closed",
+   "pass": true,
+   "detail": "Close takes the card away"
+  },
+  {
+   "step": "share",
+   "id": "restart2",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "share",
+   "id": "show.step1",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step2",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step3",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step4",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step5",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step6",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step7",
+   "pass": true,
+   "detail": "Show me (key + text) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.step8",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "share",
+   "id": "show.finished",
+   "pass": true,
+   "detail": "outcomes ['shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'done']"
+  },
+  {
+   "step": "report",
+   "id": "start",
+   "pass": true,
+   "detail": "? ▸ Guide: Report a problem"
+  },
+  {
+   "step": "report",
+   "id": "hand.step1",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step2",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step3",
+   "pass": true,
+   "detail": "by hand: click + text → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step4",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step5",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step6",
+   "pass": true,
+   "detail": "by hand: click → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step7",
+   "pass": true,
+   "detail": "by hand: rclick → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.step8",
+   "pass": true,
+   "detail": "by hand: key → done"
+  },
+  {
+   "step": "report",
+   "id": "hand.finished",
+   "pass": true,
+   "detail": "finished: True, outcomes ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done']"
+  },
+  {
+   "step": "report",
+   "id": "ticket.sent",
+   "pass": true,
+   "detail": "tickets at the fake server: 1, key 3daw_usertest_fake_key"
+  },
+  {
+   "step": "report",
+   "id": "restart",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "report",
+   "id": "skip.all",
+   "pass": true,
+   "detail": "Skip ×6 of 8 steps: finished=True; steps already true when they began (no Skip needed): [6, 8]"
+  },
+  {
+   "step": "report",
+   "id": "skip.closed",
+   "pass": true,
+   "detail": "Close takes the card away"
+  },
+  {
+   "step": "report",
+   "id": "restart2",
+   "pass": true,
+   "detail": "started again"
+  },
+  {
+   "step": "report",
+   "id": "show.step1",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step2",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step3",
+   "pass": true,
+   "detail": "Show me (click + text) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step4",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step5",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step6",
+   "pass": true,
+   "detail": "Show me (click) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step7",
+   "pass": true,
+   "detail": "Show me (rclick) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.step8",
+   "pass": true,
+   "detail": "Show me (key) → shown"
+  },
+  {
+   "step": "report",
+   "id": "show.finished",
+   "pass": true,
+   "detail": "outcomes ['shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown']"
+  },
+  {
+   "step": "menu",
+   "id": "finished_checked",
+   "pass": true,
+   "detail": "checked: ['Guide: Make a track, beat to render', 'Guide: Grow a sound (Specimen)', 'Guide: Share and save a copy', 'Guide: Report a problem']"
+  },
+  {
+   "step": "report",
+   "id": "strip",
+   "pass": true,
+   "detail": "description, this panel / whole window / no screenshot, Cancel, Send"
+  },
+  {
+   "step": "report",
+   "id": "nothing_before_send",
+   "pass": true,
+   "detail": "nothing posted before Send"
+  },
+  {
+   "step": "report",
+   "id": "sent",
+   "pass": true,
+   "detail": "ticket: panel arrangement, screenshot none"
+  },
+  {
+   "step": "resume",
+   "id": "saved",
+   "pass": true,
+   "detail": "guides.zon: // 3DAW guides (D166): the guide to resume and the ones finished. Written by 3DAW.\n.{\n    .schema = \"3daw.guides/1\",\n    .resume_id = \"share\",\n    .resume_step = 2,\n    .finished = .{\n        \"default"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Every guide runs end to end three ways: by hand (each step moves on when the real control is used), every step skipped (nothing changes), and Show me on every step.",
+  "Fixed: a track you add is selected (loading a kit right after + MIDI said \"Select a track first\").",
+  "Fixed: ⇧⌘M opens the new MIDI clip in the Clip View, as Live.",
+  "Fixed: the first track in a new set is \"Track 1\" (Main no longer counted).",
+  "Fixed: a guide step never advances in the middle of a drag.",
+  "Jorik's call (docs/ux-review-2026-12.md): kit clips open on keys that play nothing (J1); Save a Copy only in the palette (J2); the host's \"Leave\" (J3); stale status hints (J4); the Lab's Add a Specimen without a track (J5); D160 presets not in the menu yet (J6); no shipped samples (J7)."
+ ],
+ "shots": [
+  "01-help-menu.png",
+  "02-default-step1.png",
+  "03-default-hand-step3.png",
+  "04-default-hand-step7.png",
+  "05-default-hand-step9.png",
+  "06-default-hand-step14.png",
+  "07-default-hand-step19.png",
+  "08-default-hand-step22.png",
+  "09-default-hand-step27.png",
+  "10-default-done.png",
+  "11-default-show-step4.png",
+  "12-default-show-step19.png",
+  "13-specimen-step1.png",
+  "14-specimen-hand-step3.png",
+  "15-specimen-hand-step6.png",
+  "16-specimen-hand-step7.png",
+  "17-specimen-done.png",
+  "18-specimen-show-step3.png",
+  "19-share-step1.png",
+  "20-share-hand-step2.png",
+  "21-share-hand-step3.png",
+  "22-share-hand-step9.png",
+  "23-share-done.png",
+  "24-share-show-step2.png",
+  "25-report-step1.png",
+  "26-report-hand-step2.png",
+  "27-report-hand-step3.png",
+  "28-report-hand-step5.png",
+  "29-report-hand-step7.png",
+  "30-report-done.png",
+  "31-report-show-step5.png",
+  "32-report-from-menu.png"
+ ],
+ "data": {
+  "guides": {
+   "default": {
+    "by_hand": [
+     "skipped",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done"
+    ],
+    "show_me": [
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "done",
+     "shown",
+     "done",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown"
+    ]
+   },
+   "specimen": {
+    "by_hand": [
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done"
+    ],
+    "show_me": [
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown"
+    ]
+   },
+   "share": {
+    "by_hand": [
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done"
+    ],
+    "show_me": [
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "done"
+    ]
+   },
+   "report": {
+    "by_hand": [
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done",
+     "done"
+    ],
+    "show_me": [
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown",
+     "shown"
+    ]
+   }
+  },
+  "guides_zon": "// 3DAW guides (D166): the guide to resume and the ones finished. Written by 3DAW.\n.{\n    .schema = \"3daw.guides/1\",\n    .resume_id = \"share\",\n    .resume_step = 2,\n    .finished = .{\n        \"default\",\n        \"specimen\",\n        \"share\",\n        \"report\",\n    },\n}",
+  "wall_seconds": 54.9,
+  "app_log_tail": "ed, backup cleared\ninfo: Preset Crushed Kit: 8 zones, 8 pads\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-help-guides-5c8j1df_ (132.7x real time)\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: session: sharing as u-067d4eaf1403cb23; ticket 3daw1.endpointadc3e4a5lywn4pkdb4ddqbnrn7bkzpchw7t4y4aok5g3dq2l5pnkybabaafdemqlvo5agaiavqkaubnlxibqcajkaaicuudx2flbjdjcgcvv73gj4h5qgaibfiabaksqo7ivmzfwgjwboj7godq7way.05e9227d22e027a60d031cf93f352231.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-hand (without history: the project is shared)\ninfo: session: sharing as u-067d4eaf1403cb23; ticket 3daw1.endpointactr6edwsjoaglktttod6ar2djqn5m53ycayel6eznq5ovdz5mz2ubabaafdemqlt2wagaiavqkaubm6vqbqcajkaaicuudx2flbjdjcgcvv73gj3duqgaibfiabaksqo7ivmzfwgjwboj7godmosay.1119e48addb8aa63a939578c0863ccb0.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-show (without history: the project is shared)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
+  "tickets": [
+   "arrangement",
+   "arrangement",
+   "arrangement"
+  ]
+ }
+}

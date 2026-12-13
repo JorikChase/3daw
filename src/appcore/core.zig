@@ -124,6 +124,9 @@ pub const Host = struct {
         // ---- requests only the platform can answer
         /// R: reverse audio clips (desktop: a background render, then `Core.reverseClip`).
         reverse: *const fn (ctx: *anyopaque, clips: []const core.Id) anyerror!void,
+        /// D173 ⌘J with audio in the range: render each audio track's clips over `range`
+        /// (desktop: a background render), then `Core.consolidateApply`.
+        consolidate: *const fn (ctx: *anyopaque, tracks: []const core.Id, range: core.arrange.Range) anyerror!void,
         /// Files dropped / injected (`ui.Request.import`).
         import: *const fn (ctx: *anyopaque, paths: []const []const u8, track: ?core.Id, at: core.Tick) anyerror!void,
         /// Native instruments: files dropped on a zone map / drum pad (`ui.Request.inst_sample`).
@@ -265,7 +268,9 @@ pub const Core = struct {
             .import => |i| try h.vt.import(h.ctx, i.paths, i.track, i.at),
             .inst_sample => |i| try h.vt.instSample(h.ctx, i.device, i.pad, i.note, i.start, i.paths),
             .session => |sr| try c.sessionRequest(sr),
-            .arrange => |a| _ = try c.arrange(a),
+            .arrange => |a| if (a.op == .consolidate) try c.consolidate(a) else {
+                _ = try c.arrange(a);
+            },
             .reverse => |x| try c.reverse(x.clips, x.tracks, x.range),
             .transport => |t| try c.transport(t),
             .settings => |x| c.recordPref(x), // the desktop shell applies the Audio / MIDI ones first
@@ -363,6 +368,55 @@ pub const Core = struct {
         const ids = try core.arrange.audioInside(c.gpa, c.project, tracks, range, &midi);
         defer c.gpa.free(ids);
         if (ids.len > 0) try h.vt.reverse(h.ctx, ids);
+    }
+
+    /// D173 ⌘J (Live's Consolidate): a time range on `tracks`, or `clips` (their tracks, from the
+    /// earliest start to the latest end). MIDI alone joins at once; with audio in it the shell
+    /// renders first and `consolidateApply` makes the whole join one undo step.
+    pub fn consolidate(c: *Core, r: core.arrange.Request) !void {
+        var tracks: std.ArrayList(core.Id) = .empty;
+        defer tracks.deinit(c.gpa);
+        var range = r.range;
+        if (range.valid()) {
+            try tracks.appendSlice(c.gpa, r.tracks);
+        } else {
+            range = .{ .start = std.math.maxInt(core.Tick), .end = 0 };
+            for (r.clips) |id| {
+                const any = P.findAnyClip(c.project, id) orelse continue;
+                const ti, const s, const e = switch (any) {
+                    .audio => |l| .{ l.track, c.project.tracks.items[l.track].clips.items[l.clip].start, c.project.tracks.items[l.track].clips.items[l.clip].start + c.project.tracks.items[l.track].clips.items[l.clip].length },
+                    .midi => |l| .{ l.track, c.project.tracks.items[l.track].midi_clips.items[l.index].start, c.project.tracks.items[l.track].midi_clips.items[l.index].start + c.project.tracks.items[l.track].midi_clips.items[l.index].length },
+                };
+                range.start = @min(range.start, s);
+                range.end = @max(range.end, e);
+                const tid = c.project.tracks.items[ti].id;
+                if (std.mem.indexOfScalar(core.Id, tracks.items, tid) == null) try tracks.append(c.gpa, tid);
+            }
+            if (!range.valid()) return;
+        }
+        var audio = false;
+        for (tracks.items) |tid| if (c.project.trackIndex(tid)) |ti| {
+            const t = &c.project.tracks.items[ti];
+            if (t.kind == .midi) continue;
+            for (t.clips.items) |cl| audio = audio or (cl.lane == P.none and cl.start < range.end and cl.start + cl.length > range.start);
+        };
+        if (!audio) {
+            _ = try c.arrange(.{ .op = .consolidate, .tracks = tracks.items, .range = range });
+            return;
+        }
+        try c.host.vt.consolidate(c.host.ctx, tracks.items, range);
+    }
+
+    /// D173: the shell's renders are in (`audio`, project media): join everything as one undo
+    /// step named "consolidate".
+    pub fn consolidateApply(c: *Core, tracks: []const core.Id, range: core.arrange.Range, audio: []const core.arrange.Rendered) !usize {
+        c.arrange_ops += 1;
+        const group: u64 = 0x434f_4e00_0000_0000 | @as(u64, c.arrange_ops); // "CON"
+        const a: ArrangeApplier = .{ .c = c, .group = group };
+        defer c.publish(true);
+        const n = try core.arrange.consolidate(a, c.gpa, tracks, range, audio);
+        c.history.labelLast(group, "consolidate");
+        return n;
     }
 
     pub fn arrange(c: *Core, r: core.arrange.Request) !core.arrange.Outcome {
@@ -1042,7 +1096,7 @@ pub const Core = struct {
             .loop_start = c.loop.start,
             .loop_end = c.loop.end,
             .meters = c.ui_meters.items,
-            .master = .{ .peak = s.master_peak },
+            .master = .{ .peak = s.master_peak, .rms = s.master_rms },
             .param_values = c.liveParams(),
             .mod_values = c.liveMods(),
             .fx_gr = c.fxGr(),

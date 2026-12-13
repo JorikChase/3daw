@@ -424,7 +424,15 @@ const web_vt: appcore.Host.VTable = .{
     .record = hostRecord,
     .devtools = hostDevtools,
     .reverse = hostReverse,
+    .consolidate = hostConsolidate,
 };
+
+/// D173: joining audio needs an offline render; the browser build joins MIDI only for now.
+fn hostConsolidate(_: *anyopaque, tracks: []const core.Id, range: core.arrange.Range) anyerror!void {
+    _ = tracks;
+    _ = range;
+    app.say(.warn, "Consolidate: audio clips are joined in the desktop app (the browser joins MIDI clips)", .{});
+}
 
 fn hostApply(_: *anyopaque, c: core.Command, coalesce: u64) anyerror!core.project.Applied {
     return app.history.do(gpa, &app.project, c, coalesce);

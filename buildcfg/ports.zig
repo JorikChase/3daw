@@ -88,6 +88,7 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     const ui = M.mod(b, "src/ui/headless.zig", t, optimize);
     ui.addImport("core", core);
     ui.addImport("patterns", patterns);
+    ui.addAnonymousImport("guide_lib", .{ .root_source_file = b.path("design/guides/lib.zig") }); // D166
     var out: [8]Built = undefined;
     for ([_][]const u8{ "core", "dsp", "io", "platform", "engine", "mcp", "sounds", "ui" }, [_]*std.Build.Module{ core, dsp, io, platform, engine, mcp, sounds, ui }, 0..) |n, m, i| {
         out[i] = .{ .name = n, .exe = b.addTest(.{ .root_module = m, .name = b.fmt("test-{s}", .{n}) }) };

@@ -223,7 +223,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 
 | Action | Live (macOS) | 3DAW | Note |
 |---|---|---|---|
-| Clip context menu | right-click a clip | works | Radial by default (D89), a list via Settings ▸ Right-click menus. It holds Rename, Colour (16), Duplicate, Split here, Reverse (audio), Warp on/off (audio), Consolidate (MIDI) and Delete, and selects the clip. New command `set_clip_color` (MCP `clip_set_color`, collab fuzz generator). |
+| Clip context menu | right-click a clip | works | A list by default (D172; it was the radial, D89), the radial via Settings ▸ Right-click menus. It holds Rename, Colour (16), Duplicate, Split here, Reverse (audio), Warp on/off (audio), Consolidate (MIDI) and Delete, and selects the clip. New command `set_clip_color` (MCP `clip_set_color`, collab fuzz generator). |
 | Record | F9 | works | Global record; armed tracks record. |
 | Arm Arrangement recording | ⇧F9 | missing | |
 | MIDI overdub | switch | missing | |

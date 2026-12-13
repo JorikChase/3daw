@@ -606,7 +606,7 @@ test "clip context menu: right-click a clip → colour, split here, warp, rename
     }.go;
     try rclick(&f, 12 * tpq);
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
-    try testing.expectEqual(ctx.Style.radial, f.v.ctx.style); // D89 default
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // D172 default
     try pick(&f, "Colour");
     try pick(&f, "Blue");
     try f.frame();
@@ -1684,6 +1684,10 @@ test "D163 Export Audio: Render Range picks the time selection, the loop or the 
     try testing.expectEqual(@as(Tick, 4 * tpq), st.len);
     try testing.expectEqual(@as(usize, 2), st.n_tracks);
     try f.frame();
+    // D168: the range options sit in the Render Range chooser
+    try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 0 } }) == null);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.menu), .val = @intFromEnum(render.Menu.range) } });
+    try f.frame();
     for (0..3) |i| try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = @intCast(i) } }) != null);
     render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 1 } });
     try testing.expectEqual(@as(Tick, 12 * tpq), st.start);
@@ -1763,4 +1767,76 @@ test "D154 H.52 track volume / pan: a click types a value (Return), a double-cli
     try f.frame();
     try testing.expect(f.v.num_edit == null);
     try testing.expect(f.p.tracks.items[1].gain_db != 0);
+}
+
+test "D167 a value field too narrow for its value collapses to a glyph: drag ↔ fine, ↕ coarse; click types; Delete resets; the tree and hint say so" {
+    const gpa = testing.allocator;
+    const wg = @import("layout/widgets.zig");
+    var f = try F.init(gpa);
+    defer f.deinit();
+    f.v.header_w = 100; // a narrow header: Pan gets 13 pt, Volume 39 pt
+    try f.frame();
+    try f.frame();
+    const tid = f.p.tracks.items[1].id;
+    const pn = f.v.findNode(.{ .pan = tid }) orelse return error.SkipZigTest;
+    const gn = f.v.findNode(.{ .gain = tid }).?;
+    try testing.expect(wg.collapsed(pn.rect));
+    try testing.expect(!wg.collapsed(gn.rect));
+    // the tree marks it
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    var idb: [96]u8 = undefined;
+    const pid = try std.fmt.bufPrint(&idb, "\"arrangement.track.{d}.header.pan\"", .{tid});
+    const at = std.mem.indexOf(u8, aw.written(), pid).?;
+    const end = std.mem.indexOfPos(u8, aw.written(), at, "\"actions\"").?;
+    try testing.expect(std.mem.indexOf(u8, aw.written()[at..end], "\"glyph\":true") != null);
+    const c = [2]f32{ pn.rect.x + pn.rect.w / 2, pn.rect.y + pn.rect.h / 2 };
+    // 10 pt to the right: fine (a fifth of a normal drag)
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_move = .{ .x = c[0] + 10, .y = c[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0] + 10, .y = c[1] } });
+    try f.frame();
+    const fine = f.p.tracks.items[1].pan;
+    try testing.expect(fine > 0);
+    _ = try f.p.apply(gpa, .{ .set_track_pan = .{ .track = tid, .pan = 0 } });
+    try f.frame();
+    // 10 pt up: coarse
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_move = .{ .x = c[0], .y = c[1] - 10 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] - 10 } });
+    try f.frame();
+    const coarse = f.p.tracks.items[1].pan;
+    try testing.expect(@abs(coarse / fine - wg.glyph_coarse / wg.glyph_fine) < 0.6); // 5× (pan rounds to 0.01)
+    // a click types, Delete resets
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+    try f.frame();
+    try testing.expect(f.v.num_edit != null);
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[1].pan);
+}
+
+test "D173 ⌘J on ⌘-clicked clips asks to consolidate exactly them; on a time range, the range" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(0, 10 * tpq, cmd);
+    const r1 = try keyReqs(&f, .j, cmd);
+    var got: ?core.arrange.Request = null;
+    for (r1) |r| if (r == .arrange and r.arrange.op == .consolidate) {
+        got = r.arrange;
+    };
+    try testing.expectEqual(@as(usize, 2), got.?.clips.len);
+    try testing.expect(!got.?.range.valid());
+    try f.dragSel(0, 1 * tpq, 1, 3 * tpq, .{});
+    const r2 = try keyReqs(&f, .j, cmd);
+    got = null;
+    for (r2) |r| if (r == .arrange and r.arrange.op == .consolidate) {
+        got = r.arrange;
+    };
+    try testing.expectEqual(@as(Tick, 1 * tpq), got.?.range.start);
+    try testing.expectEqual(@as(usize, 2), got.?.tracks.len);
 }
