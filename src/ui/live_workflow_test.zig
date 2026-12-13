@@ -98,17 +98,28 @@ const F = struct {
                     _ = try core.arrange.reverseClip(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, id, rev.id, rev.frames);
                 }
             },
-            .transport => |t| switch (t) {
+            .transport => |t| switch (t) { // D162: as appcore, the loop is a project command
                 .set_loop => |l| {
-                    f.status.loop_start = l.start;
-                    f.status.loop_end = l.end;
+                    f.steps += 1;
+                    _ = try f.h.do(f.gpa, &f.p, .{ .set_loop = .{ .start = l.start, .end = l.end, .on = l.on orelse f.p.loop_on } }, l.coalesce);
+                    f.syncLoop();
                 },
-                .toggle_loop => f.status.loop_on = !f.status.loop_on,
+                .toggle_loop => {
+                    f.steps += 1;
+                    const none_yet = f.p.loop_end <= f.p.loop_start;
+                    _ = try f.h.do(f.gpa, &f.p, .{ .set_loop = .{ .start = if (none_yet) 0 else f.p.loop_start, .end = if (none_yet) 16 * tpq else f.p.loop_end, .on = !f.p.loop_on } }, 0);
+                    f.syncLoop();
+                },
                 .locate => |x| f.status.playhead = x,
                 else => {},
             },
             else => {},
         };
+    }
+    fn syncLoop(f: *F) void {
+        f.status.loop_on = f.p.loop_on;
+        f.status.loop_start = f.p.loop_start;
+        f.status.loop_end = f.p.loop_end;
     }
     fn key(f: *F, k: T.Key, mods: T.Mods) !void {
         try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
@@ -1615,4 +1626,39 @@ test "D154 edge drag trims, Shift at the edge stretches; ⌘ while trimming bypa
     c = clipAt(&f, 0, 0).?;
     try testing.expect(c.warp.on);
     try testing.expect(c.length > 6 * tpq);
+}
+
+test "D162 ⌘L loops the time selection or the selected clips' span and switches the loop on; one undo step" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // a time range 1..3 over T0..T1
+    try f.dragSel(0, 1 * tpq, 1, 3 * tpq, .{});
+    const n0 = f.steps;
+    try f.key(.l, cmd);
+    try testing.expectEqual(n0 + 1, f.steps); // one request
+    try testing.expect(f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 1 * tpq), f.p.loop_start);
+    try testing.expectEqual(@as(Tick, 3 * tpq), f.p.loop_end);
+    try testing.expect(try f.h.undo(gpa, &f.p)); // one step: back to no loop at all
+    try testing.expect(!f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 0), f.p.loop_end);
+    // two ⌘-clicked clips: T0 0..4 and T1 8..16 → 0..16
+    try f.clickAt(2, 5 * tpq, .{});
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(1, 10 * tpq, cmd);
+    try f.key(.l, cmd);
+    try testing.expect(f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 0), f.p.loop_start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
+    // one clicked clip: exactly its span (the loop stays on)
+    try f.clickTitle(1, 10 * tpq, .{});
+    try f.key(.l, cmd);
+    try testing.expect(f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.p.loop_start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(@as(Tick, 0), f.p.loop_start); // back to the two-clip span
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
 }

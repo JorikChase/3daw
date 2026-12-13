@@ -1093,9 +1093,14 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         return true;
     }
     if (eq(u8, op, "loop_selection")) {
-        if (has_range) {
-            v.req(.{ .transport = .{ .set_loop = .{ .start = r.start, .end = r.end } } });
-            if (!v.status.loop_on) v.req(.{ .transport = .toggle_loop });
+        // D162 (Live): the brace on exactly the time range, or on the selected clips' joint span,
+        // and the loop on: one request, one undo step. Nothing selected: the switch toggles.
+        var span: ?A.Range = if (has_range) r else null;
+        if (span == null) for (cls) |id| if (clipSpan(p, id)) |sp| {
+            span = if (span) |x| A.Range{ .start = @min(x.start, sp.start), .end = @max(x.end, sp.end) } else .{ .start = sp.start, .end = sp.end };
+        };
+        if (span) |x| {
+            v.req(.{ .transport = .{ .set_loop = .{ .start = x.start, .end = x.end, .on = true } } });
         } else v.req(.{ .transport = .toggle_loop });
         return true;
     }

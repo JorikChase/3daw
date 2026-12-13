@@ -321,7 +321,9 @@ pub const Transport = union(enum) {
     record,
     toggle_loop,
     locate: core.Tick,
-    set_loop: struct { start: core.Tick, end: core.Tick },
+    /// D162: the brace (and the switch when `on` is set; null keeps it). One undo step;
+    /// `coalesce` ≠ 0 folds a drag's changes into one.
+    set_loop: struct { start: core.Tick, end: core.Tick, on: ?bool = null, coalesce: u64 = 0 },
     /// Live's O: metronome on/off (null = toggle); level in dB (Settings ▸ Metronome).
     metronome: ?bool,
     metronome_level: f32,

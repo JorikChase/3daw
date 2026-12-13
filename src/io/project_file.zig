@@ -218,6 +218,10 @@ const FileJ = struct {
     xfade_curve: P.XfadeCurve = .dipless,
     // D117 Live's locators (absent in older files: none)
     locators: []const LocatorJ = &.{},
+    // D162 Live's loop brace and switch (absent in older files: none, off)
+    loop_start: core.Tick = 0,
+    loop_end: core.Tick = 0,
+    loop_on: bool = false,
 };
 const LocatorJ = struct { id: core.Id, tick: core.Tick, name: []const u8 = "" };
 
@@ -395,7 +399,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     for (p.scenes.items, sc) |*x, *o| o.* = .{ .id = x.id, .name = x.name.slice(), .color = x.color };
     const lj = try a.alloc(LocatorJ, p.locators.items.len);
     for (p.locators.items, lj) |*x, *o| o.* = .{ .id = x.id, .tick = x.tick, .name = x.name.slice() };
-    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj };
+    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj, .loop_start = p.loop_start, .loop_end = p.loop_end, .loop_on = p.loop_on };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
@@ -499,6 +503,11 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     }
     p.launch_quant = if (f.launch_quant == .global) .bar_1 else f.launch_quant;
     p.crossfader = if (f.crossfader >= -1 and f.crossfader <= 1) f.crossfader else 0;
+    if (f.loop_start >= 0 and f.loop_end >= f.loop_start) {
+        p.loop_start = f.loop_start;
+        p.loop_end = f.loop_end;
+        p.loop_on = f.loop_on and f.loop_end > f.loop_start;
+    }
     p.xfade_curve = f.xfade_curve;
     try p.locators.ensureTotalCapacity(gpa, f.locators.len);
     for (f.locators) |x| if (x.tick >= 0) {

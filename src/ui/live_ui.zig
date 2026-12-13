@@ -981,10 +981,10 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             if (d.kind == .loop_start) {
                 const len = d.t1 - d.t0;
                 const s = @max(0, d.t0 + steps * unit);
-                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = s + len } } });
+                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = s + len, .coalesce = v.dragKey(62, 0) } } });
             } else {
                 const e_ = @max(d.t0 + unit, d.t1 + steps * unit);
-                v.req(.{ .transport = .{ .set_loop = .{ .start = d.t0, .end = e_ } } });
+                v.req(.{ .transport = .{ .set_loop = .{ .start = d.t0, .end = e_, .coalesce = v.dragKey(62, 1) } } });
             }
         },
         else => {},

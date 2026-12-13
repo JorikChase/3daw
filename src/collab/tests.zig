@@ -350,6 +350,10 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_tempo => .{ .set_tempo = .{ .bpm = 60 + r.float(f64) * 140 } },
         // D117: locators (a bad id or tick is rejected), signature, monitor
         .set_signature => .{ .set_signature = .{ .beats = r.uintLessThan(u8, 9) } },
+        .set_loop => blk: { // D162 (a bad brace is rejected)
+            const s0 = r.intRangeAtMost(i64, -1, 16) * 705_600;
+            break :blk .{ .set_loop = .{ .start = s0, .end = s0 + r.intRangeAtMost(i64, 0, 8) * 705_600, .on = r.boolean() } };
+        },
         .add_locator => .{ .add_locator = .{ .tick = r.intRangeAtMost(i64, -1, 64) * 705_600, .name = nm } },
         .move_locator => .{ .move_locator = .{ .locator = if (pick(r, P.Locator, p.locators.items)) |l| l.id else 999_999, .tick = r.intRangeAtMost(i64, 0, 64) * 705_600 } },
         .rename_locator => .{ .rename_locator = .{ .locator = if (pick(r, P.Locator, p.locators.items)) |l| l.id else 999_999, .name = nm } },

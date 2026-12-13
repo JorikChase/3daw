@@ -2271,7 +2271,7 @@ pub const View = struct {
                     .l => s = std.math.clamp(d.s0 + dt, 0, d.e0 - @divTrunc(tpq, 4)),
                     .r => e = @max(d.s0 + @divTrunc(tpq, 4), d.e0 + dt),
                 }
-                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
+                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e, .coalesce = v.dragKey(61, 0) } } });
             },
             .warp_marker => warp_ui.pointerDrag(v, x, mods),
             .cv => clip_view.pointerDrag(v, p, x, y, mods),
