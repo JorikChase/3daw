@@ -230,6 +230,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_track_color => .{ .set_track_color = .{ .track = anyTrack(r, p), .color = r.int(u32) & 0xffffff } },
         .set_track_gain => .{ .set_track_gain = .{ .track = anyTrack(r, p), .db = r.float(f32) * 60 - 50 } },
         .set_track_pan => .{ .set_track_pan = .{ .track = anyTrack(r, p), .pan = r.float(f32) * 2.2 - 1.1 } },
+        .set_track_width => .{ .set_track_width = .{ .track = anyTrack(r, p), .width = r.float(f32) * 2.4 - 0.2 } }, // D155; some out of range
         .set_track_mute => .{ .set_track_mute = .{ .track = anyTrack(r, p), .on = r.boolean() } },
         // Live's crossfader (docs/live-gaps.md); some values out of range are rejected
         .set_track_xfade => .{ .set_track_xfade = .{ .track = anyTrack(r, p), .side = r.enumValue(P.XfadeSide) } },
@@ -614,7 +615,7 @@ test "fuzz: two peers, every Command variant, concurrent rounds converge byte-id
     // every seed must converge; every Command variant must be applied in at least one seed (per
     // seed it is random which rare variants come up, more so as variants are added)
     var seen = std.EnumArray(std.meta.Tag(Command), usize).initFill(0);
-    for ([_]u64{ 0x3DA3, 1, 2, 3, 4, 5, 6, 7 }) |seed| try fuzzOnce(seed, &seen);
+    for ([_]u64{ 0x3DA3, 1, 2, 3, 4, 5, 6, 7, 8, 9 }) |seed| try fuzzOnce(seed, &seen);
     for (std.enums.values(std.meta.Tag(Command))) |t| {
         if (seen.get(t) == 0) std.debug.print("variant never applied in any seed: {s}\n", .{@tagName(t)});
         try testing.expect(seen.get(t) > 0);
