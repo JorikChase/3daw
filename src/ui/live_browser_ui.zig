@@ -117,6 +117,81 @@ pub const sections = [_]struct { title: []const u8, first: Cat, last: Cat }{
 pub const Chip = enum(u8) { device, groove, image, midi_clip, midi_file, midi_tool, preset, sample, set, tuning, video };
 pub const chip_labels = [_][]const u8{ "Device", "Groove", "Image", "MIDI Clip", "MIDI File", "MIDI Tool", "Preset", "Sample", "Set", "Tuning", "Video" };
 
+/// D156: the Plug-Ins category grouped by format (VST3 / AU / CLAP), by maker, or by type
+/// (instruments / audio effects / MIDI effects, then the subcategory from the plug-in's own
+/// metadata). The palette writes a plug-in item's detail as "maker · format · type · sub".
+pub const PlugGroup = enum(u8) {
+    format,
+    maker,
+    kind,
+
+    pub fn label(g: PlugGroup) []const u8 {
+        return switch (g) {
+            .format => "By format",
+            .maker => "By maker",
+            .kind => "By type",
+        };
+    }
+    pub fn id(g: PlugGroup) []const u8 {
+        return switch (g) {
+            .format => "format",
+            .maker => "maker",
+            .kind => "type",
+        };
+    }
+};
+
+/// Field `k` of a plug-in item's detail (0 maker, 1 format, 2 type, 3 subcategory).
+pub fn plugField(it: eds.Browser.Item, k: usize) []const u8 {
+    var parts = std.mem.splitSequence(u8, it.detail, " \u{00b7} ");
+    var i: usize = 0;
+    while (parts.next()) |p| : (i += 1) if (i == k) return std.mem.trim(u8, p, " ");
+    return "";
+}
+
+/// The group (level 0) / subgroup (level 1, By type only) label of a plug-in item.
+pub fn plugGroupOf(g: PlugGroup, it: eds.Browser.Item, level: u1) []const u8 {
+    const f = switch (g) {
+        .format => plugField(it, 1),
+        .maker => plugField(it, 0),
+        .kind => if (level == 0) plugField(it, 2) else plugField(it, 3),
+    };
+    if (f.len > 0) return f;
+    return switch (g) {
+        .format => "Other",
+        .maker => "Unknown maker",
+        .kind => if (level == 0) "Audio Effects" else "Other",
+    };
+}
+
+fn groupRank(g: PlugGroup, level: u1, label: []const u8) u8 {
+    const order: []const []const u8 = switch (g) {
+        .format => &.{ "VST3", "AU", "CLAP" },
+        .maker => &.{},
+        .kind => if (level == 0) &.{ "Instruments", "Audio Effects", "MIDI Effects" } else &.{},
+    };
+    for (order, 0..) |o, i| if (std.mem.eql(u8, o, label)) return @intCast(i);
+    if (std.mem.eql(u8, label, "Other") or std.mem.eql(u8, label, "Unknown maker")) return 250;
+    return 100;
+}
+
+fn groupLess(g: PlugGroup, level: u1, a: []const u8, b: []const u8) bool {
+    const ra = groupRank(g, level, a);
+    const rb = groupRank(g, level, b);
+    if (ra != rb) return ra < rb;
+    return std.ascii.orderIgnoreCase(a, b) == .lt;
+}
+
+pub fn groupKey(g: PlugGroup, label: []const u8, sub: []const u8) u64 {
+    var h = std.hash.Wyhash.init(0xd156);
+    h.update(g.id());
+    h.update("\x00");
+    h.update(label);
+    h.update("\x00");
+    h.update(sub);
+    return h.final();
+}
+
 /// The Name column's companions (Live's column menu); Name is always shown.
 pub const Col = enum(u8) { name, kind, date, size };
 pub const col_labels = [_][]const u8{ "Name", "Type", "Date Modified", "Size" };
@@ -140,6 +215,12 @@ pub const State = struct {
     sort: Col = .name,
     desc: bool = false,
     cols: u8 = 0,
+    /// D156: how Plug-Ins are grouped (remembered in browser.zon).
+    plug_group: PlugGroup = .format,
+    /// Per frame: the group folder rows drawn (Hit.k of `.group` indexes this).
+    grp_keys: [256]u64 = undefined,
+    grp_rows: [256]Group = undefined,
+    grp_n: u16 = 0,
     preview: bool = false,
     /// Collections: tags (gpa-owned strings), and the user's Places folders (absolute paths).
     tags: std.ArrayList(Tag) = .empty,
@@ -417,12 +498,91 @@ fn hit(v: *View, kind: Kind, k: u16, r: Rect, clip: Rect) void {
     v.node(.{ .live_br = .{ .kind = kind, .k = k } }, r, clip);
 }
 
-pub const Kind = enum(u8) { back, fwd, search, filter, view, cat, chip, fold, sort, cols, tag_add, preview, place };
+pub const Kind = enum(u8) { back, fwd, search, filter, view, cat, chip, fold, sort, cols, tag_add, preview, place, group, group_by };
+
+/// D156: plug-ins are on screen (the Plug-Ins category, or All with its Plug-Ins folder open).
+pub fn plugsShown(v: *const View) bool {
+    const s = &v.lv_br;
+    if (s.search_len > 0) return false;
+    return s.cat == .plugins or (s.cat == .all and s.open & (@as(u32, 1) << @as(u5, @intCast(@intFromEnum(Cat.plugins)))) != 0);
+}
 pub const Hit = struct { kind: Kind, k: u16 = 0 };
 
 // ------------------------------------------------------------------ rows
 
-pub const Row = struct { item: ?u32 = null, fold: ?Cat = null, y: f32, depth: u8 = 0 };
+pub const Row = struct { item: ?u32 = null, fold: ?Cat = null, y: f32, depth: u8 = 0, group: ?Group = null };
+
+/// D156: a plug-in group folder row (`key` names its open state in `open_dirs`).
+pub const Group = struct { label: []const u8, key: u64, count: u32, level: u1 };
+
+/// Plug-ins `idx` (sorted) as group folders, their items under the open ones.
+fn plugRows(v: *const View, idx: []const u32, depth: u8, n: *usize, y: *f32, rh: f32, out: []Row) void {
+    const s = &v.lv_br;
+    const g = s.plug_group;
+    const items = v.ws.browser.items.items;
+    var labels: [128][]const u8 = undefined;
+    const nl = distinct(g, 0, items, idx, "", &labels);
+    for (labels[0..nl]) |lab| {
+        if (n.* == out.len) return;
+        var cnt: u32 = 0;
+        for (idx) |k| cnt += @intFromBool(std.mem.eql(u8, plugGroupOf(g, items[k], 0), lab));
+        const key = groupKey(g, lab, "");
+        out[n.*] = .{ .group = .{ .label = lab, .key = key, .count = cnt, .level = 0 }, .y = y.*, .depth = depth };
+        n.* += 1;
+        y.* += rh;
+        if (!s.open_dirs.contains(key)) continue;
+        if (g == .kind) {
+            var subs: [64][]const u8 = undefined;
+            const ns = distinct(g, 1, items, idx, lab, &subs);
+            for (subs[0..ns]) |sub| {
+                if (n.* == out.len) return;
+                var sc: u32 = 0;
+                for (idx) |k| sc += @intFromBool(std.mem.eql(u8, plugGroupOf(g, items[k], 0), lab) and std.mem.eql(u8, plugGroupOf(g, items[k], 1), sub));
+                const sk = groupKey(g, lab, sub);
+                out[n.*] = .{ .group = .{ .label = sub, .key = sk, .count = sc, .level = 1 }, .y = y.*, .depth = depth + 1 };
+                n.* += 1;
+                y.* += rh;
+                if (!s.open_dirs.contains(sk)) continue;
+                for (idx) |k| {
+                    if (n.* == out.len) return;
+                    if (!std.mem.eql(u8, plugGroupOf(g, items[k], 0), lab) or !std.mem.eql(u8, plugGroupOf(g, items[k], 1), sub)) continue;
+                    out[n.*] = .{ .item = k, .y = y.*, .depth = depth + 2 };
+                    n.* += 1;
+                    y.* += rh;
+                }
+            }
+            continue;
+        }
+        for (idx) |k| {
+            if (n.* == out.len) return;
+            if (!std.mem.eql(u8, plugGroupOf(g, items[k], 0), lab)) continue;
+            out[n.*] = .{ .item = k, .y = y.*, .depth = depth + 1 };
+            n.* += 1;
+            y.* += rh;
+        }
+    }
+}
+
+/// The distinct group labels (level 0) or subgroup labels under `parent` (level 1), ordered.
+fn distinct(g: PlugGroup, level: u1, items: []const eds.Browser.Item, idx: []const u32, parent: []const u8, out: anytype) usize {
+    var n: usize = 0;
+    for (idx) |k| {
+        if (level == 1 and !std.mem.eql(u8, plugGroupOf(g, items[k], 0), parent)) continue;
+        const lab = plugGroupOf(g, items[k], level);
+        var dup = false;
+        for (out[0..n]) |o| dup = dup or std.mem.eql(u8, o, lab);
+        if (dup or n == out.len) continue;
+        out[n] = lab;
+        n += 1;
+    }
+    const Ctx = struct { g: PlugGroup, level: u1 };
+    std.mem.sort([]const u8, out[0..n], Ctx{ .g = g, .level = level }, struct {
+        fn lt(c: Ctx, a: []const u8, b: []const u8) bool {
+            return groupLess(c.g, c.level, a, b);
+        }
+    }.lt);
+    return n;
+}
 
 fn dirKey(path: []const u8) u64 {
     return std.hash.Wyhash.hash(0x0d1, path);
@@ -455,6 +615,10 @@ pub fn rows(v: *const View, list: Rect, rh: f32, out: []Row) []Row {
             y += rh;
             if (s.open & (@as(u32, 1) << @as(u5, @intCast(@intFromEnum(c)))) == 0) continue;
             const m = collect(v, c, &idx);
+            if (c == .plugins) { // D156: grouped as in the Plug-Ins category
+                plugRows(v, idx[0..m], 1, &n, &y, rh, out);
+                continue;
+            }
             for (idx[0..m]) |k| {
                 if (n == out.len) break;
                 out[n] = .{ .item = k, .y = y, .depth = 1 };
@@ -468,6 +632,10 @@ pub fn rows(v: *const View, list: Rect, rh: f32, out: []Row) []Row {
     if (s.cat == .folder and s.search_len == 0 and s.place < s.folders.items.len) {
         // a real tree: the folder's own entries, each open subfolder's under it
         tree(v, idx[0..m], s.folders.items[s.place], 0, &n, &y, rh, out);
+        return out[0..n];
+    }
+    if (s.cat == .plugins and s.search_len == 0) { // D156 (a search lists matches flat, Live)
+        plugRows(v, idx[0..m], 0, &n, &y, rh, out);
         return out[0..n];
     }
     for (idx[0..m]) |k| {
@@ -653,6 +821,16 @@ pub fn draw_(v: *View, e: *draw.Emitter, body: Rect) void {
     e.rect(cols, t.surface_hover, 7, g.name);
     e.text(.micro, "\u{2026}", cols.x + 4, cols.y + 10, t.text_primary, g.name);
     hit(v, .cols, 0, cols, g.name);
+    // D156: the plug-in grouping menu, in the column header while plug-ins are listed
+    if (plugsShown(v)) {
+        const gr = Rect{ .x = name_end - 72, .y = g.name.y + 2, .w = 68, .h = 14 };
+        if (gr.x > g.name.x + 48) {
+            v.button(e, gr, s.plug_group.label(), false, t.accent, g.name);
+            e.triangle(.{ .x = gr.x + gr.w - 9, .y = gr.y + 5, .w = 5, .h = 4 }, t.text_secondary, g.name);
+            hit(v, .group_by, 0, gr, g.name);
+        }
+    }
+    s.grp_n = 0;
     // rows
     const b = &v.ws.browser;
     var rb: [1024]Row = undefined;
@@ -662,6 +840,21 @@ pub fn draw_(v: *View, e: *draw.Emitter, body: Rect) void {
         const rr = Rect{ .x = g.list.x, .y = row.y, .w = g.list.w, .h = 18 };
         const indent: f32 = 6 + @as(f32, @floatFromInt(row.depth)) * 12;
         const name_w = name_end - rr.x;
+        if (row.group) |gp| { // D156: a plug-in group folder
+            const open = s.open_dirs.contains(gp.key);
+            foldTri(e, rr.x + indent, rr.y, open, t.text_dim, g.list);
+            catIcon(e, .folder, rr.x + indent + 10, rr.y + 3, t.text_secondary, g.list);
+            var lb: [96]u8 = undefined;
+            const lab = std.fmt.bufPrint(&lb, "{s}  {d}", .{ gp.label, gp.count }) catch gp.label;
+            vw.textFit(e, .xs_medium, lab, rr.x + indent + 26, rr.y + 12.5, t.text_secondary, name_w - indent - 28, rr.intersect(g.list));
+            if (s.grp_n < s.grp_keys.len) {
+                s.grp_keys[s.grp_n] = gp.key;
+                s.grp_rows[s.grp_n] = gp;
+                hit(v, .group, s.grp_n, rr, g.list);
+                s.grp_n += 1;
+            }
+            continue;
+        }
         if (row.fold) |c| {
             const open = s.open & (@as(u32, 1) << @as(u5, @intCast(@intFromEnum(c)))) != 0;
             foldTri(e, rr.x + indent, rr.y, open, t.text_dim, g.list);
@@ -897,6 +1090,11 @@ pub fn pointerDown(v: *View, h: Hit) void {
         },
         .chip => s.chips ^= @as(u16, 1) << @intCast(@min(h.k, 15)),
         .fold => s.open ^= @as(u32, 1) << @intCast(@min(h.k, 31)),
+        .group => if (h.k < s.grp_n) {
+            const key = s.grp_keys[h.k];
+            if (!s.open_dirs.remove(key)) s.open_dirs.put(v.gpa, key, {}) catch {};
+        },
+        .group_by => openMenu(v, .br_group, h),
         .sort => { // Live: a header click sorts by that column; again flips the order
             const c: Col = @enumFromInt(@min(h.k, 3));
             if (s.sort == c) s.desc = !s.desc else {
@@ -925,6 +1123,13 @@ fn openMenu(v: *View, kind: @import("live_ui.zig").Kind, h: Hit) void {
     @import("live_ui.zig").openMenu(v, kind, 0, r);
 }
 
+/// D156: group the plug-ins by format / maker / type (saved with the browser prefs).
+pub fn setPlugGroup(v: *View, g: PlugGroup) void {
+    v.lv_br.plug_group = g;
+    v.lv_br.scroll = 0;
+    av.say(v, "Plug-ins: {s}", .{g.label()});
+}
+
 /// Right-click on a Place: its menu (Remove from Sidebar, Re-index). True when handled.
 pub fn rightClick(v: *View, h: Hit) bool {
     if (h.kind != .place or h.k >= v.lv_br.folders.items.len) return false;
@@ -951,6 +1156,9 @@ pub fn buildChoice(v: *View, s: *ctx.State, kind: @import("live_ui.zig").Kind) v
             for (0..n_coll) |ci| _ = ctx.add(s, top, std.fmt.bufPrint(&buf, "{s}  ({d})", .{ cat_labels.get(@enumFromInt(ci)), ci + 1 }) catch "", .{ .live = @intCast(ci) }, tagged(st, ci, id));
             _ = ctx.add(s, top, "No Collection  (0)", .{ .live = 100 }, null);
         },
+        .br_group => for (std.enums.values(PlugGroup)) |pg| {
+            _ = ctx.add(s, top, pg.label(), .{ .live = @intFromEnum(pg) }, st.plug_group == pg);
+        },
         .br_place => {
             _ = ctx.add(s, top, "Remove from Sidebar", .{ .live = 0 }, null);
             _ = ctx.add(s, top, "Index Again", .{ .live = 1 }, null);
@@ -973,6 +1181,7 @@ pub fn choose(v: *View, kind: @import("live_ui.zig").Kind, k: u16) void {
             if (k == 100) return clearTags(v, b.items.items[sel]);
             toggleTag(v, b.items.items[sel], @intCast(@min(k, n_coll - 1)));
         },
+        .br_group => setPlugGroup(v, @enumFromInt(@min(k, 2))),
         .br_place => switch (k) {
             0 => removeFolder(v, st.menu_place),
             else => st.folders_rev +%= 1, // the app indexes the folders again
@@ -1161,6 +1370,8 @@ const Prefs = struct {
     columns: []const []const u8 = &.{},
     sort: []const u8 = "name",
     descending: bool = false,
+    /// D156: "format", "maker" or "type".
+    plugins_by: []const u8 = "format",
 };
 
 fn prefsKey(s: *const State) u64 {
@@ -1176,6 +1387,7 @@ fn prefsKey(s: *const State) u64 {
     h.update(std.mem.asBytes(&s.cols));
     h.update(std.mem.asBytes(&s.sort));
     h.update(std.mem.asBytes(&s.desc));
+    h.update(std.mem.asBytes(&s.plug_group));
     return h.final();
 }
 
@@ -1237,6 +1449,9 @@ fn applyPrefs(v: *View, pf: Prefs) void {
         s.sort = @enumFromInt(k);
     };
     s.desc = pf.descending;
+    for (std.enums.values(PlugGroup)) |pg| if (std.ascii.eqlIgnoreCase(pf.plugins_by, pg.id())) {
+        s.plug_group = pg;
+    };
 }
 
 /// Write `browser.zon` when the collections, folders or columns changed (once a second at most
@@ -1258,7 +1473,7 @@ pub fn autosave(v: *View, force: bool) void {
     for (col_labels, 0..) |lab, k| if (k > 0 and s.cols & (@as(u8, 1) << @intCast(k)) != 0) cols.append(a, lab) catch return;
     var fl: std.ArrayList([]const u8) = .empty;
     for (s.folders.items) |f| fl.append(a, f) catch return;
-    const pf: Prefs = .{ .collections = tags.items, .folders = fl.items, .columns = cols.items, .sort = col_labels[@intFromEnum(s.sort)], .descending = s.desc };
+    const pf: Prefs = .{ .collections = tags.items, .folders = fl.items, .columns = cols.items, .sort = col_labels[@intFromEnum(s.sort)], .descending = s.desc, .plugins_by = s.plug_group.id() };
     var aw: std.Io.Writer.Allocating = .init(a);
     std.zon.stringify.serializeArbitraryDepth(pf, .{}, &aw.writer) catch return;
     av.writePrefsFile(a, path, aw.written()) catch |e| {
@@ -1270,7 +1485,7 @@ pub fn autosave(v: *View, force: bool) void {
 
 // ------------------------------------------------------------------ MCP tree
 
-const kind_names = std.EnumArray(Kind, []const u8).init(.{ .back = "Back", .fwd = "Forward", .search = "Search (Cmd+F)", .filter = "Filter", .view = "View options", .cat = "", .chip = "", .fold = "", .sort = "", .cols = "Column options", .tag_add = "Add tag", .preview = "Preview", .place = "" });
+const kind_names = std.EnumArray(Kind, []const u8).init(.{ .back = "Back", .fwd = "Forward", .search = "Search (Cmd+F)", .filter = "Filter", .view = "View options", .cat = "", .chip = "", .fold = "", .sort = "", .cols = "Column options", .tag_add = "Add tag", .preview = "Preview", .place = "", .group = "", .group_by = "Group plug-ins" });
 
 pub fn treeId(buf: []u8, h: Hit) []const u8 {
     const F = std.fmt.bufPrint;
@@ -1280,6 +1495,8 @@ pub fn treeId(buf: []u8, h: Hit) []const u8 {
         .chip => F(buf, "browser.chip.{s}", .{@tagName(@as(Chip, @enumFromInt(@min(h.k, 10))))}) catch "",
         .fold => F(buf, "browser.folder.{s}", .{@tagName(@as(Cat, @enumFromInt(@min(h.k, @intFromEnum(Cat.add_folder)))))}) catch "",
         .sort => F(buf, "browser.column.{s}", .{@tagName(@as(Col, @enumFromInt(@min(h.k, 3))))}) catch "",
+        .group => F(buf, "browser.group.{d}", .{h.k}) catch "",
+        .group_by => "browser.group_by",
         else => F(buf, "browser.{s}", .{@tagName(h.kind)}) catch "",
     };
 }
@@ -1299,6 +1516,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 .place => if (h.k < s.folders.items.len) std.fs.path.basename(s.folders.items[h.k]) else "",
                 .chip => chip_labels[@min(h.k, 10)],
                 .sort => col_labels[@min(h.k, 3)],
+                .group => if (h.k < s.grp_n) s.grp_rows[h.k].label else "",
                 else => kind_names.get(h.kind),
             };
             const checked: ?bool = switch (h.kind) {
@@ -1309,9 +1527,10 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 .filter => s.filter_on,
                 .preview => s.preview,
                 .sort => s.sort == @as(Col, @enumFromInt(@min(h.k, 3))),
+                .group => h.k < s.grp_n and s.open_dirs.contains(s.grp_keys[h.k]),
                 else => null,
             };
-            const extra: []const u8 = if (checked) |c| (F(&b1, ",\"{s}\":{}", .{ if (h.kind == .fold) "expanded" else "checked", c }) catch "") else "";
+            const extra: []const u8 = if (checked) |c| (F(&b1, ",\"{s}\":{}", .{ if (h.kind == .fold or h.kind == .group) "expanded" else "checked", c }) catch "") else "";
             const value: []const u8 = switch (h.kind) {
                 .search => blk: {
                     var sw: std.Io.Writer = .fixed(&vb);
@@ -1329,6 +1548,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                     break :blk sw.buffered();
                 },
                 .sort => F(&vb, "{{\"descending\":{}}}", .{s.desc}) catch "",
+                .group => if (h.k < s.grp_n) (F(&vb, "{{\"by\":\"{s}\",\"level\":{d},\"count\":{d}}}", .{ s.plug_group.id(), s.grp_rows[h.k].level, s.grp_rows[h.k].count }) catch "") else "",
+                .group_by => F(&vb, "{{\"current\":\"{s}\"}}", .{s.plug_group.id()}) catch "",
                 else => "",
             };
             try View.put(w, first, filter, .{ .id = id, .parent = "browser", .role = if (h.kind == .search) "textfield" else if (h.kind == .sort) "columnheader" else if (checked != null) "toggle" else "button", .name = name, .rect = n.rect, .visible = View.vis(n.rect, n.clip), .extra = extra, .value = value, .actions = if (h.kind == .place) "[\"click\",\"right_click\"]" else "[\"click\"]" });
@@ -1362,5 +1583,5 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     cw.writeAll("[\"Name\"") catch {};
     for (col_labels, 0..) |lab, k| if (k > 0 and s.cols & (@as(u8, 1) << @intCast(k)) != 0) cw.print(",\"{s}\"", .{lab}) catch {};
     cw.writeAll("]") catch {};
-    try View.put(w, first, filter, .{ .id = "browser.status", .parent = "browser", .role = "status", .name = cat_labels.get(s.cat), .rect = .{}, .visible = false, .value = F(&vb, "{{\"category\":\"{s}\",\"items\":{d},\"chips\":{d},\"selected\":{d},\"sort\":\"{s}\",\"descending\":{},\"columns\":{s},\"tags\":{d},\"folders\":{d},\"place\":{d}}}", .{ @tagName(s.cat), count(v, s.cat), s.chips, @intFromBool(b.sel != null), @tagName(s.sort), s.desc, cw.buffered(), s.tags.items.len, s.folders.items.len, s.place }) catch "" });
+    try View.put(w, first, filter, .{ .id = "browser.status", .parent = "browser", .role = "status", .name = cat_labels.get(s.cat), .rect = .{}, .visible = false, .value = F(&vb, "{{\"category\":\"{s}\",\"items\":{d},\"chips\":{d},\"selected\":{d},\"sort\":\"{s}\",\"descending\":{},\"columns\":{s},\"tags\":{d},\"folders\":{d},\"place\":{d},\"plugins_by\":\"{s}\"}}", .{ @tagName(s.cat), count(v, s.cat), s.chips, @intFromBool(b.sel != null), @tagName(s.sort), s.desc, cw.buffered(), s.tags.items.len, s.folders.items.len, s.place, s.plug_group.id() }) catch "" });
 }

@@ -1,0 +1,112 @@
+{
+ "part": "plugin-sorting",
+ "date": "2026-12-13",
+ "passed": 14,
+ "total": 14,
+ "checks": [
+  {
+   "step": "format",
+   "id": "menu.in_header",
+   "pass": true,
+   "detail": "{'current': 'format'}"
+  },
+  {
+   "step": "format",
+   "id": "groups.vst3_au_clap",
+   "pass": true,
+   "detail": "[('VST3', 6), ('AU', 3), ('CLAP', 2)]"
+  },
+  {
+   "step": "format",
+   "id": "vst3.open.sorted",
+   "pass": true,
+   "detail": "['Glass Synth', 'Grit Box', 'Hall 9', 'Mirror EQ', 'Slab Compressor', 'Tape Echo']"
+  },
+  {
+   "step": "maker",
+   "id": "menu.choice",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "maker",
+   "id": "groups.makers",
+   "pass": true,
+   "detail": "[('Copperline', 3), ('Fernway', 3), ('Northwind Audio', 3), ('Plain Plugins', 2)]"
+  },
+  {
+   "step": "maker",
+   "id": "fernway.items",
+   "pass": true,
+   "detail": "['Crate Sampler', 'Fuzz Pedal', 'Grit Box']"
+  },
+  {
+   "step": "type",
+   "id": "groups.kinds",
+   "pass": true,
+   "detail": "[('Instruments', 3), ('Audio Effects', 7), ('MIDI Effects', 1)]"
+  },
+  {
+   "step": "type",
+   "id": "effect.subcategories",
+   "pass": true,
+   "detail": "[('Delay', 1), ('Distortion', 1), ('Dynamics', 2), ('EQ', 1), ('Reverb', 1), ('Other', 1)]"
+  },
+  {
+   "step": "type",
+   "id": "dynamics.items",
+   "pass": true,
+   "detail": "['Brickwall', 'Slab Compressor'] (CLAP limiter feature + VST3 Dynamics)"
+  },
+  {
+   "step": "type",
+   "id": "instrument.subcategories",
+   "pass": true,
+   "detail": "[('Instruments', 3, 0), ('Drums', 1, 1), ('Sampler', 1, 1), ('Synth', 1, 1), ('Audio Effects', 7, 0), ('Delay', 1, 1), ('Distortion', 1, 1), ('Dynamics', 2, 1), ('EQ', 1, 1), ('Reverb', 1, 1), ('Other', 1, 1), ('MIDI Effects', 1, 0)]"
+  },
+  {
+   "step": "type",
+   "id": "status.plugins_by",
+   "pass": true,
+   "detail": "{'category': 'plugins', 'items': 11, 'chips': 0, 'selected': 0, 'sort': 'name', 'descending': False, 'columns': ['Name'], 'tags': 0, 'folders': 0, 'place': 0, 'plugins_by': 'type'}"
+  },
+  {
+   "step": "remembered",
+   "id": "browser.zon",
+   "pass": true,
+   "detail": "~/Library/Application Support/3DAW/browser.zon: .{ .version = 1, .collections = .{}, .folders = .{}, .columns = .{}, .sort = \"Name\", .descending = false, .plugins_by = \"type\", }"
+  },
+  {
+   "step": "remembered",
+   "id": "relaunch.by_type",
+   "pass": true,
+   "detail": "{'browser.group_by': {'current': 'type'}, 'browser.status': {'category': 'plugins', 'items': 11, 'chips': 0, 'selected': 0, 'sort': 'name', 'descending': False, 'columns': ['Name'], 'tags': 0, 'folders': 0, 'place': 0, 'plugins_by': 'type'}}"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-by-format-vst3-open.png",
+  "02-by-maker-fernway-open.png",
+  "03-by-type-open.png",
+  "04-relaunched-by-type.png"
+ ],
+ "data": {
+  "audio_effect_subcategories": [
+   "Delay",
+   "Distortion",
+   "Dynamics",
+   "EQ",
+   "Reverb",
+   "Other"
+  ],
+  "wall_seconds": 6.3,
+  "app_log_tail": "info: 3DAW e32f61b-20261213 starting; macOS 26.6.2; pid 66235\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.657 (build 657); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-66235/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52347/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n starting; macOS 26.6.2; pid 66243\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.657 (build 657); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-66243/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52382/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

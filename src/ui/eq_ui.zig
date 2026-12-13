@@ -52,6 +52,8 @@ pub const menu_place0 = 32;
 pub const menu_dyn = 40;
 pub const menu_bypass = 41;
 pub const menu_delete = 42;
+/// D157: the band menu ends with Report an issue… too.
+pub const menu_report = 43;
 
 pub const State = struct {
     frame: T.EqFrame = .{},
@@ -811,7 +813,7 @@ fn bandMenu(v: *View, did: []const u8, dev: *const core.Device, bi: u8, g: Rect,
     const k = &v.lk;
     const b = dev.eq[bi];
     const r = nodeRect(g, b, range);
-    const rows: f32 = 9 + 1 + 5 + 1 + 3 + (if (P.eqIsCut(b.kind)) @as(f32, 8) else 0);
+    const rows: f32 = 9 + 1 + 5 + 1 + 3 + 2 + (if (P.eqIsCut(b.kind)) @as(f32, 8) else 0);
     const h = rows * menu_row + 8;
     const mx = if (r.x + r.w + 6 + menu_w < g.x + g.w) r.x + r.w + 6 else r.x - 6 - menu_w;
     const my = std.math.clamp(r.y, g.y + 2, @max(g.y + 2, g.y + g.h - h - 2));
@@ -866,6 +868,8 @@ fn bandMenu(v: *View, did: []const u8, dev: *const core.Device, bi: u8, g: Rect,
     C.item(v, did, dev.id, bi, menu_dyn, "Dynamic", b.dyn);
     C.item(v, did, dev.id, bi, menu_bypass, "Bypass", b.bypass);
     C.item(v, did, dev.id, bi, menu_delete, "Delete", false);
+    C.sep(v);
+    C.item(v, did, dev.id, bi, menu_report, @import("ctx_menu.zig").report_label, false);
 }
 
 pub const menu_slopes = [_]u8{ 6, 12, 18, 24, 36, 48, 72, 96 };
@@ -1013,6 +1017,11 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         .eq_menu => |m| {
             const d = devOf(p, m.dev) orelse return true;
             const s = state(v, m.dev) orelse return true;
+            if (m.item == menu_report) { // D157
+                s.menu = null;
+                @import("ctx_menu.zig").reportAt(v, @import("area_tree.zig").nil, .devices, "eq", x, y);
+                return true;
+            }
             var val = v.pendingBand(m.dev, m.band, d.eq[m.band]);
             if (m.item < 9) {
                 val.kind = @enumFromInt(m.item);

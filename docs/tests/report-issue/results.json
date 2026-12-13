@@ -1,0 +1,213 @@
+{
+ "part": "report-issue",
+ "date": "2026-12-13",
+ "passed": 22,
+ "total": 22,
+ "checks": [
+  {
+   "step": "menus",
+   "id": "lane.menu.ends_with_report",
+   "pass": true,
+   "detail": "['Time', 'Cut  ⌘X', 'Copy  ⌘C', 'Paste  ⌘V', 'Duplicate  ⌘D', 'Delete  ⌫', 'Split  ⌘E', 'Select all  ⌘A', 'Customize', 'Report an issue…']"
+  },
+  {
+   "step": "strip",
+   "id": "inline.in_place",
+   "pass": true,
+   "detail": "strip [648.0, 146.0, 380.0, 124.0] at click (648, 146)"
+  },
+  {
+   "step": "strip",
+   "id": "focus.in_note",
+   "pass": true,
+   "detail": "{'visible': True, 'focused': True}"
+  },
+  {
+   "step": "strip",
+   "id": "default.just_this_panel",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "strip",
+   "id": "panel.id",
+   "pass": true,
+   "detail": "arrangement/selection [261, 72, 1179, 577]"
+  },
+  {
+   "step": "send",
+   "id": "nothing.before_send",
+   "pass": true,
+   "detail": "0 posts"
+  },
+  {
+   "step": "send",
+   "id": "posted.endpoint.key",
+   "pass": true,
+   "detail": "/3daw/tickets key ok"
+  },
+  {
+   "step": "send",
+   "id": "fields",
+   "pass": true,
+   "detail": "{\"panel\": \"arrangement/selection\", \"source\": \"report\", \"screenshot_kind\": \"panel\", \"git_hash\": \"d7266fc\", \"app_version\": \"d7266fc-20261213\", \"os\": \"macOS 26.6.2 aarch64\"}"
+  },
+  {
+   "step": "send",
+   "id": "scrubbed",
+   "pass": true,
+   "detail": "The clip vanished after undo; file at ~/Desktop/take.wav"
+  },
+  {
+   "step": "send",
+   "id": "content.panel",
+   "pass": true,
+   "detail": "panel: arrangement/selection | menu: Selection | bounds: 261 72 1179 577 | click: 648 146 | window: 1440 x 900 | look: classic | screenshot: panel | "
+  },
+  {
+   "step": "send",
+   "id": "panel.cropped",
+   "pass": true,
+   "detail": "PNG 1179x577, panel 1179x577"
+  },
+  {
+   "step": "send",
+   "id": "status.filed",
+   "pass": true,
+   "detail": "Ticket #101 filed: dash.3die.fr/3daw/#ticket-101"
+  },
+  {
+   "step": "strip",
+   "id": "closed",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "menus",
+   "id": "play.report_only",
+   "pass": true,
+   "detail": "['Report an issue…']"
+  },
+  {
+   "step": "menus",
+   "id": "play.not_started",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "window",
+   "id": "whole.window",
+   "pass": true,
+   "detail": "control_bar: PNG 1440x900"
+  },
+  {
+   "step": "window",
+   "id": "strip.not.in.shot",
+   "pass": true,
+   "detail": "the strip is hidden while the screenshot is taken (see the saved PNG)"
+  },
+  {
+   "step": "menus",
+   "id": "header.menu.ends_with_report",
+   "pass": true,
+   "detail": "['Report an issue…']"
+  },
+  {
+   "step": "none",
+   "id": "switch.off",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "none",
+   "id": "no.screenshot",
+   "pass": true,
+   "detail": "arrangement none"
+  },
+  {
+   "step": "offline",
+   "id": "queued",
+   "pass": true,
+   "detail": "status 'Saved, will retry: ConnectionRefused'; queue ['1797118657224693-report.json']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-lane-menu-report-last.png",
+  "02-strip-typed.png",
+  "03-strip-filed.png",
+  "04-play-report-only.png",
+  "05-strip-no-screenshot.png",
+  "06-offline-queued.png"
+ ],
+ "data": {
+  "row_bounds": {
+   "row": [
+    1156.0,
+    112.0,
+    284.0,
+    68.0
+   ],
+   "header": [
+    1156.0,
+    112.0,
+    284.0,
+    68.0
+   ]
+  },
+  "panel_png": [
+   1179,
+   577,
+   [
+    261,
+    72,
+    1179,
+    577
+   ]
+  ],
+  "posts": [
+   {
+    "panel": "arrangement/selection",
+    "source": "report",
+    "screenshot_kind": "panel",
+    "note": "The clip vanished after undo; file at ~/Desktop/take.wav",
+    "content": "panel: arrangement/selection\nmenu: Selection\nbounds: 261 72 1179 577\nclick: 648 146\nwindow: 1440 x 900\nlook: classic\nscreenshot: panel\n",
+    "app_version": "d7266fc-20261213",
+    "git_hash": "d7266fc",
+    "os": "macOS 26.6.2 aarch64",
+    "install": ""
+   },
+   {
+    "panel": "control_bar",
+    "source": "report",
+    "screenshot_kind": "window",
+    "note": "Play button looks off",
+    "content": "panel: control_bar\nmenu: Report\nbounds: 0 0 1440 56\nclick: 682 41\nwindow: 1440 x 900\nlook: classic\nscreenshot: window\n",
+    "app_version": "d7266fc-20261213",
+    "git_hash": "d7266fc",
+    "os": "macOS 26.6.2 aarch64",
+    "install": ""
+   },
+   {
+    "panel": "arrangement",
+    "source": "report",
+    "screenshot_kind": "none",
+    "note": "Header colour menu",
+    "content": "panel: arrangement\nmenu: Report\nbounds: 261 72 1179 577\nclick: 1298 146\nwindow: 1440 x 900\nlook: classic\nscreenshot: none\n",
+    "app_version": "d7266fc-20261213",
+    "git_hash": "d7266fc",
+    "os": "macOS 26.6.2 aarch64",
+    "install": ""
+   }
+  ],
+  "wall_seconds": 6.4,
+  "app_log_tail": "info: 3DAW d7266fc-20261213 starting; macOS 26.6.2; pid 66826\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.658 (build 658); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-66826/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52530/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

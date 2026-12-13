@@ -32,6 +32,8 @@ pub const TrackState = struct {
     gain_tgt: [2]f32 = .{ 0, 0 },
     gain_step: [2]f32 = .{ 0, 0 },
     ramp_left: u32 = 0,
+    /// D155: the stereo width being played (glides to the track's width; < 0 = not set yet).
+    width_cur: f32 = -1,
     peak: [2]f32 = .{ 0, 0 },
     /// M3: modulated/automated shaper depth/phase/module params, refreshed at each 32-sample grid
     /// start (EQ bands are overridden in their box, `EqBox.ovr`).
@@ -669,6 +671,7 @@ pub const Renderer = struct {
             st.gain_cur = t.gain;
             st.gain_tgt = t.gain;
             st.ramp_left = 0;
+            st.width_cur = t.width;
             st.psent = @splat(.{});
             st.midi = .{};
             st.cc_last = @splat(.{});
@@ -734,7 +737,7 @@ pub const Renderer = struct {
             var chain_targets = false;
             var gain_targets = false;
             for (t.targets) |*tg| switch (tg.kind) {
-                .track_gain, .track_pan => gain_targets = true,
+                .track_gain, .track_pan, .track_width => gain_targets = true,
                 .eq, .shaper, .plugin, .plugin_on, .fx, .pad => chain_targets = true,
                 .midi_cc => {},
             };
@@ -793,6 +796,8 @@ pub const Renderer = struct {
         const dl = if (sink) |k| k.out[0] else if (t.dest) |b| r.bus[b][0][0..n] else out_l;
         const dr = if (sink) |k| k.out[1] else if (t.dest) |b| r.bus[b][1][0..n] else out_r;
 
+        // D155: stereo width (mid/side) at the fader, before gain and pan; 100 % = untouched
+        r.applyWidth(t, st, bl, br);
         var fader_auto = false; // track gain/pan automated or modulated (also on a frozen track)
         for (t.targets) |*tg| switch (tg.kind) {
             .track_gain, .track_pan => fader_auto = true,
@@ -1067,6 +1072,42 @@ pub const Renderer = struct {
         st.ovr_graph = g;
     }
 
+    /// D155: stereo width over bl/br in place: side = (L − R) / 2 scaled by the width (0 mono,
+    /// 1 unchanged, 2 = 200 %). Automated / modulated: per sample, exact at automation points.
+    /// Static: glides to a new value (`gain_ramp` per 1.0 of width, no zipper); at 100 % the
+    /// buffers are not touched, so tracks without width are bit-identical to before.
+    fn applyWidth(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32) void {
+        var wt: ?*const auto.Target = null;
+        for (t.targets) |*tg| if (tg.kind == .track_width) {
+            wt = tg;
+            break;
+        };
+        if (wt) |tg| {
+            var spare: u32 = 0;
+            const h = hintOf(st, t, tg, &spare);
+            var w: f32 = st.width_cur;
+            for (bl, br, 0..) |*x, *y, i| {
+                const s = r.pos + @as(i64, @intCast(i));
+                w = auto.toReal(.width, r.valueAtHintAligned(tg, s, t.out_align, h));
+                widthOne(x, y, w);
+            }
+            st.width_cur = w;
+            return;
+        }
+        if (st.width_cur < 0) st.width_cur = t.width;
+        if (st.width_cur == t.width) {
+            if (t.width != 1) for (bl, br) |*x, *y| widthOne(x, y, t.width);
+            return;
+        }
+        const step: f32 = 1.0 / @as(f32, @floatFromInt(graph.gain_ramp));
+        var w = st.width_cur;
+        for (bl, br) |*x, *y| {
+            if (w < t.width) w = @min(t.width, w + step) else if (w > t.width) w = @max(t.width, w - step);
+            widthOne(x, y, w);
+        }
+        st.width_cur = w;
+    }
+
     /// Track gain/pan automated or modulated: per-sample gain from the normalised values (exact at
     /// automation points), then summed into the master.
     fn automatedGain(r: *Renderer, t: *const graph.Track, st: *TrackState, bl: []f32, br: []f32, out_l: []f32, out_r: []f32, cap: ?[2][]f32, comptime assign: bool) void {
@@ -1219,6 +1260,14 @@ pub const Renderer = struct {
         }
     }
 };
+
+/// D155: one stereo sample through the width (mid/side).
+inline fn widthOne(x: *f32, y: *f32, w: f32) void {
+    const m = (x.* + y.*) * 0.5;
+    const sd = (x.* - y.*) * 0.5 * w;
+    x.* = m + sd;
+    y.* = m - sd;
+}
 
 /// The static fader (M1 ramp on change) into dl/dr: add, or store when `assign`.
 fn faderLoop(st: *TrackState, bl: []const f32, br: []const f32, dl: []f32, dr: []f32, cap: ?[2][]f32, comptime assign: bool) void {

@@ -15,6 +15,11 @@ pub const Info = struct {
     vendor: []const u8 = "",
     version: []const u8 = "",
     is_instrument: bool = false,
+    /// D156: the plug-in's own category metadata, `|`-separated as the format gives it: VST3
+    /// sub-categories ("Fx|EQ", from moduleinfo.json or the factory), AU component type plus
+    /// JUCE's category ("aufx|Effect"), CLAP features ("audio-effect|equalizer|stereo"). Empty
+    /// when the cache predates it and the bundle carries no readable metadata.
+    category: []const u8 = "",
     /// Main-bus channel counts as the plugin reports them (VST3/AU include sidechain buses).
     n_in: u32 = 2,
     n_out: u32 = 2,
@@ -341,4 +346,151 @@ test "touch queue: multi-producer FIFO per producer, drops when full" {
     t2.join();
     for (0..TouchQueue.cap) |_| _ = q.push(.{ .param = 1, .value = 0, .phase = .begin });
     try std.testing.expect(!q.push(.{ .param = 1, .value = 0, .phase = .begin }));
+}
+
+// ------------------------------------------------------------------ D156 browser grouping
+
+/// What a plug-in is, for the browser's "By type" grouping.
+pub const Kind = enum {
+    instrument,
+    effect,
+    midi_effect,
+
+    pub fn label(k: Kind) []const u8 {
+        return switch (k) {
+            .instrument => "Instruments",
+            .effect => "Audio Effects",
+            .midi_effect => "MIDI Effects",
+        };
+    }
+};
+
+pub const Class = struct { kind: Kind, sub: []const u8 };
+
+/// Metadata words (VST3 sub-categories, CLAP features, AU types, JUCE categories) → the
+/// browser's subcategory. First match wins, so the specific words come before the broad ones.
+const sub_words = [_]struct { []const u8, []const u8 }{
+    .{ "drum", "Drums" },                .{ "sampler", "Sampler" },       .{ "piano", "Piano & Keys" },
+    .{ "synth", "Synth" },               .{ "granular", "Synth" },        .{ "equalizer", "EQ" },
+    .{ "eq", "EQ" },                     .{ "de-esser", "Dynamics" },     .{ "compressor", "Dynamics" },
+    .{ "limiter", "Dynamics" },          .{ "expander", "Dynamics" },     .{ "gate", "Dynamics" },
+    .{ "transient-shaper", "Dynamics" }, .{ "dynamics", "Dynamics" },     .{ "reverb", "Reverb" },
+    .{ "delay", "Delay" },               .{ "distortion", "Distortion" }, .{ "glitch", "Distortion" },
+    .{ "chorus", "Modulation" },         .{ "flanger", "Modulation" },    .{ "phaser", "Modulation" },
+    .{ "tremolo", "Modulation" },        .{ "modulation", "Modulation" }, .{ "filter", "Filter" },
+    .{ "pitch-correction", "Pitch" },    .{ "pitch-shifter", "Pitch" },   .{ "pitch shift", "Pitch" },
+    .{ "frequency-shifter", "Pitch" },   .{ "pitch", "Pitch" },           .{ "restoration", "Restoration" },
+    .{ "spatial", "Spatial" },           .{ "surround", "Spatial" },      .{ "ambisonic", "Spatial" },
+    .{ "up-downmix", "Spatial" },        .{ "analyzer", "Analyzer" },     .{ "mastering", "Mastering" },
+    .{ "mixing", "Utility" },            .{ "utility", "Utility" },       .{ "tools", "Utility" },
+    .{ "generator", "Generator" },
+};
+
+/// Plug-in name words → subcategory, used only when the metadata names none (AU components and
+/// cache entries from before `category`; docs/DECISIONS.md Assumed under D156).
+const name_words = [_]struct { []const u8, []const u8 }{
+    .{ "drum", "Drums" },         .{ "sampler", "Sampler" },      .{ "piano", "Piano & Keys" },
+    .{ "synth", "Synth" },        .{ "eq", "EQ" },                .{ "equaliz", "EQ" },
+    .{ "comp", "Dynamics" },      .{ "limit", "Dynamics" },       .{ "dynamics", "Dynamics" },
+    .{ "gate", "Dynamics" },      .{ "de-ess", "Dynamics" },      .{ "deesser", "Dynamics" },
+    .{ "maximizer", "Dynamics" }, .{ "reverb", "Reverb" },        .{ "verb", "Reverb" },
+    .{ "delay", "Delay" },        .{ "echo", "Delay" },           .{ "distort", "Distortion" },
+    .{ "saturat", "Distortion" }, .{ "fuzz", "Distortion" },      .{ "overdrive", "Distortion" },
+    .{ "trash", "Distortion" },   .{ "chorus", "Modulation" },    .{ "flang", "Modulation" },
+    .{ "phaser", "Modulation" },  .{ "filter", "Filter" },        .{ "pitch", "Pitch" },
+    .{ "tune", "Pitch" },         .{ "de-noise", "Restoration" }, .{ "denoise", "Restoration" },
+    .{ "rx ", "Restoration" },    .{ "imager", "Spatial" },       .{ "stereo", "Spatial" },
+    .{ "panner", "Spatial" },     .{ "meter", "Analyzer" },       .{ "analy", "Analyzer" },
+    .{ "scope", "Analyzer" },     .{ "master", "Mastering" },
+};
+
+fn tokenIs(tok: []const u8, word: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(std.mem.trim(u8, tok, " "), word);
+}
+
+fn lowerInto(buf: []u8, s: []const u8) []const u8 {
+    const n = @min(buf.len, s.len);
+    for (s[0..n], 0..) |c, i| buf[i] = std.ascii.toLower(c);
+    return buf[0..n];
+}
+
+/// The AU component type of an AU uid "type:subtype:manufacturer" (null for other formats).
+fn auType(info: Info) ?[]const u8 {
+    if (info.format != .au or info.uid.len < 4) return null;
+    return info.uid[0..4];
+}
+
+/// D156: instrument / audio effect / MIDI effect and a subcategory, from the plug-in's own
+/// metadata (`category`, the AU type, `is_instrument`), the name only as a last resort.
+/// `sub` is a static string ("Other" when nothing says).
+pub fn classify(info: Info) Class {
+    var kind: Kind = if (info.is_instrument) .instrument else .effect;
+    var it = std.mem.tokenizeScalar(u8, info.category, '|');
+    var any_fx = false;
+    while (it.next()) |tok| {
+        if (tokenIs(tok, "instrument") or tokenIs(tok, "synthesizer") or tokenIs(tok, "aumu")) kind = .instrument;
+        if (tokenIs(tok, "note-effect") or tokenIs(tok, "aumi") or tokenIs(tok, "midi effect")) kind = .midi_effect;
+        if (tokenIs(tok, "fx") or tokenIs(tok, "audio-effect") or tokenIs(tok, "aufx") or tokenIs(tok, "aumf")) any_fx = true;
+    }
+    if (auType(info)) |t| {
+        if (std.mem.eql(u8, t, "aumu") or std.mem.eql(u8, t, "augn")) kind = .instrument;
+        if (std.mem.eql(u8, t, "aumi")) kind = .midi_effect;
+    }
+    if (any_fx and !info.is_instrument and kind == .instrument and auType(info) == null) kind = .effect;
+    // subcategory: the metadata's words, in sub_words order
+    var lb: [256]u8 = undefined;
+    const cat = lowerInto(&lb, info.category);
+    for (sub_words) |w| {
+        var tt = std.mem.tokenizeScalar(u8, cat, '|');
+        while (tt.next()) |tok| if (std.mem.eql(u8, std.mem.trim(u8, tok, " "), w[0])) return .{ .kind = kind, .sub = w[1] };
+    }
+    if (auType(info)) |t| {
+        if (std.mem.eql(u8, t, "augn")) return .{ .kind = kind, .sub = "Generator" };
+        if (std.mem.eql(u8, t, "aufc") or std.mem.eql(u8, t, "aumx") or std.mem.eql(u8, t, "aupn") or std.mem.eql(u8, t, "auou")) return .{ .kind = kind, .sub = "Utility" };
+    }
+    // last resort: the name
+    var nb: [128]u8 = undefined;
+    var name_buf: [130]u8 = undefined;
+    const nm = std.fmt.bufPrint(&name_buf, "{s} ", .{lowerInto(&nb, info.name)}) catch lowerInto(&nb, info.name);
+    for (name_words) |w| if (std.mem.indexOf(u8, nm, w[0]) != null) {
+        // instrument words name instruments only; effect words effects only
+        const inst_word = std.mem.eql(u8, w[1], "Drums") or std.mem.eql(u8, w[1], "Sampler") or std.mem.eql(u8, w[1], "Piano & Keys") or std.mem.eql(u8, w[1], "Synth");
+        if (inst_word == (kind == .instrument)) return .{ .kind = kind, .sub = w[1] };
+    };
+    return .{ .kind = kind, .sub = "Other" };
+}
+
+test "D156 classify: VST3 sub-categories, CLAP features, AU types, name fallback" {
+    const t = std.testing;
+    var c = classify(.{ .format = .vst3, .uid = "x", .name = "Q", .category = "Fx|EQ" });
+    try t.expectEqual(Kind.effect, c.kind);
+    try t.expectEqualStrings("EQ", c.sub);
+    c = classify(.{ .format = .vst3, .uid = "x", .name = "S", .category = "Instrument|Synth", .is_instrument = true });
+    try t.expectEqual(Kind.instrument, c.kind);
+    try t.expectEqualStrings("Synth", c.sub);
+    c = classify(.{ .format = .vst3, .uid = "x", .name = "D", .category = "Instrument|Drum" });
+    try t.expectEqual(Kind.instrument, c.kind);
+    try t.expectEqualStrings("Drums", c.sub);
+    c = classify(.{ .format = .clap, .uid = "x", .name = "C", .category = "audio-effect|compressor|stereo" });
+    try t.expectEqual(Kind.effect, c.kind);
+    try t.expectEqualStrings("Dynamics", c.sub);
+    c = classify(.{ .format = .clap, .uid = "x", .name = "V", .category = "instrument|sampler|stereo", .is_instrument = true });
+    try t.expectEqualStrings("Sampler", c.sub);
+    c = classify(.{ .format = .clap, .uid = "x", .name = "Arp", .category = "note-effect" });
+    try t.expectEqual(Kind.midi_effect, c.kind);
+    c = classify(.{ .format = .au, .uid = "aumu:abcd:vndr", .name = "Thing" });
+    try t.expectEqual(Kind.instrument, c.kind);
+    try t.expectEqualStrings("Other", c.sub);
+    c = classify(.{ .format = .au, .uid = "aufx:rvb2:appl", .name = "AUReverb2" });
+    try t.expectEqual(Kind.effect, c.kind);
+    try t.expectEqualStrings("Reverb", c.sub); // name fallback: AUs carry no subcategory
+    c = classify(.{ .format = .au, .uid = "aumi:arpg:vndr", .name = "Arp" });
+    try t.expectEqual(Kind.midi_effect, c.kind);
+    c = classify(.{ .format = .au, .uid = "aufc:vari:appl", .name = "AUVarispeed" });
+    try t.expectEqualStrings("Utility", c.sub);
+    // metadata beats the name; an effect word never makes an instrument's subcategory
+    c = classify(.{ .format = .vst3, .uid = "x", .name = "Delay Synth", .category = "Fx|Reverb" });
+    try t.expectEqualStrings("Reverb", c.sub);
+    c = classify(.{ .format = .vst3, .uid = "x", .name = "Comp Keys", .is_instrument = true });
+    try t.expectEqualStrings("Other", c.sub);
 }

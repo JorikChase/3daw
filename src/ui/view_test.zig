@@ -308,6 +308,40 @@ test "gain/pan drags coalesce and stay in range; double-click resets; delete rem
     try testing.expectEqual(@as(?core.project.Project.ClipLoc, null), f.p.findClip(clip));
 }
 
+test "D155: Width sits right under Pan; drag stays 0..200 %, coalesces; double-click resets to 100 %" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    f.v.track_scale = 1.5; // room for the third header line
+    gpa.free(try f.frame(.{}));
+    const t0 = f.p.tracks.items[0].id;
+    const pr = f.v.findNode(.{ .pan = t0 }).?.rect;
+    const wr = f.v.findNode(.{ .width = t0 }).?.rect;
+    try testing.expectEqual(pr.x, wr.x);
+    try testing.expectEqual(pr.w, wr.w);
+    try testing.expect(wr.y >= pr.y + pr.h and wr.y - (pr.y + pr.h) < 6);
+    const w = f.centre(.{ .width = t0 });
+    try f.ev(.{ .pointer_down = .{ .x = w[0], .y = w[1] } });
+    for (1..20) |k| try f.ev(.{ .pointer_move = .{ .x = w[0] + @as(f32, @floatFromInt(k)) * 30, .y = w[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = w[0] + 600, .y = w[1] } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    var n_edits: usize = 0;
+    for (r) |q| if (q == .edit) {
+        try testing.expectEqual(r[1].edit.coalesce, q.edit.coalesce); // one undo step
+        n_edits += 1;
+    };
+    try testing.expect(n_edits > 1);
+    try testing.expectEqual(@as(f32, 2), f.p.tracks.items[0].width);
+    try f.ev(.{ .pointer_down = .{ .x = w[0], .y = w[1] } });
+    try f.ev(.{ .pointer_up = .{ .x = w[0] - 2000, .y = w[1] } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[0].width);
+    try f.ev(.{ .pointer_down = .{ .x = w[0], .y = w[1], .clicks = 2 } });
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(@as(f32, 1), f.p.tracks.items[0].width);
+}
+
 test "EQ v2 editor: double-click adds, drag, wheel Q/slope, band panel, menu, alt solo, bar, curves" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 1);
@@ -516,7 +550,7 @@ test "tree: valid JSON, stable ids, off-screen clips present, states reflect mod
     const rp = try std.json.parseFromSlice(std.json.Value, gpa, rw.written(), .{});
     defer rp.deinit();
     const rn = rp.value.object.get("nodes").?.array.items;
-    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 3 + 2 + 4 + 1 + 1 + 1 + 4 + 1), rn.len); // track, header, M/S/R, gain/pan/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5), + LFO/Rnd/Env/Mac (UX audit F8), take lanes toggle (D69)
+    try testing.expectEqual(@as(usize, 1 + 1 + 3 + 4 + 2 + 4 + 1 + 1 + 1 + 4 + 1), rn.len); // track, header, M/S/R, gain/pan/width (D155)/meter, 2 clips + their fade handles, automation toggle (M3), kind (M4), height separator (M5), + LFO/Rnd/Env/Mac (UX audit F8), take lanes toggle (D69)
 }
 
 test "200-track frame: headless layout + draw-list cost" {

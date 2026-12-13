@@ -226,8 +226,9 @@ test "D81: right-click on an empty lane opens the arrangement menu; on a clip it
     try testing.expectEqual(cm.Panel.arrangement, f.v.ctx.panel);
     var buf: [cm.max_items]u8 = undefined;
     const top = cm.children(&f.v.ctx, 0xff, &buf);
-    try testing.expect(top.len <= 5); // uncluttered: a few actions + Customize
-    try testing.expectEqualStrings("Customize", f.v.ctx.items[top[top.len - 1]].text());
+    try testing.expect(top.len <= 5); // uncluttered: a few actions + Customize (+ D157 Report)
+    try testing.expectEqualStrings("Customize", f.v.ctx.items[top[top.len - 2]].text());
+    try testing.expectEqualStrings(cm.report_label, f.v.ctx.items[top[top.len - 1]].text());
     try f.key(.escape, .{});
     try testing.expect(!f.v.ctx.open);
     // a clip opens its own clip menu (Live workflow), not the panel menu

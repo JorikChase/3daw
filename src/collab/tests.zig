@@ -221,6 +221,8 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
     // freeze/bounce: four variants; flatten needs a frozen track first
     if (tag == .unfreeze_track and r.boolean()) tag = .set_track_freeze;
     if (tag == .flatten_track and r.uintLessThan(u8, 3) == 0) tag = .set_track_freeze;
+    // D155: one more variant; lend its turns to the sampler zones (edits need a zone first)
+    if (tag == .set_track_width and r.boolean()) tag = if (r.boolean()) .add_zone else .edit_zone;
     const nm = Name.from(names[r.uintLessThan(usize, names.len)]);
     const media: core.MediaId = if (pick(r, P.Media, p.media.items)) |m| m.id else 1;
     return switch (tag) {
@@ -230,6 +232,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .set_track_color => .{ .set_track_color = .{ .track = anyTrack(r, p), .color = r.int(u32) & 0xffffff } },
         .set_track_gain => .{ .set_track_gain = .{ .track = anyTrack(r, p), .db = r.float(f32) * 60 - 50 } },
         .set_track_pan => .{ .set_track_pan = .{ .track = anyTrack(r, p), .pan = r.float(f32) * 2.2 - 1.1 } },
+        .set_track_width => .{ .set_track_width = .{ .track = anyTrack(r, p), .width = r.float(f32) * 2.4 - 0.2 } }, // D155; some out of range
         .set_track_mute => .{ .set_track_mute = .{ .track = anyTrack(r, p), .on = r.boolean() } },
         // Live's crossfader (docs/live-gaps.md); some values out of range are rejected
         .set_track_xfade => .{ .set_track_xfade = .{ .track = anyTrack(r, p), .side = r.enumValue(P.XfadeSide) } },

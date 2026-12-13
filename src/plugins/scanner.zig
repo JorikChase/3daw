@@ -57,7 +57,28 @@ pub const Catalog = struct {
         if (parsed.version < 2) return c; // v1 had no size key: rescan
         c.plugins.appendSlice(a, parsed.plugins) catch {};
         c.blocked.appendSlice(a, parsed.blocked) catch {};
+        enrich(&c);
         return c;
+    }
+
+    /// D156: entries cached before `category` existed get it from metadata alone (nothing is
+    /// scanned or loaded): an AU's type from its uid, a VST3's sub-categories from the bundle's
+    /// moduleinfo.json when it has one. CLAP features need the binary: they come with the next
+    /// scan of a changed bundle.
+    fn enrich(c: *Catalog) void {
+        const a = c.arena.allocator();
+        for (c.plugins.items) |*p| {
+            if (p.category.len > 0) continue;
+            switch (p.format) {
+                .au => if (p.uid.len >= 4) {
+                    p.category = p.uid[0..4];
+                },
+                .vst3 => if (meta.vst3ModuleInfo(a, p.path, .{})) |infos| for (infos) |mi| {
+                    if (std.ascii.eqlIgnoreCase(mi.uid, p.uid)) p.category = mi.category;
+                },
+                else => {},
+            }
+        }
     }
 
     pub fn save(c: *const Catalog, path: []const u8) !void {
@@ -499,6 +520,7 @@ fn scanOne(gpa: std.mem.Allocator, fd: c_int, i: usize, format: T.Format, path: 
                     .vendor = juce.zstr(&d.vendor),
                     .version = juce.zstr(&d.version),
                     .is_instrument = d.is_instrument != 0,
+                    .category = juce.zstr(&d.category), // D156: VST3 "Fx|EQ", AU JUCE category
                     .n_in = @intCast(@max(0, d.num_inputs)),
                     .n_out = @intCast(@max(0, d.num_outputs)),
                     .path = juce.zstr(&d.file_or_id),

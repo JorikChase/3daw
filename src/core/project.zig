@@ -425,6 +425,8 @@ pub const ParamAddr = struct {
 pub const params = struct {
     pub const track_gain: u32 = 0;
     pub const track_pan: u32 = 1;
+    /// D155: the track's stereo Width (0..2 real, 1 = 100 %), under Pan in every header.
+    pub const track_width: u32 = 2;
     /// EQ band `b` field `f`: b * 8 + f, f = eq_on / eq_freq / eq_gain / eq_q.
     pub const eq_on: u32 = 0;
     pub const eq_freq: u32 = 1;
@@ -608,6 +610,9 @@ pub const Track = struct {
     color: u32 = 0x8f9aa3,
     gain_db: f32 = 0,
     pan: f32 = 0, // -1 .. 1
+    /// D155: stereo width at the fader, 0 (mono) .. 1 (as recorded, default) .. 2 (200 %): the
+    /// side signal (L − R) / 2 is scaled by it. 3DAW-only (Live's mixer has no width).
+    width: f32 = 1,
     mute: bool = false,
     solo: bool = false,
     arm: bool = false,
@@ -743,6 +748,8 @@ pub const Command = union(enum) {
     set_track_color: struct { track: Id, color: u32 },
     set_track_gain: struct { track: Id, db: f32 },
     set_track_pan: struct { track: Id, pan: f32 },
+    /// D155: stereo width 0..2 (1 = 100 %, 0 = mono).
+    set_track_width: struct { track: Id, width: f32 },
     set_track_mute: struct { track: Id, on: bool },
     set_track_solo: struct { track: Id, on: bool },
     /// Live's crossfader assign: the track's output follows side A or B of Main's crossfader.
@@ -1133,7 +1140,7 @@ pub const Project = struct {
     pub fn paramExists(p: *const Project, addr: ParamAddr) bool {
         // MIDI CC lanes are valid on any track (the engine only sends them to an instrument), so a
         // track switching kind never orphans a lane differently in core and in collab.
-        if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan or params.isMidiCc(addr.param) != null;
+        if (p.trackIndex(addr.owner) != null) return addr.param == params.track_gain or addr.param == params.track_pan or addr.param == params.track_width or params.isMidiCc(addr.param) != null;
         if (findPad(p, addr.owner) != null) return addr.param < fx.pad_specs.len; // drum pad params
         if (p.findLane(addr.owner)) |ll| { // D62: only device-hosted modules are param owners
             const l = &p.tracks.items[ll.track].lanes.items[ll.lane];
@@ -1309,6 +1316,10 @@ pub const Project = struct {
             .set_track_pan => |a| {
                 if (!(a.pan >= -1 and a.pan <= 1)) return error.BadValue;
                 (p.findTrack(a.track) orelse return error.NotFound).pan = a.pan;
+            },
+            .set_track_width => |a| {
+                if (!(a.width >= 0 and a.width <= 2)) return error.BadValue;
+                (p.findTrack(a.track) orelse return error.NotFound).width = a.width;
             },
             .set_track_mute => |a| (p.findTrack(a.track) orelse return error.NotFound).mute = a.on,
             .set_track_solo => |a| (p.findTrack(a.track) orelse return error.NotFound).solo = a.on,

@@ -158,6 +158,7 @@ pub fn vst3ModuleInfo(a: std.mem.Allocator, bundle: []const u8, key: Key) ?[]T.I
         if (!std.mem.eql(u8, c.Category, "Audio Module Class") or c.CID.len != 32) continue;
         var inst = false;
         for (c.@"Sub Categories") |s| inst = inst or std.ascii.eqlIgnoreCase(s, "Instrument");
+        const cat = std.mem.join(a, "|", c.@"Sub Categories") catch return null; // D156
         const uid = a.dupe(u8, c.CID) catch return null;
         for (uid) |*ch| ch.* = std.ascii.toUpper(ch.*); // JUCE's format_uid is upper-case hex
         out.append(a, .{
@@ -167,6 +168,7 @@ pub fn vst3ModuleInfo(a: std.mem.Allocator, bundle: []const u8, key: Key) ?[]T.I
             .vendor = if (c.Vendor.len > 0) c.Vendor else mi.@"Factory Info".Vendor,
             .version = if (c.Version.len > 0) c.Version else mi.Version,
             .is_instrument = inst,
+            .category = cat,
             .n_in = if (inst) 0 else 2,
             .path = bundle,
             .mtime = key.mtime,
@@ -317,6 +319,7 @@ pub fn listAu(a: std.mem.Allocator, out: *std.ArrayList(T.Info)) !void {
                 .vendor = vendor,
                 .version = try std.fmt.allocPrint(a, "{d}.{d}.{d}", .{ ver >> 16, (ver >> 8) & 0xff, ver & 0xff }),
                 .is_instrument = std.mem.eql(u8, &t, "aumu"),
+                .category = try a.dupe(u8, &t), // D156: the AU type is its only category
                 .n_in = if (std.mem.eql(u8, &t, "aumu") or std.mem.eql(u8, &t, "augn")) 0 else 2,
                 .path = try auIdentifier(a, d),
                 .probed = false,

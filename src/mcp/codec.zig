@@ -453,6 +453,7 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
         .{ "media", "Media id (from media_import)." },
         .{ "db", "Gain in dB, -150..24." },
         .{ "pan", "Pan, -1 (left) .. 1 (right)." },
+        .{ "width", "Stereo width 0..2: 0 = mono, 1 = 100 % (unchanged), 2 = 200 %." },
         .{ "color", "0xRRGGBB as an integer." },
         .{ "index", "Position in the list; omitted = append." },
         .{ "band", "EQ band index, 0..23." },

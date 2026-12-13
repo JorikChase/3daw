@@ -51,6 +51,7 @@ const F = struct {
             .dt_call => |c| try f.reqs.append(f.gpa, .{ .dt_call = .{ .tool = try a.dupe(u8, c.tool), .args_json = try a.dupe(u8, c.args_json) } }),
             .dt_theme => |c| try f.reqs.append(f.gpa, .{ .dt_theme = .{ .json = try a.dupe(u8, c.json), .save = c.save } }),
             .dt_share => |c| try f.reqs.append(f.gpa, .{ .dt_share = .{ .panel = c.panel, .note = try a.dupe(u8, c.note), .content = try a.dupe(u8, c.content) } }),
+            .dt_report => |c| try f.reqs.append(f.gpa, .{ .dt_report = .{ .panel = try a.dupe(u8, c.panel), .note = try a.dupe(u8, c.note), .content = try a.dupe(u8, c.content), .shot = c.shot, .crop = c.crop } }),
             else => try f.reqs.append(f.gpa, r),
         };
     }
@@ -303,4 +304,119 @@ test "devtools: Share sends the panel content and the note" {
     try f.frame();
     try testing.expect(f.rectOf("devtools.syslog.share.status") != null);
     try testing.expectEqual(@as(usize, 0), f.v.dt.share[2].note.len); // cleared after a sent ticket
+}
+
+fn nodeCentre(f: *F, t: view.Target) ![2]f32 {
+    const n = f.v.findNode(t) orelse return error.NoNode;
+    return .{ n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2 };
+}
+
+fn rightClick(f: *F, x: f32, y: f32) !void {
+    try f.v.inject(.{ .pointer_move = .{ .x = x, .y = y } });
+    try f.v.inject(.{ .pointer_down = .{ .x = x, .y = y, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = x, .y = y } });
+    try f.frame();
+}
+
+const ctxm = @import("ctx_menu.zig");
+const rep = dt.report;
+
+test "D157: every right-click menu ends with Report an issue…; a right-click on an item with no menu offers only it" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try setup(&f);
+    // an empty lane (the selection menu), a track header (the tracks menu)
+    const L = f.v.layout();
+    const lane = [2]f32{ L.lanes.x + L.lanes.w * 0.7, f.v.trackRow(L, 0).y + 10 };
+    for ([_][2]f32{ lane, try nodeCentre(&f, .{ .track_header = f.p.tracks.items[0].id }) }) |pt| {
+        try rightClick(&f, pt[0], pt[1]);
+        try testing.expect(f.v.ctx.open);
+        try testing.expectEqualStrings(ctxm.report_label, f.v.ctx.items[f.v.ctx.n - 1].text());
+        try testing.expectEqual(ctxm.nil, f.v.ctx.items[f.v.ctx.n - 1].parent); // top level
+        ctxm.close(&f.v);
+        try f.frame();
+    }
+    // the clip menu too
+    try rightClick(&f, (try nodeCentre(&f, .{ .clip = f.p.tracks.items[0].clips.items[0].id }))[0], (try nodeCentre(&f, .{ .clip = f.p.tracks.items[0].clips.items[0].id }))[1]);
+    try testing.expectEqual(ctxm.Panel.clip, f.v.ctx.panel);
+    try testing.expectEqualStrings(ctxm.report_label, f.v.ctx.items[f.v.ctx.n - 1].text());
+    ctxm.close(&f.v);
+    try f.frame();
+    // the Play button has no menu of its own: right-click there offers Report alone (and does not play)
+    const play = try nodeCentre(&f, .play);
+    try rightClick(&f, play[0], play[1]);
+    try testing.expect(f.v.ctx.open);
+    try testing.expectEqual(ctxm.Panel.report_only, f.v.ctx.panel);
+    try testing.expectEqual(@as(u8, 1), f.v.ctx.n);
+    try testing.expect(f.req(.transport) == null);
+    // the top bar's left-click dropdowns are not right-click menus: no Report there
+    ctxm.close(&f.v);
+    ctxm.open(&f.v, .settings, @import("area_tree.zig").nil, 10, 10);
+    for (f.v.ctx.items[0..f.v.ctx.n]) |it| try testing.expect(!std.mem.eql(u8, it.text(), ctxm.report_label));
+    ctxm.close(&f.v);
+}
+
+test "D157: Report opens an inline strip in place; panel / window / no screenshot; nothing sent before Send" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try setup(&f);
+    const L = f.v.layout();
+    const x = L.lanes.x + L.lanes.w * 0.6;
+    const y = f.v.trackRow(L, 1).y + 12;
+    try rightClick(&f, x, y);
+    ctxm.choose(&f.v, f.v.ctx.n - 1);
+    try f.frame();
+    const s = &f.v.dt.report;
+    try testing.expect(s.open and !f.v.ctx.open);
+    try testing.expectEqual(dt.Field.report, f.v.dt.focus); // typing goes straight in
+    try testing.expect(std.mem.startsWith(u8, s.panel.s(), "arrangement"));
+    try testing.expect(s.bounds.w > 100 and s.bounds.contains(x, y)); // the panel's own bounds
+    try testing.expectEqual(T.ReportShot.panel, rep.shotMode(s)); // Just this panel by default
+    // in place: the strip is where the menu was (kept inside the window)
+    const g = rep.geo(&f.v);
+    try testing.expect(@abs(g.box.x - x) < rep.w_strip and @abs(g.box.y - y) < rep.h_strip);
+    try testing.expect(g.box.x >= 0 and g.box.x + g.box.w <= L.w and g.box.y + g.box.h <= L.h);
+    // typing: nothing is requested until Send
+    try f.typeText("Clip vanished");
+    try f.key(.enter, .{});
+    try f.typeText("after undo");
+    try testing.expectEqualStrings("Clip vanished\nafter undo", s.note.s());
+    try testing.expect(f.req(.dt_report) == null);
+    // Whole window, then Send (⌘↩)
+    const win = try nodeCentre(&f, .{ .dt_btn = @intFromEnum(dt.Btn.rep_window) });
+    try f.clickAt(win[0], win[1]);
+    try testing.expectEqual(T.ReportShot.window, rep.shotMode(s));
+    const fld = try nodeCentre(&f, .{ .dt_field = @intFromEnum(dt.Field.report) });
+    try f.clickAt(fld[0], fld[1]);
+    try f.key(.enter, .{ .cmd = true });
+    const r = f.req(.dt_report).?;
+    try testing.expectEqualStrings("Clip vanished\nafter undo", r.note);
+    try testing.expectEqual(T.ReportShot.window, r.shot);
+    try testing.expect(std.mem.startsWith(u8, r.panel, "arrangement"));
+    try testing.expectEqual(s.bounds.w, r.crop[2]);
+    try testing.expect(std.mem.indexOf(u8, r.content, "panel: arrangement") != null);
+    try testing.expect(s.sending);
+    rep.result(&f.v, false, "Saved, not sent: no ticket key yet.");
+    try f.frame();
+    try testing.expect(!s.sending and s.open);
+    try testing.expectEqualStrings("Clip vanished\nafter undo", s.note.s()); // kept: it was not sent
+    // the screenshot switch off: no screenshot (D98); Just this panel turns it back on
+    const sh = try nodeCentre(&f, .{ .dt_btn = @intFromEnum(dt.Btn.rep_shot) });
+    try f.clickAt(sh[0], sh[1]);
+    try testing.expectEqual(T.ReportShot.none, rep.shotMode(s));
+    const send = try nodeCentre(&f, .{ .dt_btn = @intFromEnum(dt.Btn.rep_send) });
+    try f.clickAt(send[0], send[1]);
+    try testing.expectEqual(T.ReportShot.none, f.req(.dt_report).?.shot);
+    rep.result(&f.v, true, "Ticket #7 filed");
+    try f.frame();
+    try testing.expectEqual(@as(usize, 0), s.note.len);
+    const pn = try nodeCentre(&f, .{ .dt_btn = @intFromEnum(dt.Btn.rep_panel) });
+    try f.clickAt(pn[0], pn[1]);
+    try testing.expectEqual(T.ReportShot.panel, rep.shotMode(s));
+    // an empty note is not sent; Esc cancels the strip
+    try f.clickAt(send[0], send[1]);
+    try testing.expect(f.req(.dt_report) == null);
+    try f.clickAt(fld[0], fld[1]);
+    try f.key(.escape, .{});
+    try testing.expect(!s.open);
 }
