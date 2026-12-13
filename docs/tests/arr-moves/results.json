@@ -1,8 +1,8 @@
 {
  "part": "arr-moves",
  "date": "2026-12-13",
- "passed": 67,
- "total": 67,
+ "passed": 68,
+ "total": 68,
  "checks": [
   {
    "step": "setup",
@@ -230,7 +230,7 @@
    "step": "persist",
    "id": "reopen.same_project",
    "pass": true,
-   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
+   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
   },
   {
    "step": "persist",
@@ -254,7 +254,7 @@
    "step": "persist",
    "id": "crash.offer",
    "pass": true,
-   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797123229045, \"undo_steps\": 17, \"undo_dropped\": 0}"
+   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797160340278, \"undo_steps\": 17, \"undo_dropped\": 0}"
   },
   {
    "step": "persist",
@@ -309,6 +309,12 @@
    "id": "dblclick.midi_clip_one_grid_step",
    "pass": true,
    "detail": "Keys clips (start, length in beats): [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0), (18.0, 1.0)]; grid 1 beat"
+  },
+  {
+   "step": "D154 gestures",
+   "id": "volume.type_and_delete",
+   "pass": true,
+   "detail": "Bass volume: click, type -6, Return → -6 dB; double-click, Delete → 0 dB"
   },
   {
    "step": "D154 gestures",
@@ -528,7 +534,7 @@
    "height_before": 99.0,
    "height_after": 99.0
   },
-  "wall_seconds": 40.2,
-  "app_log_tail": "e.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Moves\" from 2026-12-13 01:53 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-n_szm1cw/prefs/recovery/77619, 17 undo steps)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-77624/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:64860/mcp  (Ctrl-C to quit)\ninfo: recovery: recovered \"Moves\" from 2026-12-13 01:53 into /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/Moves.3daw: 17 undo step(s), 0 media missing\ninfo: Recovered Moves (unsaved, from 2026-12-13 01:53). Save to keep it.\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/main (291.1x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 5 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/all (126.8x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 2 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/selected (211.6x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/song (456.4x real time)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 40.8,
+  "app_log_tail": "e.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Moves\" from 2026-12-13 12:12 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-z1t63f9o/prefs/recovery/40793, 17 undo steps)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-40806/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:64611/mcp  (Ctrl-C to quit)\ninfo: recovery: recovered \"Moves\" from 2026-12-13 12:12 into /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/Moves.3daw: 17 undo step(s), 0 media missing\ninfo: Recovered Moves (unsaved, from 2026-12-13 12:12). Save to keep it.\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/main (313.9x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 5 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/all (146.9x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 2 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/selected (154.5x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-o8nff0m8/export/song (337.4x real time)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

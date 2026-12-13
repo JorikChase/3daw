@@ -427,12 +427,13 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
     if (row.h >= (if (tr.role == .main) @as(f32, 20) else 37) and shown(v, .mixer)) {
         // volume and pan fields (Live: numbers you drag)
         e.rect(H.gain, tk.withAlpha(t.modulation, 120), t.radius_sm, clip);
-        const gs = dbText(&buf, tr.gain_db, vw.gain_min);
+        var nb: [24]u8 = undefined;
+        const gs = vw.num_edit.label(v, tr.id, .gain, &nb) orelse dbText(&buf, tr.gain_db, vw.gain_min); // D154 H.52 typing
         const gw = e.measure(.micro, gs);
         e.text(.micro, gs, H.gain.x + (H.gain.w - gw) / 2, H.gain.y + 10.5, t.text_primary, H.gain.intersect(clip));
         v.node(.{ .gain = tr.id }, H.gain, clip);
         e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
-        const ps = if (@abs(tr.pan) < 0.005) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
+        const ps = vw.num_edit.label(v, tr.id, .pan, &nb) orelse if (@abs(tr.pan) < 0.005) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
         const pw = e.measure(.micro, ps);
         e.text(.micro, ps, H.pan.x + (H.pan.w - pw) / 2, H.pan.y + 10.5, t.text_primary, H.pan.intersect(clip));
         v.node(.{ .pan = tr.id }, H.pan, clip);

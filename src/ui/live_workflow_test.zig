@@ -1714,3 +1714,53 @@ test "D163 Export Audio: Render Range picks the time selection, the loop or the 
     try testing.expectEqual(@as(usize, 1), f.v.render.n_tracks);
     try testing.expect(f.v.render.ranges[0] == null);
 }
+
+test "D154 H.52 track volume / pan: a click types a value (Return), a double-click too, Delete with nothing typed resets, Esc cancels" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const tid = f.p.tracks.items[1].id;
+    const gn = f.v.findNode(.{ .gain = tid }) orelse return error.SkipZigTest; // header mixer shown
+    const g = [2]f32{ gn.rect.x + gn.rect.w / 2, gn.rect.y + gn.rect.h / 2 };
+    // click, type -6, Return
+    try f.v.inject(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
+    try f.frame();
+    try testing.expect(f.v.num_edit != null);
+    try f.v.inject(.{ .text = .{ .text = "-6" } });
+    try f.key(.enter, .{});
+    try testing.expectEqual(@as(f32, -6), f.p.tracks.items[1].gain_db);
+    try testing.expect(f.v.num_edit == null);
+    // click, Delete with nothing typed: back to 0 dB
+    try f.v.inject(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
+    try f.frame();
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[1].gain_db);
+    // pan: double-click, 25L, Return; Esc while typing changes nothing
+    try f.frame();
+    const pn = f.v.findNode(.{ .pan = tid }).?;
+    const pc = [2]f32{ pn.rect.x + pn.rect.w / 2, pn.rect.y + pn.rect.h / 2 };
+    try f.v.inject(.{ .pointer_down = .{ .x = pc[0], .y = pc[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pc[0], .y = pc[1] } });
+    try f.v.inject(.{ .pointer_down = .{ .x = pc[0], .y = pc[1], .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pc[0], .y = pc[1] } });
+    try f.frame();
+    try f.v.inject(.{ .text = .{ .text = "25l" } });
+    try f.key(.enter, .{});
+    try testing.expectEqual(@as(f32, -0.5), f.p.tracks.items[1].pan);
+    try f.v.inject(.{ .pointer_down = .{ .x = pc[0], .y = pc[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pc[0], .y = pc[1] } });
+    try f.frame();
+    try f.v.inject(.{ .text = .{ .text = "10R" } });
+    try f.key(.escape, .{});
+    try testing.expectEqual(@as(f32, -0.5), f.p.tracks.items[1].pan);
+    // a drag still drags (no typing afterwards)
+    try f.v.inject(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.v.inject(.{ .pointer_move = .{ .x = g[0], .y = g[1] - 30 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = g[0], .y = g[1] - 30 } });
+    try f.frame();
+    try testing.expect(f.v.num_edit == null);
+    try testing.expect(f.p.tracks.items[1].gain_db != 0);
+}

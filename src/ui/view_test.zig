@@ -280,7 +280,7 @@ test "D123: the bubble slider changes only the drawing: clip gain drag, fine dra
     try testing.expect(classic.g[0] != 0 and classic.g[1] != classic.g[0] and classic.g[2] == 0);
 }
 
-test "gain/pan drags coalesce and stay in range; double-click resets; delete removes the clip" {
+test "gain/pan drags coalesce and stay in range; double-click types a value, Delete resets (D154 H.52); delete removes the clip" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 2);
     defer f.deinit();
@@ -298,6 +298,8 @@ test "gain/pan drags coalesce and stay in range; double-click resets; delete rem
     try f.ev(.{ .pointer_down = .{ .x = pn[0], .y = pn[1] } });
     try f.ev(.{ .pointer_up = .{ .x = pn[0] - 500, .y = pn[1] } });
     try f.ev(.{ .pointer_down = .{ .x = g[0], .y = g[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
+    try f.ev(.{ .key = .{ .key = .delete } }); // nothing typed: the default (0 dB)
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(f32, -1), f.p.tracks.items[0].pan);
     try testing.expectEqual(@as(f32, 0), f.p.tracks.items[0].gain_db);
