@@ -344,6 +344,11 @@ const GpuWindow = struct {
             w.view.anim.os_reduce = objc.reduceMotion();
         }
         const reqs = w.view.update(p, status, presence);
+        if (@import("aero_float.zig").config()) |cfg| { // R28b prototype: TDAW_AERO_GLASS only
+            var e = w.view.emitter(w.view.instances[w.view.n_instances..]);
+            @import("aero_float.zig").emit(&e, cfg, w.view.layout().arr, sz.w, sz.h, w.view.pointer);
+            w.view.n_instances += e.n;
+        }
         objc.setCursor(w.view.cursor());
         w.auxAfter();
         const t1 = gpu_mod.nowNs();

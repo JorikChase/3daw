@@ -1,9 +1,11 @@
 """Generate R28 moodboard (md + self-contained html) from one card list.
-Usage: python3 -I gen_moodboard.py docs/research <dir with 560px JPEG thumbs of docs/alien-studio/shots 01,04,05,06>"""
+Usage: python3 -I gen_moodboard.py docs/research <dir with 560px JPEG thumbs of docs/alien-studio/shots 01,04,05,06> [docs/showcase/aero-glass]
+The optional third argument is the R28b prototype renders (JPEGs, embedded as they are)."""
 import base64, html, sys, pathlib
 
 ROOT = pathlib.Path(sys.argv[1])
 THUMBS = pathlib.Path(sys.argv[2])
+PROTO_DIR = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else None
 
 G = []  # (id, title, intro, cards[(title, by, url, take)])
 def group(gid, title, intro, cards): G.append((gid, title, intro, cards))
@@ -72,6 +74,70 @@ group("artists", "Today's artists & communities", "Who is making it now: credit 
  ("Creative Bloq on the resurgence", "Natalie Fear, 2024", "https://www.creativebloq.com/news/frutiger-aero-aesthetic-resurgance", "Press overview of revival creators."),
 ])
 
+# ---------------- R28b: the modern line (added 2026-12-13; every URL opened and checked)
+group("successors", "Successor aesthetics", "Where Aero went after 2013. CARI has no pages for most subgenre names; community sources are marked as such.", [
+ ("Neo-Y2K", "CARI", "https://cari.institute/aesthetics/neo-y2k", "CARI's closest real successor entry: late-2010s Y2K revival, saturated colour, Metalheart forms converging."),
+ ("Metalheart", "CARI", "https://cari.institute/aesthetics/metalheart", "Darker chrome-and-depth sibling (c. 1998–2004): a reference for a Dark Aero / Abyss variant."),
+ ("Subgenres: Eco, Dark Aero, Technozen…", "unattributed reference page · community", "https://chrislemke.github.io/website_designs/examples/Frutiger_Aero.html", "Lists Frutiger Eco, Dark Aero (glossy black, neon accents), Technozen, Four Colors. Not CARI: treat names as fan taxonomy."),
+ ("Frutiger Aero and its sub-genres", "Nataly Ornelas, G.URL, 2024 · community blog", "https://gurlworld.com/frutiger-aero-the-iconic-2000s-tech-and-corporation-aesthetic-and-its-sub-genres/", "Eco, Helvetica Aqua Aero, Floral Metro; notes Cybercore is the style most confused with Aero."),
+ ("Liquid Glass as Aero's return", "Nils Bolder, t3n, 2025", "https://t3n.de/news/apple-frutiger-aero-gen-z-design-2000er-liquid-glass-1601885/", "Press reads Liquid Glass as a Frutiger Aero echo: gloss, blurred depth, round corners."),
+ ("From Aqua and Aero to Liquid Glass", "Taras Mishchenko, Mezha, 2025", "https://mezha.ua/en/articles/vid-aqua-ta-aero-do-liquid-glass-chomu-apple-povertayetsya-do-sklyanogo-interfeysu-302604/", "Aqua → Vista → Liquid Glass lineage; warns blur costs legibility and speed."),
+ ("Liquid Glass makes me miss Aero Glass", "Windows Central, 2025", "https://www.windowscentral.com/apple/apple-liquid-glass-wwdc-sorry-imitation-of-windows-vista-aero", "The 'Vista returns' framing in the Windows press (headline-level source)."),
+])
+group("modern", "Modern & liquid glass", "Apple Liquid Glass, Fluent materials, glassmorphism, and the legibility critiques that followed.", [
+ ("Liquid Glass announced", "Apple Newsroom, Jun 2025", "https://www.apple.com/newsroom/2025/06/apple-introduces-a-delightful-and-elegant-new-software-design/", "Reflects and refracts its surroundings, takes colour from content, adapts light/dark, specular highlights on motion."),
+ ("Meet Liquid Glass (WWDC25 219)", "Apple, 2025", "https://developer.apple.com/videos/play/wwdc2025/219/", "Lensing bends light; Regular adapts, Clear needs a dimming layer; shadows deepen as glass grows."),
+ ("Get to know the new design system (WWDC25 356)", "Apple, 2025", "https://developer.apple.com/videos/play/wwdc2025/356/", "Glass is a functional layer floating above content; concentric radii = parent radius − padding."),
+ ("Applying Liquid Glass to custom views", "Apple Developer, 2025", "https://developer.apple.com/documentation/SwiftUI/Applying-Liquid-Glass-to-custom-views", "Group glass in one container for speed and morphing; limit glass effects on screen."),
+ ("Glass (.regular / .clear / .identity)", "Apple Developer, 2025", "https://developer.apple.com/documentation/swiftui/glass", "Three variants plus tint and interactive modifiers: the shape of our look tokens."),
+ ("Adopting Liquid Glass", "Apple Developer, 2025", "https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass", "Sparingly, on key functional elements only; never glass on glass; test reduced transparency/motion."),
+ ("HIG: Color (Liquid Glass)", "Apple, 2025", "https://developer.apple.com/design/human-interface-guidelines/color", "Glass has no colour of its own; tint only primary actions; small labels go monochrome."),
+ ("iOS 26.1 Clear / Tinted toggle", "Juli Clover, MacRumors, Oct 2025", "https://www.macrumors.com/2025/10/20/ios-26-1-liquid-glass-toggle/", "Tinted raises opacity and contrast system-wide: users want a glass-strength choice."),
+ ("Mica material", "Microsoft Learn", "https://learn.microsoft.com/en-us/windows/apps/design/style/mica", "Samples the wallpaper once, opaque; solid fallback on battery saver or transparency off. Our docked-area model."),
+ ("Fluent 2: Material", "Microsoft", "https://fluent2.microsoft.design/material", "Mica = base, Acrylic = transient menus and popovers, Smoke = dimming under modals."),
+ ("System backdrops", "Microsoft Learn", "https://learn.microsoft.com/en-us/windows/apps/develop/ui/system-backdrops", "TintColor, TintOpacity, LuminosityOpacity, FallbackColor: the parameter set for our pane tokens."),
+ ("Glassmorphism in user interfaces", "Michał Malewicz, Hype4, c. 2020", "https://hype4.academy/articles/design/glassmorphism-in-user-interfaces", "Where the glassmorphism name comes from."),
+ ("backdrop-filter", "MDN", "https://developer.mozilla.org/en-US/docs/Web/CSS/backdrop-filter", "The CSS primitive behind glassmorphism (Baseline 2024); blur only, no lensing."),
+ ("Glassmorphism meets accessibility", "Nicko Syropoulos, Axess Lab, 2025", "https://axesslab.com/glassmorphism-meets-accessibility-can-frosted-glass-be-inclusive/", "Blur alone is not enough: a semi-opaque layer behind text, honour reduced transparency."),
+ ("Moving beyond flat design", "Soumyo Chaki, Smashing Magazine, Dec 2026", "https://smashingmagazine.com/2026/12/moving-beyond-flat-design-interactive-experiences", "Glass only sparingly; keep controls and text stable whatever the background does."),
+ ("Liquid Glass: mixed reviews", "Sarah Perez, TechCrunch, Jun 2025", "https://techcrunch.com/2025/06/10/love-it-or-hate-it-apples-new-liquid-glass-design-is-getting-mixed-reviews", "Beta 1: unreadable notifications on bright wallpapers; too little blur in Control Center."),
+ ("iOS 26 beta 2 fixes Control Center", "Juli Clover, MacRumors, Jun 2025", "https://www.macrumors.com/2025/06/23/ios-26-b2-control-center/", "Apple's first fix: more opacity behind controls."),
+ ("Clear/Tinted setting is a win", "Ryan Christoffel, 9to5Mac, Oct 2025", "https://9to5mac.com/2025/10/21/ios-26-1s-new-liquid-glass-setting-is-a-win-for-apple-and-users-alike/", "A user-facing glass-opacity preference as precedent."),
+ ("Soaping up Liquid Glass", "Glenn Fleishman, Six Colors, Nov 2025", "https://sixcolors.com/post/2025/11/soaping-up-liquid-glass-less-transparency-more-contrast/", "Tinted changes little; Reduce Transparency and Increase Contrast are the real fixes."),
+])
+group("makers", "Glass makers now", "Designers and developers doing clean modern liquid glass today. Credit and link; nothing copied.", [
+ ("Liquid Glass in the browser", "Chris Feijoo (Kube), 2025", "https://kube.io/blog/liquid-glass-css-svg/", "Snell refraction over a convex-squircle bezel baked into a displacement map, plus a rim specular."),
+ ("liquid-glass", "Shu Ding · MIT", "https://github.com/shuding/liquid-glass", "Rounded-rect SDF + smoothstep edge into an SVG displacement filter: the minimal recipe."),
+ ("liquid-glass-react", "Max Rovensky", "https://github.com/rdev/liquid-glass-react", "Displacement, blur, saturation, chromatic aberration and 'elasticity' as props."),
+ ("liquid-glass-react demo", "Max Rovensky", "https://liquid-glass.maxrovensky.com", "Sliders for refraction, blur and aberration: tune strengths by eye."),
+ ("liquidGL", "NaughtyDuk (Edgar Pérez, Abhinav Robinson)", "https://github.com/naughtyduk/liquidGL", "WebGL lens over live page content; blue disperses further than red, strongest at the bevel."),
+ ("Infinite liquid glass grid (WebGPU/TSL)", "Filip Kantedal / Shader studio, Codrops, 2026", "https://tympanus.net/codrops/2026/09/08/building-an-infinite-liquid-glass-grid-with-three-js-webgpu-and-tsl/", "Single-pass SDF bevel, refraction, per-channel dispersion and Schlick Fresnel rim in WebGPU."),
+ ("liquid-glass-studio", "iyinchao", "https://github.com/iyinchao/liquid-glass-studio", "Smooth-min merged SDF shapes, dispersion, Fresnel and glare angle; a parameter playground."),
+ ("Codrops demos: glass", "Codrops (Hans Chiu, BL/S, Yong Su, Felix Turner…)", "https://tympanus.net/codrops/demos/?tag=glass", "A curated, credited index of current glass and refraction demos."),
+ ("Fluid Glass", "Hans Chiu, 2025", "https://chiuhans111.github.io/fluidglass/", "Fluid glass over a clock: motion inside glass without moving the UI."),
+ ("Figma Glass out of beta", "Figma, Jan 2026", "https://forum.figma.com/product-updates-3/glass-is-officially-out-of-beta-50185", "Glass on any shape or text, an edge-light ('splay') control, bound to design variables."),
+ ("Liquid Glass music player", "Jurgen Ploeger (Dribbble)", "https://dribbble.com/jurgenploeger", "A music-adjacent liquid glass concept: the closest genre neighbour we found."),
+ ("Car Thing with a Liquid Glass UI", "concept by Bukvity Lorisz · Yanko Design, 2025", "https://www.yankodesign.com/?p=568483", "Glass screen as an accent over physical knobs: glass for display, matte for control."),
+])
+group("techniques", "Techniques", "Real-time blur, lensing, dispersion, rim light and legibility: the sources behind R28b.", [
+ ("Bandwidth-efficient rendering (dual filter)", "Marius Bjørge, ARM, SIGGRAPH 2015", "https://community.arm.com/cfs-file/__key/communityserver-blogs-components-weblogfiles/00-00-00-20-66/siggraph2015_2D00_mmg_2D00_marius_2D00_notes.pdf", "Dual-Kawase: 4 down + 4 up passes ≈ 97×97 blur at 7 % of a Gaussian's bandwidth."),
+ ("Gaussian blur with linear sampling", "Daniel Rákos, rastergrid, 2010", "https://www.rastergrid.com/blog/2010/09/efficient-gaussian-blur-with-linear-sampling/", "9 taps in 5 bilinear fetches; exactly the weights in our glass.wgsl blur."),
+ ("Next-gen post processing (CoD: AW)", "Jorge Jimenez, SIGGRAPH 2014", "https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/", "Mip-pyramid blur with tent upsampling; also the noise we use to rotate frost taps."),
+ ("KWin dual-Kawase blur", "Alex Nemeth, KDE, 2018", "https://phabricator.kde.org/D9848", "A desktop compositor's strong, cheap blur: proof for wide frost in a UI."),
+ ("Schlick's approximation", "Schlick 1994 · Wikipedia", "https://en.wikipedia.org/wiki/Schlick%27s_approximation", "Fresnel R0 ≈ 0.04 for n = 1.5, rising as (1 − cos θ)^5: why the rim is bright and thin."),
+ ("WCAG 2.2 · 1.4.3 Contrast (Minimum)", "W3C WAI", "https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html", "4.5:1 text, 3:1 large; background images count: the veil's target."),
+ ("WCAG 2.2 · 1.4.11 Non-text Contrast", "W3C WAI", "https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html", "3:1 for control boundaries and states on glass."),
+ ("APCA in a nutshell", "Myndex", "https://git.apcacontrast.com/documentation/APCA_in_a_Nutshell", "Lc 75 body minimum, 60 content, 45 headlines: a perceptual check for small UI type."),
+ ("prefers-reduced-transparency", "MDN", "https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-transparency", "Maps to macOS/iOS Reduce Transparency and Windows Transparency effects (web build)."),
+ ("prefers-contrast", "MDN", "https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-contrast", "more / less: the Increase Contrast hook for the web build."),
+ ("accessibilityDisplayShouldReduceTransparency", "Apple Developer", "https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducetransparency", "When true, use opaque backgrounds; observe the change notification."),
+ ("UISettings.AdvancedEffectsEnabled", "Microsoft Learn", "https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.advancedeffectsenabled", "The Windows 'Transparency effects' switch to read."),
+ ("NSVisualEffectView", "Apple Developer", "https://developer.apple.com/documentation/appkit/nsvisualeffectview", "Vibrancy: system label colours work best on blur; behind- vs within-window blending."),
+ ("HIG: Accessibility", "Apple", "https://developer.apple.com/design/human-interface-guidelines/accessibility", "Reduce Motion: avoid z-depth animation and animating in and out of blur."),
+ ("HIG: Motion", "Apple, 2025", "https://developer.apple.com/design/human-interface-guidelines/motion", "Brief, cancellable, none on frequent interactions: agrees with D36."),
+ ("Animate with springs (WWDC23)", "Apple, 2023", "https://developer.apple.com/videos/play/wwdc2023/10158/", "Bounce 0 = no overshoot; our R22 critically damped spring for a pane lift."),
+])
+
 def b64(name):
     return base64.b64encode((THUMBS / f"{name}.jpg").read_bytes()).decode()
 
@@ -80,6 +146,17 @@ OURS = [
  ("06-mood-daylight", "Daylight (now)", "Orbs and growth read well; small, low-contrast text on light glass."),
  ("05-mood-abyss", "Abyss (now)", "Closest to Dark Aero; needs an aurora and one key light."),
  ("04-voice-tune-and-orbs", "Orbs (now)", "The strongest part; take them to D165 3D with a Fresnel rim and refraction."),
+]
+
+# R28b prototypes: TDAW_AERO_GLASS panes over the real arrangement (docs/research/R28b-liquid-aero.md)
+PROTO = [
+ ("all-four", "All four over the arrangement", "Frost, Clear + dispersion, Aero sky, Brutal: same content, same busy clips behind."),
+ ("frost", "Frost", "σ 14 pt, adaptive dark veil, strong lit rim, mild lens. The 'regular' glass: safest for text."),
+ ("clear", "Clear + dispersion", "Almost no frost, strong edge lens with RGB split. Beautiful as an object; text needs the veil."),
+ ("sky", "Aero sky", "Light glass, sky → aqua tint, soft gloss and bottom glow, dark text. Aero made calm."),
+ ("brutal", "Brutal glass", "Flat frost, hard 1 pt border, hard offset shadow, grain, square corners. Fits D169."),
+ ("opaque", "Reduce Transparency", "The fallback: opaque surface, rim and shadow kept."),
+ ("move-strip", "Moving (frame strip)", "Frost pane gliding across clips: the lens and dispersion follow what is underneath."),
 ]
 
 PALETTE = [
@@ -101,6 +178,10 @@ md = ["# R28 moodboard — Frutiger Aero for 3DAW",
 md += ["## Where 3DAW is now (our renders)", ""]
 for n, t, note in OURS:
     md.append(f"- **{t}** — [`{n}.png`](../alien-studio/shots/{n}.png) — {note}")
+if PROTO_DIR:
+    md += ["", "## Now / prototypes (R28b, our renders)", ""]
+    for n, t, note in PROTO:
+        md.append(f"- **{t}** — [`{n}.jpg`](../showcase/aero-glass/{n}.jpg) — {note}")
 md += ["", "## Palette (derived)", "", "| Name | Hex |", "|---|---|"]
 md += [f"| {n} | `{h}` |" for n, h in PALETTE]
 md.append("")
@@ -116,6 +197,17 @@ md += ["## Questions for Jorik", "",
 "4. Gel only on press targets; Play green, Record coral?",
 "5. Glassy UI sounds (orb pop, gel tick): yes or no, and default on or off?",
 "6. Any reference here you want shown inline? (needs your approval and the owner's licence)",
+"",
+"### R28b — liquid Aero (discussion)",
+"",
+"7. Which pane look is closest: Frost, Clear + dispersion, Aero sky or Brutal glass? Or a mix (e.g. Frost body + Clear edge)?",
+"8. Where should floating glass appear first: floating areas (D68), context and radial menus, the ⌘K palette and dialogs, or only Alien Studio and Specimen?",
+"9. Docked areas stay opaque (Mica-like tint at most) so the base UI stays legible (D169): agreed?",
+"10. How much dispersion: a hairline rainbow at the rim only, or visible lensing of the clips under the edge?",
+"11. Should glass strength be a user setting (Clear / Tinted / Opaque like iOS 26.1), on top of macOS Reduce Transparency?",
+"12. Motion (D36): panes appear instantly in the default build; may they lift with a short spring inside Alien Studio only?",
+"13. Is the contrast veil (darkens only where text would drop under 4.5:1) acceptable, or do you prefer a fixed darker tint?",
+"14. Successors: should the Greenhouse follow Frutiger Eco and the Abyss mood Dark Aero/Metalheart, as the board suggests?",
 ""]
 (ROOT / "R28-moodboard.md").write_text("\n".join(md))
 
@@ -129,6 +221,9 @@ def card(t, by, url, take):
 sections = []
 ours = "".join(f'<figure class="shot"><img alt="{e(t)}" src="data:image/jpeg;base64,{b64(n)}"><figcaption><b>{e(t)}</b> {e(note)}</figcaption></figure>' for n, t, note in OURS)
 sections.append(f'<section id="now"><h2>Where 3DAW is now</h2><p class="intro">Our own offscreen renders (Alien Studio, D78). The critique drives the proposals below.</p><div class="shots">{ours}</div></section>')
+if PROTO_DIR:
+    pr = "".join(f'<figure class="shot{" wide" if n in ("all-four", "move-strip") else ""}"><img alt="{e(t)}" src="data:image/jpeg;base64,{base64.b64encode((PROTO_DIR / f"{n}.jpg").read_bytes()).decode()}"><figcaption><b>{e(t)}</b> {e(note)}</figcaption></figure>' for n, t, note in PROTO if (PROTO_DIR / f"{n}.jpg").exists())
+    sections.append(f'<section id="proto"><h2>Now / prototypes: floating liquid glass (R28b)</h2><p class="intro">Rendered by 3DAW itself (offscreen, <code>TDAW_AERO_GLASS</code>), over the real arrangement with busy clips so legibility shows. Nothing changes in the app unless that variable is set. Engineering: <code>docs/research/R28b-liquid-aero.md</code>.</p><div class="shots">{pr}</div></section>')
 sw = "".join(f'<div class="sw"><i style="background:{h}"></i><b>{e(n)}</b><code>{h}</code></div>' for n, h in PALETTE)
 sections.append(f'<section id="palette"><h2>Palette (derived)</h2><p class="intro">Sky and water carry the base; grass and sun are the only accents; white rims.</p><div class="sws">{sw}</div></section>')
 sections.append('''<section id="studies"><h2>Material studies (CSS, ours)</h2><p class="intro">Takeaways drawn live: one key light from the top left, a specular band, a pooled glow, a white rim. Hover the gel.</p>
@@ -139,7 +234,7 @@ sections.append('''<section id="studies"><h2>Material studies (CSS, ours)</h2><p
 </div></section>''')
 for gid, title, intro, cards in G:
     sections.append(f'<section id="{gid}"><h2>{e(title)}</h2><p class="intro">{e(intro)}</p><div class="grid">{"".join(card(*c) for c in cards)}</div></section>')
-nav = "".join(f'<a href="#{i}">{e(t)}</a>' for i, t in [("now","Now"),("palette","Palette"),("studies","Studies")] + [(g[0], g[1]) for g in G] + [("q","Questions")])
+nav = "".join(f'<a href="#{i}">{e(t)}</a>' for i, t in [("now","Now"),("proto","Prototypes"),("palette","Palette"),("studies","Studies")] + [(g[0], g[1]) for g in G] + [("q","Questions")])
 
 CSS = r'''
 *{box-sizing:border-box}html{scroll-behavior:smooth}
@@ -161,7 +256,7 @@ h2{margin:0 0 4px;font-weight:600;font-size:22px;color:#053a63}
 .ct{font-weight:600;font-size:15px;color:#053a63}.by{font-size:12px;color:#2b6a8f}.take{font-size:14px}.url{font-size:11px;color:#4f8db0;margin-top:auto;word-break:break-all}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
 .shot{margin:0;border-radius:14px;overflow:hidden;background:#03161f;box-shadow:0 4px 14px rgba(6,50,90,.25)}
-.shot img{display:block;width:100%}.shot figcaption{padding:10px 12px;color:#dff4ff;font-size:13px}.shot b{color:#c9f75f}
+.shot img{display:block;width:100%}.shot.wide{grid-column:1/-1}.shot figcaption{padding:10px 12px;color:#dff4ff;font-size:13px}.shot b{color:#c9f75f}
 .sws{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
 .sw{display:flex;flex-direction:column;gap:2px;font-size:12px}.sw i{height:64px;border-radius:12px;border:1px solid rgba(255,255,255,.9);box-shadow:0 2px 6px rgba(6,50,90,.2),inset 0 18px 18px -12px rgba(255,255,255,.7)}.sw code{color:#2b6a8f}
 .studies{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
@@ -193,12 +288,12 @@ footer{margin:10px 6vw 40px;color:#cfeaff;font-size:12px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media (prefers-reduced-transparency:reduce){section,nav{background:#f4fbff;backdrop-filter:none}}
 '''
-qs = "".join(f"<li>{e(q[3:])}</li>" for q in md[md.index("## Questions for Jorik")+2:] if q[:1].isdigit())
+qs = "".join(f"<li value=\"{q.split('.')[0]}\">{e(q.split('. ', 1)[1])}</li>" for q in md[md.index("## Questions for Jorik")+2:] if q[:1].isdigit())
 page = f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>R28 — Frutiger Aero moodboard for 3DAW</title><style>{CSS}</style></head>
 <body><header><h1><b>Frutiger Aero</b> moodboard</h1>
-<p>R28 for 3DAW: Alien Studio, the Specimen Greenhouse look (D164), the 3D orbs (D165) and the Aero glass (D109/D123). Every card links to the original work; nothing by other people is copied here. The only images are 3DAW's own renders and swatches and studies drawn for this board. Research: <code>docs/research/R28-frutiger-aero.md</code>.</p></header>
+<p>R28 + R28b for 3DAW: a cleaner, more modern <b>liquid-glass</b> spin on Aero (floating, dispersive, blurry panes over the base UI; see Prototypes, Modern & liquid glass, Successor aesthetics, Glass makers now, Techniques), Alien Studio, the Specimen Greenhouse look (D164), the 3D orbs (D165) and the Aero glass (D109/D123). Every card links to the original work; nothing by other people is copied here. The only images are 3DAW's own renders and swatches and studies drawn for this board. Research: <code>docs/research/R28-frutiger-aero.md</code>.</p></header>
 <nav>{nav}</nav>
 {"".join(sections)}
 <section id="q"><h2>Questions for Jorik</h2><ol>{qs}</ol></section>
