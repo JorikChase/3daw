@@ -1126,6 +1126,12 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         if (eq(u8, op, "insert_midi_clip")) {
             if (!has_range) return false;
             send(v, .{ .op = .insert_midi_clip, .tracks = trs, .range = r });
+            // D166 UX review: the new clip opens in the Clip View, as in Live
+            var top: core.Id = 0;
+            for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| {
+                top = @max(top, c.id);
+            };
+            v.new_midi_after = top;
             return true;
         }
         if (!has_range and cls.len == 0) return false;

@@ -35,3 +35,4 @@ transport.loop_len 954 31 62 20
 transport.collab 632 1 56 24
 transport.settings 694 1 30 24
 transport.layouts 728 1 30 24
+transport.help 762 1 30 24

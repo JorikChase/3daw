@@ -59,6 +59,7 @@ pub const editors = @import("editors_ui.zig");
 /// D81 panel context menus (list / radial).
 pub const ctx_menu = @import("ctx_menu.zig");
 pub const help_ui = @import("help_ui.zig");
+pub const guide_ui = @import("guide_ui.zig");
 pub const devtools = @import("devtools/panels.zig");
 /// R27 H3: the History panel (a timeline of the project history with its branches).
 pub const history_ui = @import("history_ui.zig");
@@ -356,6 +357,10 @@ pub const Target = union(enum) {
     ctx_backdrop,
     // "?" shortcuts overlay (help_ui.zig)
     help_backdrop,
+    /// D166: the top bar's ? button, a guide card's buttons (guide_ui.Btn) and the card itself.
+    help_button,
+    guide_btn: u8,
+    guide_card,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
     step_cell: u32, // row << 8 | step
     /// D93: step-sequencer chips (pattern actions, pages, the pattern library) and row labels.
@@ -1189,6 +1194,13 @@ pub const View = struct {
     ctx: ctx_menu.State = .{},
     /// ⌘? shortcuts overlay (help_ui.zig)
     help: help_ui.State = .{},
+    /// D166 workflow guides (guide_ui.zig)
+    guide: guide_ui.State = .{},
+    /// A track this view asked to add (`edit(.add_track)`): the first track with a higher id is
+    /// selected when it arrives.
+    new_track_after: ?Id = null,
+    /// ⇧⌘M asked for a MIDI clip: the first MIDI clip with a higher id opens in the Clip View.
+    new_midi_after: ?Id = null,
     /// D80: Shift+Space opened ⌘K; the space it also typed is dropped.
     pal_eat_space: bool = false,
     /// R20/A54 edit modes per track (view state per user) and the default for the others.
@@ -1223,6 +1235,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        guide_ui.deinit(v);
         v.arr.deinit(v.gpa);
         v.lv_br.deinit(v.gpa);
         v.events.deinit(v.gpa);
@@ -1603,6 +1616,13 @@ pub const View = struct {
 
     pub fn edit(v: *View, cmd: core.Command, coalesce: u64) void {
         v.requests.append(v.gpa, .{ .edit = .{ .cmd = cmd, .coalesce = coalesce } }) catch {};
+        // D166 UX review: a track the user adds gets selected (as Live), so the next step (load
+        // a kit, double-click a device) acts on it instead of answering "Select a track first"
+        if (cmd == .add_track) if (v.project) |p| {
+            var top: Id = 0;
+            for (p.tracks.items) |tr| top = @max(top, tr.id);
+            v.new_track_after = top;
+        };
     }
     pub fn req(v: *View, r: T.Request) void {
         v.requests.append(v.gpa, r) catch {};
@@ -1726,6 +1746,16 @@ pub const View = struct {
             }
         }
 
+        if (v.new_track_after) |top| for (p.tracks.items) |tr| if (tr.id > top and tr.role == .normal) {
+            v.sel_track = tr.id; // D166: the track this view just added
+            v.new_track_after = null;
+            break;
+        };
+        if (v.new_midi_after) |top| for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| if (c.id > top) {
+            piano.open(v, p, c.id); // D166: the clip ⇧⌘M just inserted
+            v.new_midi_after = null;
+            break;
+        };
         for (v.events.items) |ev| v.handle(L, p, ev);
         v.events.clearRetainingCapacity();
         palette.refresh(v, p);
@@ -1746,6 +1776,7 @@ pub const View = struct {
         switch (ev) {
             .key => |e| {
                 v.pal_eat_space = false;
+                if (v.guide.active) guide_ui.observeKey(v, e.key, e.mods); // D166: a step's key chord
                 // ⌘? shortcuts overlay: Esc / ⌘? close it; any other key closes it and goes on
                 if (v.help.open) {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
@@ -1811,6 +1842,7 @@ pub const View = struct {
                 v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
                 v.held = e0.mods;
+                if (guide_ui.observeDown(v, p, e.x, e.y)) return; // D166: the guide card's buttons
                 if (v.help.open) return help_ui.close(v); // the click that closes it does nothing else
                 if (v.ctx.open) { // D81: the open menu takes the pointer
                     ctx_menu.pointerDown(v, e.x, e.y, e.button == .right);
@@ -2139,6 +2171,9 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
+            .help_button => guide_ui.pressButton(v), // D166
+            .guide_btn => |k| guide_ui.button(v, k),
+            .guide_card => {},
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
             .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas, .hist_conf => history_ui.pointerDown(v, target, x, clicks, mods),
@@ -2490,7 +2525,7 @@ pub const View = struct {
             .home => v.req(.{ .transport = .{ .locate = 0 } }),
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
-            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
+            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
             .g => _ = trackorg.groupKey(v, p, mods), // D121
             .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
@@ -2523,7 +2558,7 @@ pub const View = struct {
     }
 
     pub fn addAudioTrack(v: *View, p: *const core.Project) void {
-        v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
+        v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
     }
 
     /// D80: the keys that open the command palette — Shift+Space (unless the workspace binds
@@ -2533,6 +2568,14 @@ pub const View = struct {
         const w = av.cur(v);
         for (w.keys) |b| if (b.key == key and workspace.modsEql(b.mods, mods)) return b.action.eql("palette.open");
         return key == .space and mods.shift and !mods.cmd and !mods.alt and !mods.ctrl;
+    }
+
+    /// D166 UX review: "Track N" counts the tracks a user sees as numbered (as Live): returns and
+    /// Main do not count, so the first track added to a new set is "Track 1", not "Track 2".
+    fn nextTrackNumber(p: *const core.Project) usize {
+        var n: usize = 1;
+        for (p.tracks.items) |tr| n += @intFromBool(tr.role == .normal or tr.role == .group);
+        return n;
     }
 
     fn trackName(n: usize) core.Name {
@@ -2661,6 +2704,7 @@ pub const View = struct {
         @import("missing_ui.zig").emit(v, &e, L); // D120 missing media
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
+        guide_ui.emit(v, &e, p); // D166: the outlined control and the step card, over everything
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
         { // Inspector: the element under the pointer while picking, outlined over everything
@@ -3452,6 +3496,7 @@ pub const View = struct {
         try ctx_menu.writeTree(v, w, &first, filter); // D81
         try devtools.report.writeTree(v, w, &first, filter); // D157
         try help_ui.writeTree(v, w, &first, filter);
+        try guide_ui.writeTree(@constCast(v), w, &first, filter); // D166
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try clip_view.writeTree(v, w, &first, filter); // Clip View editor handles
         try clip_view_midi.writeTree(v, w, &first, filter); // MIDI Clip View loop bar handles

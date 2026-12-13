@@ -16,3 +16,4 @@ area.clip_list 1220 68 220 832
 transport.collab 1048 8 56 24
 transport.settings 1110 8 30 24
 transport.layouts 1144 8 30 24
+transport.help 1178 8 30 24

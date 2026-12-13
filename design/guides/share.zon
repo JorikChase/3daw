@@ -1,0 +1,67 @@
+// D166 guide: sharing / collaboration (D103) and Save a Copy (R27 H3). Schema:
+// src/ui/guide_ui.zig `Guide`.
+.{
+    .format = "3daw-guide",
+    .version = 1,
+    .id = "share",
+    .title = "Share, collaborate, save a copy",
+    .menu = "Share and save a copy",
+    .about = "Share the project live with a code, chat, stop, and keep a copy as a branch.",
+    .order = 3,
+    .steps = .{
+        .{
+            .target = "transport.collab",
+            .say = "Click the Collaborate button (two heads).",
+            .done = .{ .{ .node = "dialog.collab" } },
+            .show = .{ .{ .click = "transport.collab" } },
+        },
+        .{
+            .target = "dialog.share.start",
+            .say = "Click Start sharing: you get a code for the others.",
+            .done = .{ .{ .has = .{ .id = "transport.collab", .text = "\"sharing\":true" } } },
+            .show = .{ .{ .click = "dialog.share.start" } },
+        },
+        .{
+            .target = "dialog.share.copy",
+            .say = "Copy the code and send it: they paste it under Join a project.",
+            .done = .{ .{ .click = "dialog.share.copy" } },
+            .show = .{ .{ .click = "dialog.share.copy" } },
+        },
+        .{
+            .target = "dialog.collab.close",
+            .say = "Close this. Your cursors, selections and edits now meet live.",
+            .done = .{ .{ .gone = "dialog.collab" } },
+            .show = .{ .{ .click = "dialog.collab.close" } },
+        },
+        .{
+            .target = "transport.collab",
+            .say = "To stop, open Collaborate again …",
+            .done = .{ .{ .node = "dialog.collab" } },
+            .show = .{ .{ .click = "transport.collab" } },
+        },
+        .{
+            .target = "dialog.share.stop",
+            .say = "… and click Leave: sharing stops, the project stays here.",
+            .done = .{ .{ .has = .{ .id = "transport.collab", .text = "\"sharing\":false" } } },
+            .show = .{ .{ .click = "dialog.share.stop" } },
+        },
+        .{
+            .target = "",
+            .say = "Save a Copy: press ⇧Space, type save a copy, press Return.",
+            .done = .{ .{ .node = "palette" } },
+            .show = .{ .{ .key = "shift+space" }, .{ .text = "save a copy" } },
+        },
+        .{
+            .target = "palette.item.0",
+            .say = "Return saves the copy; this project stays open, the copy is a branch of it.",
+            .done = .{ .{ .gone = "palette" } },
+            .show = .{ .{ .key = "return" } },
+        },
+        .{
+            .target = "",
+            .say = "Press ⇧⌘H: History shows the copy as a branch off this project.",
+            .done = .{ .{ .node = "history" } },
+            .show = .{ .{ .key = "shift+cmd+h" } },
+        },
+    },
+}

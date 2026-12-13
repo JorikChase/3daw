@@ -139,13 +139,13 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 
 /// D103: the one collaboration button (where Share and Join sat).
 pub fn collabRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 194 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 260 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
 /// Left edge of the top bar's right-hand controls (views stop their labels before it).
 pub const shareRect = collabRect;
 /// D106: the Settings dropdown button, right of Collab.
 pub fn settingsRect(L: Layout) Rect {
-    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 132 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 198 else 330), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 30, .h = 24 };
 }
 /// Left edge of a top-bar dropdown under `r`: far enough left that three cascading levels open
 /// to the right (a cascade that had to flip left would cover its own parent).
@@ -160,7 +160,7 @@ pub fn layoutsRect(L: Layout) Rect {
     return .{ .x = s.x + s.w + 4, .y = s.y, .w = 30, .h = 24 };
 }
 pub fn avatarRect(L: Layout, k: usize) Rect {
-    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 218 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
+    return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 284 else 416) - @as(f32, @floatFromInt(k)) * 20, .y = L.top.y + @round((L.top.h - 16) / 2), .w = 16, .h = 16 };
 }
 
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -198,6 +198,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     const lc = iconColor(v, lopen);
     for (0..4) |q| e.rect(.{ .x = lr.x + 8 + @as(f32, @floatFromInt(q % 2)) * 8, .y = lr.y + 5 + @as(f32, @floatFromInt(q / 2)) * 8, .w = 6, .h = 6 }, lc, 1, full);
     v.node(.layouts_button, lr, full);
+    @import("guide_ui.zig").emitButton(v, e, L); // D166: ? (Report a problem, guides)
     for (v.presence.peers, 0..) |*pr, k| {
         if (k >= 8) break;
         const r = avatarRect(L, k);
@@ -305,6 +306,7 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
         .collab_button => if (v.presence.sharing) "Collaborating: code, chat, leave" else "Collaborate: share this project or join one",
         .settings_button => "Settings: audio, record, MIDI",
         .layouts_button => "Workspaces and looks (⌘⌥W): switch, save, rename, reset · window, tools",
+        .help_button => "Help: report a problem, workflow guides, shortcuts",
         // area editor chips: the hints that used to sit in the header (D96)
         .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
             .browser => "Browser: ⌘K searches the same sources. Click to change this area",
@@ -539,6 +541,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     try put(w, first, filter, .{ .id = "transport.collab", .parent = "transport", .role = "button", .name = dwellText(v, .collab_button).?, .rect = collabRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{},\"sharing\":{},\"peers\":{d},\"open\":{}", .{ v.dialog == .collab, v.presence.sharing, v.presence.peers.len, v.dialog == .collab }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Workspaces and looks", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.help", .parent = "transport", .role = "button", .name = "Help: report a problem, workflow guides", .rect = @import("guide_ui.zig").helpRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\",\"guide_active\":{}", .{ v.ctx.open and v.ctx.panel == .help, v.guide.active }), .actions = "[\"click\"]" });
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {
