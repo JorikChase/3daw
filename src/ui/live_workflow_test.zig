@@ -98,17 +98,28 @@ const F = struct {
                     _ = try core.arrange.reverseClip(Applier{ .gpa = f.gpa, .p = &f.p, .h = &f.h, .key = 0xA000 + f.steps }, f.gpa, id, rev.id, rev.frames);
                 }
             },
-            .transport => |t| switch (t) {
+            .transport => |t| switch (t) { // D162: as appcore, the loop is a project command
                 .set_loop => |l| {
-                    f.status.loop_start = l.start;
-                    f.status.loop_end = l.end;
+                    f.steps += 1;
+                    _ = try f.h.do(f.gpa, &f.p, .{ .set_loop = .{ .start = l.start, .end = l.end, .on = l.on orelse f.p.loop_on } }, l.coalesce);
+                    f.syncLoop();
                 },
-                .toggle_loop => f.status.loop_on = !f.status.loop_on,
+                .toggle_loop => {
+                    f.steps += 1;
+                    const none_yet = f.p.loop_end <= f.p.loop_start;
+                    _ = try f.h.do(f.gpa, &f.p, .{ .set_loop = .{ .start = if (none_yet) 0 else f.p.loop_start, .end = if (none_yet) 16 * tpq else f.p.loop_end, .on = !f.p.loop_on } }, 0);
+                    f.syncLoop();
+                },
                 .locate => |x| f.status.playhead = x,
                 else => {},
             },
             else => {},
         };
+    }
+    fn syncLoop(f: *F) void {
+        f.status.loop_on = f.p.loop_on;
+        f.status.loop_start = f.p.loop_start;
+        f.status.loop_end = f.p.loop_end;
     }
     fn key(f: *F, k: T.Key, mods: T.Mods) !void {
         try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
@@ -395,8 +406,10 @@ test "D111/D115 ⇧⌘R: the render dialog opens on the time selection over two 
     try testing.expect(asked);
     try testing.expectEqual(@as(Tick, 4 * tpq), f.v.render.start);
     try testing.expectEqual(@as(Tick, 8 * tpq), f.v.render.len);
-    try testing.expectEqual(core.render_opts.Mode.selected, f.v.render.s.mode);
+    try testing.expectEqual(core.render_opts.Mode.main, f.v.render.s.mode); // D163: Main by default
     try testing.expectEqual(@as(usize, 2), f.v.render.n_tracks);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.mode), .val = 2 } });
+    try testing.expectEqual(core.render_opts.Mode.selected, f.v.render.s.mode);
     try testing.expectEqual(f.p.tracks.items[0].id, f.v.render.tracks[0]);
     try testing.expectEqual(f.p.tracks.items[1].id, f.v.render.tracks[1]);
     // the sheet is in the tree with the prefilled values
@@ -1615,4 +1628,139 @@ test "D154 edge drag trims, Shift at the edge stretches; ⌘ while trimming bypa
     c = clipAt(&f, 0, 0).?;
     try testing.expect(c.warp.on);
     try testing.expect(c.length > 6 * tpq);
+}
+
+test "D162 ⌘L loops the time selection or the selected clips' span and switches the loop on; one undo step" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // a time range 1..3 over T0..T1
+    try f.dragSel(0, 1 * tpq, 1, 3 * tpq, .{});
+    const n0 = f.steps;
+    try f.key(.l, cmd);
+    try testing.expectEqual(n0 + 1, f.steps); // one request
+    try testing.expect(f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 1 * tpq), f.p.loop_start);
+    try testing.expectEqual(@as(Tick, 3 * tpq), f.p.loop_end);
+    try testing.expect(try f.h.undo(gpa, &f.p)); // one step: back to no loop at all
+    try testing.expect(!f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 0), f.p.loop_end);
+    // two ⌘-clicked clips: T0 0..4 and T1 8..16 → 0..16
+    try f.clickAt(2, 5 * tpq, .{});
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(1, 10 * tpq, cmd);
+    try f.key(.l, cmd);
+    try testing.expect(f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 0), f.p.loop_start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
+    // one clicked clip: exactly its span (the loop stays on)
+    try f.clickTitle(1, 10 * tpq, .{});
+    try f.key(.l, cmd);
+    try testing.expect(f.p.loop_on);
+    try testing.expectEqual(@as(Tick, 8 * tpq), f.p.loop_start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(@as(Tick, 0), f.p.loop_start); // back to the two-clip span
+    try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
+}
+
+test "D163 Export Audio: Render Range picks the time selection, the loop or the whole song; Rendered Track Main / all / selected" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const render = @import("render_ui.zig");
+    const RO = core.render_opts;
+    try f.frame();
+    // a loop brace 12..20 (switched off) and a time selection 2..6 over T1 and T2
+    f.status.loop_start = 12 * tpq;
+    f.status.loop_end = 20 * tpq;
+    try f.dragSel(1, 2 * tpq, 2, 6 * tpq, .{});
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+    const st = &f.v.render;
+    try testing.expectEqual(RO.Mode.main, st.s.mode);
+    try testing.expectEqual(@as(Tick, 2 * tpq), st.start); // opens on the selection
+    try testing.expectEqual(@as(Tick, 4 * tpq), st.len);
+    try testing.expectEqual(@as(usize, 2), st.n_tracks);
+    try f.frame();
+    for (0..3) |i| try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = @intCast(i) } }) != null);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 1 } });
+    try testing.expectEqual(@as(Tick, 12 * tpq), st.start);
+    try testing.expectEqual(@as(Tick, 8 * tpq), st.len);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 2 } });
+    try testing.expectEqual(@as(Tick, 0), st.start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), st.len); // the song's last clip ends at 16
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 0 } });
+    try testing.expectEqual(@as(Tick, 2 * tpq), st.start);
+    // what: all tracks / the selected ones, each to its own file
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.mode), .val = 1 } });
+    try testing.expectEqual(RO.Mode.all, st.s.mode);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.mode), .val = 2 } });
+    const go = try keyReqs(&f, .enter, .{});
+    var got: ?RO.Request = null;
+    for (go) |r| if (r == .render_dialog and r.render_dialog == .go) {
+        got = r.render_dialog.go;
+    };
+    try testing.expectEqual(RO.Mode.selected, got.?.settings.mode);
+    try testing.expectEqual(@as(Tick, 2 * tpq), got.?.start);
+    try testing.expectEqual(@as(Tick, 6 * tpq), got.?.end);
+    try testing.expectEqual(f.p.tracks.items[1].id, got.?.tracks[0]);
+    render.finished(&f.v, true);
+    // no time selection: the selected track alone is "Selected Tracks Only"; the range row has no selection
+    f.v.arr.on = false;
+    f.v.sel_track = f.p.tracks.items[0].id;
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(@as(usize, 1), f.v.render.n_tracks);
+    try testing.expect(f.v.render.ranges[0] == null);
+}
+
+test "D154 H.52 track volume / pan: a click types a value (Return), a double-click too, Delete with nothing typed resets, Esc cancels" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const tid = f.p.tracks.items[1].id;
+    const gn = f.v.findNode(.{ .gain = tid }) orelse return error.SkipZigTest; // header mixer shown
+    const g = [2]f32{ gn.rect.x + gn.rect.w / 2, gn.rect.y + gn.rect.h / 2 };
+    // click, type -6, Return
+    try f.v.inject(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
+    try f.frame();
+    try testing.expect(f.v.num_edit != null);
+    try f.v.inject(.{ .text = .{ .text = "-6" } });
+    try f.key(.enter, .{});
+    try testing.expectEqual(@as(f32, -6), f.p.tracks.items[1].gain_db);
+    try testing.expect(f.v.num_edit == null);
+    // click, Delete with nothing typed: back to 0 dB
+    try f.v.inject(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
+    try f.frame();
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[1].gain_db);
+    // pan: double-click, 25L, Return; Esc while typing changes nothing
+    try f.frame();
+    const pn = f.v.findNode(.{ .pan = tid }).?;
+    const pc = [2]f32{ pn.rect.x + pn.rect.w / 2, pn.rect.y + pn.rect.h / 2 };
+    try f.v.inject(.{ .pointer_down = .{ .x = pc[0], .y = pc[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pc[0], .y = pc[1] } });
+    try f.v.inject(.{ .pointer_down = .{ .x = pc[0], .y = pc[1], .clicks = 2 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pc[0], .y = pc[1] } });
+    try f.frame();
+    try f.v.inject(.{ .text = .{ .text = "25l" } });
+    try f.key(.enter, .{});
+    try testing.expectEqual(@as(f32, -0.5), f.p.tracks.items[1].pan);
+    try f.v.inject(.{ .pointer_down = .{ .x = pc[0], .y = pc[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = pc[0], .y = pc[1] } });
+    try f.frame();
+    try f.v.inject(.{ .text = .{ .text = "10R" } });
+    try f.key(.escape, .{});
+    try testing.expectEqual(@as(f32, -0.5), f.p.tracks.items[1].pan);
+    // a drag still drags (no typing afterwards)
+    try f.v.inject(.{ .pointer_down = .{ .x = g[0], .y = g[1] } });
+    try f.v.inject(.{ .pointer_move = .{ .x = g[0], .y = g[1] - 30 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = g[0], .y = g[1] - 30 } });
+    try f.frame();
+    try testing.expect(f.v.num_edit == null);
+    try testing.expect(f.p.tracks.items[1].gain_db != 0);
 }

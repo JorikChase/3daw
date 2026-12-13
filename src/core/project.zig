@@ -816,6 +816,9 @@ pub const Command = union(enum) {
     set_tempo: struct { bpm: f64 },
     /// D117 control bar: time signature numerator (quarter-note beats per bar, 1..32).
     set_signature: struct { beats: u8 },
+    /// D162: Live's loop brace and Loop switch (song state: saved, undone, shared). `end` ≥
+    /// `start` ≥ 0; on needs a brace (`end` > `start`).
+    set_loop: struct { start: Tick, end: Tick, on: bool },
     /// D117 Live's locators (arrangement markers). `add_locator` keeps the list sorted by tick.
     add_locator: struct { tick: Tick, name: Name = .{} },
     move_locator: struct { locator: Id, tick: Tick },
@@ -992,6 +995,10 @@ pub const Project = struct {
     crossfader: f32 = 0,
     xfade_curve: XfadeCurve = .dipless,
     next_id: Id = 1,
+    /// D162: Live's loop brace and Loop switch (the transport follows these).
+    loop_start: Tick = 0,
+    loop_end: Tick = 0,
+    loop_on: bool = false,
     /// Bumped on every successful apply; the engine and UI use it to see staleness.
     revision: u64 = 0,
     /// D117 Live's locators (arrangement markers), sorted by tick.
@@ -1575,6 +1582,12 @@ pub const Project = struct {
             .set_tempo => |a| {
                 if (!(a.bpm >= 20 and a.bpm <= 999)) return error.BadValue;
                 p.tempo_bpm = a.bpm;
+            },
+            .set_loop => |a| {
+                if (a.start < 0 or a.end < a.start or (a.on and a.end == a.start)) return error.BadValue;
+                p.loop_start = a.start;
+                p.loop_end = a.end;
+                p.loop_on = a.on;
             },
             .set_signature => |a| {
                 if (a.beats < 1 or a.beats > 32) return error.BadValue;

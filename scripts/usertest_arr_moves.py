@@ -129,6 +129,8 @@ def main():
         "**Fixed (D151):** automation inside a moved range moved as bare points: the envelope was not cut at the range edges, so the outside parts changed shape (a ramp through an edge was bent), the moved part lost the values at its edges, and what it landed on lost its own points over a wider span. Now every envelope is cut exactly at the range edges and where it lands (new `core/arrange_auto.zig`): breakpoints with the envelope's own values, re-tensioned curves; the moved part equals the original part, shifted, and the outside reads exactly as before (renders identical to the sample). ↑/↓ used to leave the automation behind; it now goes to the same parameter on the target track (Notes).",
         "**Fixed (D152):** a plain clip drag (audio or MIDI) left the clip overlapping the one it was dropped on. Now the dropped clip wins on release: the covered part goes, the uncovered sides stay as separate clips with their own audio; moving it away does not bring it back; ⌘Z does. The drop, the cut, the automation Follow (D31) and a Shuffle butt are one undo step (Follow and the butt used to be extra steps). Arrow moves and ⌥-drag copies already replaced what they covered.",
         "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways; double-clicking an empty MIDI lane makes a clip of one grid step. MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
+        "**Fixed (D162):** ⌘L with a time selection set the brace and then toggled the switch (two requests), did nothing useful with ⌘-clicked clips (it only toggled the switch), and none of it could be undone: the loop brace and switch lived only in the transport, not in the song. They are song state now (`Project.loop_start/loop_end/loop_on`, one `set_loop` command): saved with the project, shared with peers, undone like any edit. ⌘L sets the brace to exactly the time selection, or to the selected clips' joint span, and switches the loop on in one undo step; a brace drag is one step too. The engine follows the project's loop after every edit, undo, redo or peer change.",
+        "**Added (D163):** the Export Audio sheet gets a Render Range row (Time Selection / Loop / Whole Song; the loop brace counts when it exists, on or off). Rendered Track defaults to Main; before, a selection over two or more tracks preselected Selected Tracks Only. Selected Tracks Only means the selection's tracks, or else the selected track. Checked offline: the export is exactly the selection's length, and with All Individual Tracks the track files sum to the Main file to −147 dBFS (32-bit float rounding).",
         "Engine tests: core `arrange_auto` (envelope cut and move exact to 1e-4 incl. curves and steps, one undo step; ↑/↓ lanes onto the target's volume, a missing device parameter stays), core `arrange` (D118 move and ⌥-copy tests updated to the cut envelopes); UI `live_workflow_test` (→×3 over audio/MIDI/automation sticking out both sides with undo/redo fingerprints, ↓ with automation, drag/arrow/⌥-drag overlaps partly/inside/covering, partly empty ranges by keys and by drag, drop below the last track, wheel/Shift/⌘/pinch, trim vs ⌘ vs Shift-stretch).",
     ]
     try:
@@ -137,7 +139,7 @@ def main():
     finally:
         shutil.rmtree(prefs_root, ignore_errors=True)
     return S.write_report(
-        "D151–D154 moving material and mouse gestures (Live)",
+        "D151–D154, D162–D163: moving material, mouse gestures, ⌘L, Export range (Live)",
         "Song at 120 BPM: Drums and Bass (16 beats of audio each, one sine burst per beat at its own pitch, so every sample is traceable to its source position), Keys (a MIDI clip 0..16 with one note per beat), Perc (two clips: 0..4 and 8..16), Drums with a volume ramp. The Arrange + Session layout zoomed to the song. Every input goes through the OS event queue (ui_drag / ui_click / ui_key). Behaviour per D118, D144, D151–D153; Live 12 manual only (clean-room). The full write-up with what could not be verified against Live is `report.md`'s Notes section.",
         findings,
         notes=NOTES)
@@ -149,7 +151,7 @@ NOTES = [
     "**Moving clips (not ranges) and automation:** dragging a single clip carries the automation under it on its own track (D31 Follow, now in the same undo step as the drag). Moving selected clips with the arrow keys or as a multi-clip drag does not carry automation. With Lock Envelopes off, Live probably moves the envelopes in both cases; this is outside D151 (which is about ranges) and is left for the timeline/clip spec.",
     "**⌘D on a time selection** still clears the whole destination (empty space included) and copies automation points without the edge cuts. That is a duplicate, not a move, so D153/D151 were not applied to it here; the spec should say whether they should be.",
     "**Draft `docs/arrangement-ux-draft.md` §B (moving), today:** B.10 drag by the title bar, grid snap, ⌘ held during the drag bypasses it: works (a ⌘ press on a clip is Live's ⌘-click, add to the selection). B.11 dragging a range's body moves only the range, cut at the edges: works. B.12 ←/→ one grid step: works. B.13 (?) ↑/↓ move to the track above/below: what 3DAW does (D118), unchanged; in the Clip View note editor ↑/↓ transpose. B.14 D152/D153: fixed here. B.15 clips move only onto tracks of their kind: works (a drag over the wrong kind keeps the last valid track). B.16 drop below the last track = a new track: **added here** (audio or MIDI to match, before the returns, one undo step, for single clips, selected clips and ranges, ⌥ copies too).",
-    "**Draft §H (mouse, wheel, shortcuts), today:** H.47 wheel scrolls up/down, Shift+wheel sideways: **Shift+wheel added here** for the arrangement (the note editor already had it; the sample editor scrolls sideways with any wheel). H.48 (?) ⌘+wheel / pinch zoom around the pointer: already so (also ⌥+wheel over the lanes zooms); unchanged. H.49 (?) ⌥+wheel over a track changes its height: today ⌥+wheel over the track headers scales all tracks' heights, over the lanes it zooms; unchanged. H.50 (?) wheel over knobs/sliders: effect, drum-pad, reverb, EQ and plug-in panel controls take the wheel (Shift fine); the track header's volume/pan number boxes do not; unchanged. H.51 (?) drag up/down with Shift fine: volume/pan/knobs do (Shift = ×0.1); ⌘ fine is not there; unchanged. H.52 click + Delete resets, double-click a number box types a value: **not there today** (double-click on volume/pan resets it to 0 dB / centre instead of opening a text field; Delete does not reset a clicked control). Not changed in this pass: it touches every control and is left as a follow-up. H.53 double-click an empty MIDI lane = an empty clip of one grid step: **changed here** (was one bar at the bar start; now the grid cell under the pointer). H.54 context menus: right-click menus exist for clips, lanes, selections and panels; the Report item is another thread's. H.55 hint line + shortcuts in menus: the Info view shows each control's name and actions on hover, and the arrangement context menu shows shortcuts (Cut ⌘X … Consolidate ⌘J); tooltips do not list modifier gestures (⌥-drag, ⌘ no-snap, Shift-stretch) yet.",
+    "**Draft §H (mouse, wheel, shortcuts), today:** H.47 wheel scrolls up/down, Shift+wheel sideways: **Shift+wheel added here** for the arrangement (the note editor already had it; the sample editor scrolls sideways with any wheel). H.48 (?) ⌘+wheel / pinch zoom around the pointer: already so (also ⌥+wheel over the lanes zooms); unchanged. H.49 (?) ⌥+wheel over a track changes its height: today ⌥+wheel over the track headers scales all tracks' heights, over the lanes it zooms; unchanged. H.50 (?) wheel over knobs/sliders: effect, drum-pad, reverb, EQ and plug-in panel controls take the wheel (Shift fine); the track header's volume/pan number boxes do not; unchanged. H.51 (?) drag up/down with Shift fine: volume/pan/knobs do (Shift = ×0.1); ⌘ fine is not there; unchanged. H.52 click + Delete resets, double-click a number box types a value: **done here for the track volume and pan fields** (a click without a drag or a double-click types a value: Return sets it, Esc cancels, Delete with nothing typed resets to 0 dB / centre, ⌘ chords still work; before, double-click reset them and a click did nothing). Clip gain already worked this way; device knobs and other number boxes are not changed (follow-up). H.53 double-click an empty MIDI lane = an empty clip of one grid step: **changed here** (was one bar at the bar start; now the grid cell under the pointer). H.54 context menus: right-click menus exist for clips, lanes, selections and panels; the Report item is another thread's. H.55 hint line + shortcuts in menus: the Info view shows each control's name and actions on hover, and the arrangement context menu shows shortcuts (Cut ⌘X … Consolidate ⌘J); tooltips do not list modifier gestures (⌥-drag, ⌘ no-snap, Shift-stretch) yet.",
     "**Clip View gestures, today:** note editor: ⌥-drag duplicates notes, ⌘ bypasses snapping (View.snap), the wheel over a note sets its velocity (Shift fine, D93), ⌘/⌥+wheel zooms around the pointer, Shift+wheel scrolls sideways, plain wheel scrolls the keys; edge drags trim notes. Sample editor: wheel scrolls in time, ⌘/⌥+wheel zooms around the pointer. These are covered by the existing view tests (piano roll D93, M5 zoom) and were not changed.",
 ]
 
@@ -546,6 +548,7 @@ def run(S, prefs, findings):
         S.check("persist", "crash.undo_the_move", bool(u.get("undone")) and back, f"⌘Z after recovering undoes the last move in one step ({json.dumps(u)[:80]}; diff {S.data['crash_undo_diff'][:4]})")
     S.m = m
     gestures(S, tD, tB, tK, tP, p1)
+    loop_and_export(S, tD, tB, tK, tP, cD)
 
 
 def gestures(S, tD, tB, tK, tP, p1):
@@ -654,6 +657,19 @@ def gestures(S, tD, tB, tK, tP, p1):
     S.check("D154 gestures", "dblclick.midi_clip_one_grid_step", any(c["start"] == (18 * Q // g) * g and c["length"] == g for c in kc), f"Keys clips (start, length in beats): {[(c['start'] / Q, c['length'] / Q) for c in kc]}; grid {g / Q:g} beat")
     undo()
 
+    # H.52: click the volume field, type -6, Return; Delete with nothing typed resets
+    gid = f"arrangement.track.{tB}.header.gain"
+    m.call("ui_click", id=gid)
+    m.call("ui_type", text="-6")
+    m.call("ui_key", key="enter")
+    settle()
+    g1 = next(x for x in proj()["tracks"] if x["id"] == tB)["gain_db"]
+    m.call("ui_double_click", id=gid)
+    m.call("ui_key", key="delete")
+    settle()
+    g2 = next(x for x in proj()["tracks"] if x["id"] == tB)["gain_db"]
+    S.check("D154 gestures", "volume.type_and_delete", g1 == -6 and g2 == 0, f"Bass volume: click, type -6, Return → {g1:g} dB; double-click, Delete → {g2:g} dB")
+
     # wheel: vertical; Shift: sideways; ⌘ and pinch: zoom around the pointer (draft H.47, H.48)
     for i in range(10):
         m.call("track_add", name=f"Extra {i + 1}")
@@ -688,6 +704,140 @@ def gestures(S, tD, tB, tK, tP, p1):
     m.call("ui_scroll", x=px, y=py, dy=-40, alt=True)
     alt1 = clip_node(p2)["bounds"]
     S.data["alt_wheel_over_lanes"] = {"width_before": alt0[2], "width_after": alt1[2], "height_before": alt0[3], "height_after": alt1[3]}
+
+
+
+def loop_and_export(S, tD, tB, tK, tP, cD):
+    """D162 ⌘L loops the selection; D163 Export Audio range and rendered-track choices."""
+    m = S.m
+    for _ in range(10):  # the gesture section's extra tracks
+        m.call("project_undo")
+    time.sleep(0.3)
+
+    def proj():
+        return m.call("project_get")
+
+    def tree():
+        return {n["id"]: n for n in m.call("ui_get_tree")["nodes"]}
+
+    def node(suffix, t=None):
+        t = t or tree()
+        return next((n for i, n in t.items() if i.endswith(suffix)), None)
+
+    def loop():
+        pj = proj()
+        return (pj.get("loop_start", 0) / Q, pj.get("loop_end", 0) / Q, pj.get("loop_on", False))
+
+    m.call("ui_click", x=200, y=860)
+    m.call("ui_key", key="w")
+    time.sleep(0.3)
+    b = node(f".clip.{cD}")["bounds"]
+    cc = next(c for tr in proj()["tracks"] for c in tr.get("clips", []) if c["id"] == cD)
+    per_q = b[2] / (cc["length"] / Q)
+    x0 = b[0] - (cc["start"] / Q) * per_q
+    t = tree()
+    yb = {tid: t[f"arrangement.track.{tid}.header"]["bounds"] for tid in (tD, tB, tK, tP)}
+
+    def bx(beat):
+        return x0 + beat * per_q + 0.5
+
+    def body(tid):
+        return yb[tid][1] + yb[tid][3] * 0.7
+
+    def sel_range(b0, b1, t0, t1):
+        m.call("ui_drag", **{"from": {"x": bx(b0 + 0.2), "y": body(t0)}, "to": {"x": bx(b1 - 0.2), "y": body(t1)}})
+        time.sleep(0.2)
+
+    # ---------------- D162
+    l0 = loop()
+    sel_range(2, 6, tD, tB)
+    m.call("ui_key", key="l", cmd=True)
+    time.sleep(0.3)
+    l1 = loop()
+    S.check("D162 ⌘L", "range.loops_exactly", l1 == (2.0, 6.0, True), f"⌘L on the time selection 2..6: loop {l1[0]:g}..{l1[1]:g} beats, on {l1[2]} (before: {l0})")
+    S.shot("cmd-l-range")
+    m.call("project_undo")
+    time.sleep(0.3)
+    S.check("D162 ⌘L", "range.one_undo_step", loop() == l0, f"one ⌘Z: loop back to {loop()}")
+    m.call("project_redo")
+    time.sleep(0.3)
+    # the Perc clip 8..16 clicked by its title: the loop on exactly its span
+    t = tree()
+    p2n = [n for i, n in t.items() if i.startswith(f"arrangement.track.{tP}.clip.") and i.count(".") == 4]
+    p2n = max(p2n, key=lambda n: n["bounds"][0])
+    m.call("ui_click", x=p2n["bounds"][0] + 20, y=p2n["bounds"][1] + 5)
+    m.call("ui_key", key="l", cmd=True)
+    time.sleep(0.3)
+    l2 = loop()
+    S.check("D162 ⌘L", "clip.loops_its_span", l2 == (8.0, 16.0, True), f"⌘L on the selected Perc clip 8..16: loop {l2[0]:g}..{l2[1]:g}, on {l2[2]}")
+    S.shot("cmd-l-clip")
+
+    # ---------------- D163
+    exp = os.path.join(S.scratch, "export")
+
+    def wait_job(timeout=180):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            st = m.call("status_get")
+            if not st.get("job"):
+                return st
+            time.sleep(0.05)
+        raise RuntimeError("render did not finish")
+
+    def dlg():
+        t = tree()
+        return t, (t.get("dialog.render") or {}).get("states", {})
+
+    def export(label, clicks):
+        d = os.path.join(exp, label)
+        os.makedirs(d, exist_ok=True)
+        if not tree().get("dialog.render"):
+            m.call("ui_key", key="r", cmd=True, shift=True)
+            time.sleep(0.2)
+        for c in clicks:
+            m.call("ui_click", id=c)
+        m.call("dialog_answer", paths=[os.path.join(d, "UT.wav")])
+        m.call("ui_click", id="dialog.render.export")
+        wait_job()
+        time.sleep(0.3)
+        return d, sorted(f for f in os.listdir(d) if f.endswith(".wav"))
+
+    m.call("ui_click", x=bx(2), y=body(tP) + 400)
+    sel_range(2, 6, tD, tB)
+    m.call("ui_key", key="r", cmd=True, shift=True)
+    time.sleep(0.3)
+    t, st = dlg()
+    chk = lambda i: (t.get(i) or {}).get("states", {}).get("checked")  # noqa: E731
+    S.check("D163 export", "dialog.defaults", st.get("from") == "selection" and st.get("start_tick") == 2 * Q and st.get("length_tick") == 4 * Q and st.get("mode") == "main" and chk("dialog.render.range.selection") and chk("dialog.render.mode.main"), f"opens on the selection 2..6 ({st.get('from')}, start {st.get('start_tick', 0) / Q:g}, length {st.get('length_tick', 0) / Q:g} beats), Rendered Track {st.get('mode')}; range chips {[(k.split('.')[-1], chk(k)) for k in ('dialog.render.range.selection', 'dialog.render.range.loop', 'dialog.render.range.song')]}")
+    S.shot("export-dialog")
+    m.call("ui_click", id="dialog.render.range.loop")
+    _, st = dlg()
+    ok_loop = st.get("start_tick") == 8 * Q and st.get("length_tick") == 8 * Q and st.get("from") == "loop"
+    m.call("ui_click", id="dialog.render.range.song")
+    _, st = dlg()
+    ok_song = st.get("start_tick") == 0 and st.get("length_tick") == 16 * Q and st.get("from") == "song"
+    S.check("D163 export", "dialog.range_choice", ok_loop and ok_song, f"Loop → 8..16 ({ok_loop}); Whole Song → 0..16 ({ok_song})")
+    m.call("ui_click", id="dialog.render.range.selection")
+    d, files = export("main", ["dialog.render.mode.main"])
+    info, ch = read_wav(os.path.join(d, "UT.wav"))
+    S.check("D163 export", "main.length_equals_selection", files == ["UT.wav"] and info["frames"] == 4 * FPB, f"{files}: {info['frames']} frames = {info['frames'] / FPB:g} beats (the selection is 4 beats)")
+    main_sel = ch
+    d, files = export("all", ["dialog.render.range.selection", "dialog.render.mode.all"])
+    want = sorted(["UT Main.wav", "UT Drums.wav", "UT Bass.wav", "UT Keys.wav", "UT Perc.wav"])
+    S.check("D163 export", "all.files", files == want, f"{files}")
+    mn = read_wav(os.path.join(d, "UT Main.wav"))[1]
+    parts = [read_wav(os.path.join(d, f))[1] for f in files if f != "UT Main.wav"]
+    worst = max(abs(sum(p[c][i] for p in parts) - mn[c][i]) for c in range(2) for i in range(len(mn[c])))
+    null_db = 20 * math.log10(worst) if worst > 0 else -math.inf
+    lens = {f: read_wav(os.path.join(d, f))[0]["frames"] for f in files}
+    S.check("D163 export", "all.tracks_sum_to_main", null_db < -90 and set(lens.values()) == {4 * FPB}, f"|Σ track files − Main| peak {fmt_db(null_db)} dBFS; every file {set(lens.values())} frames")
+    S.check("D163 export", "all.main_equals_main_render", diff_db(mn[0], main_sel[0]) < -120, f"UT Main.wav vs the Main export: {fmt_db(diff_db(mn[0], main_sel[0]))} dBFS")
+    d, files = export("selected", ["dialog.render.range.selection", "dialog.render.mode.selected"])
+    S.check("D163 export", "selected.files", files == sorted(["UT Drums.wav", "UT Bass.wav"]), f"Selected Tracks Only (the selection's tracks): {files}")
+    d, files = export("song", ["dialog.render.range.song", "dialog.render.mode.main"])
+    info, _ = read_wav(os.path.join(d, "UT.wav"))
+    S.check("D163 export", "song.length", info["frames"] == 16 * FPB, f"Whole Song: {info['frames'] / FPB:g} beats")
+    S.shot("export-done")
 
 
 if __name__ == "__main__":

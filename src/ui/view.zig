@@ -35,6 +35,7 @@ const seldrag = @import("seldrag_ui.zig");
 const trackorg = @import("trackorg_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
+pub const num_edit = @import("num_edit_ui.zig");
 pub const clip_view_midi = @import("clip_view_midi.zig");
 pub const piano = @import("piano_ui.zig");
 /// D94 genre pattern library (the list beside the step sequencer).
@@ -1007,6 +1008,8 @@ pub const View = struct {
     arr: arrsel.State = .{},
     /// Live-style track headers (Arrange + Session): dock, view switches, header selection.
     lh: live_hdr.State = .{},
+    /// D154 H.52: a track volume / pan field being typed into.
+    num_edit: ?num_edit.State = null,
     /// D117 Live layout state (live_ui.zig).
     lv: live_ui.State = .{},
     lv_br: @import("live_browser_ui.zig").State = .{},
@@ -1753,6 +1756,10 @@ pub const View = struct {
                 if (v.ctx.open) return ctx_menu.key(v, e.key); // D81
                 if (v.arr.rename != null) return arrsel.renameKey(v, e.key, e.mods); // ⌘R field
                 if (live_hdr.gainEditing(v)) return live_hdr.gainKey(v, e.key); // clip gain typed value
+                if (num_edit.editing(v)) { // D154 H.52 track volume / pan typed value; ⌘ chords still work
+                    if (!e.mods.cmd) return num_edit.key(v, e.key);
+                    num_edit.cancel(v);
+                }
                 if (live_ui.editing(v)) return live_ui.key(v, e.key); // D117 locator name
                 if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").keyDown(v, e.key); // D117 browser search
                 if ((e.key == .delete or e.key == .backspace) and !e.mods.cmd and live_ui.deleteSelected(v, p)) return; // D117 selected locator
@@ -1779,6 +1786,7 @@ pub const View = struct {
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.arr.rename != null) return arrsel.renameText(v, e.text);
                 if (live_hdr.gainEditing(v)) return live_hdr.gainText(v, e.text);
+                if (num_edit.editing(v)) return num_edit.text(v, e.text);
                 if (live_ui.editing(v)) return live_ui.text(v, e.text);
                 if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").text(v, e.text);
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
@@ -1793,6 +1801,7 @@ pub const View = struct {
         switch (ev) {
             .text => {},
             .pointer_down => |e0| {
+                num_edit.cancel(v); // a click anywhere ends typing into a volume / pan field
                 // macOS: Control-click is a right-click (Live too)
                 var e = e0;
                 if (e.button == .left and e.mods.ctrl and !e.mods.cmd) {
@@ -2032,7 +2041,7 @@ pub const View = struct {
             .gain => |id| if (p.trackIndex(id)) |i| {
                 v.sel_track = id;
                 if (clicks >= 2) {
-                    v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
+                    num_edit.begin(v, id, .gain); // A4 / D154 H.52: double-click types a value (Delete: 0 dB)
                 } else {
                     const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).gain;
                     v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = if (L.hdr_right) 132 else r.w } }; // D117 number fields drag slower
@@ -2042,7 +2051,7 @@ pub const View = struct {
             .pan => |id| if (p.trackIndex(id)) |i| {
                 v.sel_track = id;
                 if (clicks >= 2) {
-                    v.edit(.{ .set_track_pan = .{ .track = id, .pan = 0 } }, 0);
+                    num_edit.begin(v, id, .pan); // A4 / D154 H.52: double-click types a value (Delete: centre)
                 } else {
                     const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).pan;
                     v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = if (L.hdr_right) 100 else r.w } };
@@ -2191,6 +2200,9 @@ pub const View = struct {
             .patlib_drag => @import("patlib_ui.zig").pointerUp(v, L, p, x, y),
             .sess_clip => session_ui.pointerUp(v, p, x, y, mods),
             .clip_list_drag => edit_ui.pointerUp(v, L, p, x, y),
+            // D154 H.52: a click on a volume / pan field without a drag starts typing a value
+            .gain => |d| if (@abs(x - d.x0) + @abs(y - d.y0) < 3) num_edit.begin(v, d.track, .gain),
+            .pan => |d| if (@abs(x - d.x0) + @abs(y - d.y0) < 3) num_edit.begin(v, d.track, .pan),
             // R20 Shuffle: trims move the later clips, moves butt against a neighbour
             .trim_r => |d| edit_ui.rippleTrim(v, p, d.clip, d.start0 + d.len0, d.start0 + d.last),
             .clip_move => |d| {
@@ -2322,7 +2334,7 @@ pub const View = struct {
                     .l => s = std.math.clamp(d.s0 + dt, 0, d.e0 - @divTrunc(tpq, 4)),
                     .r => e = @max(d.s0 + @divTrunc(tpq, 4), d.e0 + dt),
                 }
-                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e } } });
+                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = e, .coalesce = v.dragKey(61, 0) } } });
             },
             .warp_marker => warp_ui.pointerDrag(v, x, mods),
             .cv => clip_view.pointerDrag(v, p, x, y, mods),
@@ -3038,7 +3050,8 @@ pub const View = struct {
             // gain fader
             const gu = std.math.clamp((tr.gain_db - gain_min) / (gain_max - gain_min), 0, 1);
             var buf: [24]u8 = undefined;
-            const gs = std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "";
+            var nb: [24]u8 = undefined;
+            const gs = num_edit.label(v, tr.id, .gain, &nb) orelse (std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "");
             if (glass_slider.enabled(t)) glass_slider.slider(e, t, H.gain, gu, .{ .label = gs }, clip) else { // D123
                 e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
                 const fill = tk.withAlpha(t.text_dim, 200);
@@ -3055,7 +3068,7 @@ pub const View = struct {
             const px = cx + tr.pan * H.pan.w / 2;
             e.rect(.{ .x = @min(cx, px), .y = H.pan.y + 2, .w = @max(1, @abs(px - cx)), .h = H.pan.h - 4 }, t.accent, 0, clip);
             e.rect(.{ .x = cx, .y = H.pan.y, .w = 1, .h = H.pan.h }, t.text_dim, 0, clip);
-            const ps = if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
+            const ps = num_edit.label(v, tr.id, .pan, &nb) orelse if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
             e.text(.micro, ps, H.pan.x + 3, H.pan.y + 10.5, t.text_secondary, H.pan.intersect(clip));
             v.node(.{ .pan = tr.id }, H.pan, clip);
             // D155: Width, right under Pan
