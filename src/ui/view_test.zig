@@ -3744,3 +3744,32 @@ test "D177 J4: a \"… first\" hint clears once the selection changes; posted ag
     try testing.expect(view.isHint("Open a MIDI clip first."));
     try testing.expect(!view.isHint("Saved"));
 }
+
+test "D177 J1: a kit track's clip opens in the piano roll folded to its pads, pad names on the keys, C1 in view" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Kit"), .kind = .midi } })).created;
+    _ = try f.p.apply(gpa, .{ .set_instrument = .{ .track = tr, .kind = .drums } });
+    const ti = f.p.trackIndex(tr).?;
+    _ = try f.p.apply(gpa, .{ .set_pad = .{ .pad = f.p.tracks.items[ti].pads.items[0].id, .name = Name.from("Kick") } });
+    const clip = (try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = tr, .start = 0, .length = 4 * tpq } })).created;
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.pr.fold);
+    piano.open(&f.v, &f.p, clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pr.fold);
+    const pads = f.p.tracks.items[ti].pads.items;
+    try testing.expectEqual(pads.len, @as(usize, f.v.pr.n_rows)); // one row per pad (an empty clip)
+    var lo: u8 = 127;
+    for (pads) |pd| lo = @min(lo, pd.note);
+    try testing.expectEqual(@as(u8, 36), lo); // C1
+    try testing.expectEqual(@as(u8, 36), f.v.pr.rows[f.v.pr.n_rows - 1]); // C1 is the bottom row
+    try testing.expectEqualStrings("Kick", piano.padName(&f.p.tracks.items[ti], 36).?);
+    // C1's row is on screen
+    const L = f.v.layout();
+    const P = piano.parts(L);
+    const y = P.grid.y + @as(f32, @floatFromInt(f.v.pr.n_rows - 1)) * f.v.pr.key_h - f.v.pr.scroll_y;
+    try testing.expect(y >= P.grid.y - 1 and y + f.v.pr.key_h <= P.grid.y + P.grid.h + 1);
+}
