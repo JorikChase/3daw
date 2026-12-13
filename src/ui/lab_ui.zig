@@ -23,6 +23,7 @@ const draw = @import("draw.zig");
 const prim = @import("prim.zig");
 const vw = @import("view.zig");
 const lk = @import("look.zig");
+const proto = @import("specimen_proto.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;
@@ -32,7 +33,7 @@ const G = core.genome;
 const S = core.fx.specimen;
 const hex = tk.parseHex;
 
-pub const Hit = enum(u8) { star, ring, branch, band, gene, lock, macro, mode, slot, slot_clear, act, star_on, add };
+pub const Hit = enum(u8) { star, ring, branch, band, gene, lock, macro, mode, slot, slot_clear, act, star_on, add, proto };
 pub fn code(h: Hit, i: usize) u16 {
     return (@as(u16, @intFromEnum(h)) << 8) | @as(u16, @intCast(i));
 }
@@ -79,7 +80,14 @@ pub const State = struct {
     track: Id = 0,
     msg: [80]u8 = undefined,
     msg_len: u8 = 0,
+    /// D158 phase 1 design study (specimen_proto.zig): 0 = off; set from `TDAW_SPECIMEN_PROTO`.
+    proto: u8 = 0,
+    proto_env: bool = false,
 };
+
+fn protoCode(k: usize) u16 {
+    return code(.proto, k);
+}
 
 fn say(v: *View, comptime f: []const u8, a: anytype) void {
     const s = std.fmt.bufPrint(&v.lab.msg, f, a) catch v.lab.msg[0..0];
@@ -234,6 +242,11 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
     const d = sp.dev;
     v.lab.dev = d.id;
     v.lab.track = sp.track;
+    if (!v.lab.proto_env) {
+        v.lab.proto_env = true;
+        v.lab.proto = proto.fromEnv();
+    }
+    if (v.lab.proto != 0) return proto.draw_(v, e, p, d, r, protoCode);
     const fx = &d.fx;
     // ---- the ring
     const st = L.stage;
@@ -391,6 +404,10 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
     const c = target.lab;
     const i: usize = c & 0xff;
     const h = hitOf(c);
+    if (h == .proto) {
+        v.lab.proto = proto.press(v.lab.proto, i);
+        return;
+    }
     if (h == .add) {
         if (v.sel_track) |tid| v.edit(.{ .set_instrument = .{ .track = tid, .kind = .specimen } }, 0) else say(v, "Select a MIDI track first", .{});
         return;
@@ -444,7 +461,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
             4 => v.req(.{ .render_dialog = .load }),
             else => {},
         },
-        .add => {},
+        .add, .proto => {},
     }
 }
 
@@ -531,6 +548,11 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen Lab", .rect = r, .visible = true, .value = "{\"device\":0}" });
         return put(w, first, filter, .{ .id = "lab.add", .parent = "lab", .role = "button", .name = "Add a Specimen", .rect = .{ .x = r.x + 12, .y = r.y + 36, .w = 190, .h = 24 }, .visible = true, .actions = "[\"click\"]" });
     };
+    if (v.lab.proto != 0) {
+        try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen design study", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"proto\":{d}}}", .{ sp.dev.id, v.lab.proto }) });
+        for (0..proto.n_dir + proto.n_screen) |k| try put(w, first, filter, .{ .id = try F(&idb, "lab.proto.{d}", .{k}), .parent = "lab", .role = "button", .name = if (k < proto.n_dir) proto.directions[k] else proto.screens[k - proto.n_dir], .rect = proto.chipRect(r, k), .visible = true, .actions = "[\"click\"]" });
+        return;
+    }
     const fx = &sp.dev.fx;
     var used: u8 = 0;
     for (sp.dev.slots, 0..) |s, k| if (s.used) {
