@@ -847,7 +847,7 @@ pub fn choose(v: *View, k: u16) void {
 pub fn openMenu(v: *View, kind: Kind, id: Id, r: Rect) void {
     v.lv.menu_kind = kind;
     v.lv.menu_id = id;
-    ctx.open(v, .choice, @import("area_tree.zig").nil, r.x, r.y + r.h);
+    @import("presence_ui.zig").openDrop(v, .choice, @import("area_tree.zig").nil, r);
 }
 
 /// D139: the Link switch is on (the session's state where the build has Link).

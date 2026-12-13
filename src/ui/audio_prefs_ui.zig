@@ -155,8 +155,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             v.dialog = .none;
             const cm = @import("ctx_menu.zig");
             const pr = @import("presence_ui.zig");
-            const r = pr.settingsRect(v.layout());
-            cm.open(v, .settings, cm.nil, pr.dropX(v, r), r.y + r.h + 2);
+            pr.openDrop(v, .settings, cm.nil, pr.settingsRect(v.layout()));
             // open the Audio level straight away
             var buf: [cm.max_items]u8 = undefined;
             const kids = cm.children(&v.ctx, cm.nil, &buf);
