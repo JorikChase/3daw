@@ -883,7 +883,12 @@
  ],
  "ab": [],
  "findings": [
-  "Every guide runs end to end three ways: by hand (each step moves on when the real control is used), every step skipped (nothing changes), and Show me on every step."
+  "Every guide runs end to end three ways: by hand (each step moves on when the real control is used), every step skipped (nothing changes), and Show me on every step.",
+  "Fixed: a track you add is selected (loading a kit right after + MIDI said \"Select a track first\").",
+  "Fixed: ⇧⌘M opens the new MIDI clip in the Clip View, as Live.",
+  "Fixed: the first track in a new set is \"Track 1\" (Main no longer counted).",
+  "Fixed: a guide step never advances in the middle of a drag.",
+  "Jorik's call (docs/ux-review-2026-12.md): kit clips open on keys that play nothing (J1); Save a Copy only in the palette (J2); the host's \"Leave\" (J3); stale status hints (J4); the Lab's Add a Specimen without a track (J5); D160 presets not in the menu yet (J6); no shipped samples (J7)."
  ],
  "shots": [
   "01-help-menu.png",
@@ -1051,8 +1056,8 @@
    }
   },
   "guides_zon": "// 3DAW guides (D166): the guide to resume and the ones finished. Written by 3DAW.\n.{\n    .schema = \"3daw.guides/1\",\n    .resume_id = \"share\",\n    .resume_step = 2,\n    .finished = .{\n        \"default\",\n        \"specimen\",\n        \"share\",\n        \"report\",\n    },\n}",
-  "wall_seconds": 52.0,
-  "app_log_tail": "T/3daw-ut-help-guides-fxnao15q (175.1x real time)\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: session: sharing as u-ca387655a0efedbd; ticket 3daw1.endpointabya44tgfne7gom7kgbonbywjbi23vkut24mi576nypi53kp3m5vubabaafdemqlv6wqgaiavqkaubnpvubqcajkaaicuudx2flbjdjcgcvv73gj4d6qgaibfiabaksqo7ivmzfwgjwboj7godqp2ay.720d950c2879a736e900d5999f47733a.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: save copy: /private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-help-guides-fxnao15q/copy-hand.3daw (1 media files, 1 history steps), linked both ways\ninfo: Saved a copy: copy-hand (its own project and history; linked in both History panels)\ninfo: session: sharing as u-ca387655a0efedbd; ticket 3daw1.endpointadzmfqbzxibbsry36tqqs23qtsgxhzhskzo5sfcd5oeuytru4rmvobabaafdemql52iagaiavqkaubposabqcajkaaicuudx2flbjdjcgcvv73gjwcjqgaibfiabaksqo7ivmzfwgjwboj7gocyjgay.0a804491dec984b582e37ce20a57aa59.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-show (without history: the project is shared)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
+  "wall_seconds": 54.9,
+  "app_log_tail": "ed, backup cleared\ninfo: Preset Crushed Kit: 8 zones, 8 pads\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-help-guides-5c8j1df_ (132.7x real time)\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: session: sharing as u-067d4eaf1403cb23; ticket 3daw1.endpointadc3e4a5lywn4pkdb4ddqbnrn7bkzpchw7t4y4aok5g3dq2l5pnkybabaafdemqlvo5agaiavqkaubnlxibqcajkaaicuudx2flbjdjcgcvv73gj4h5qgaibfiabaksqo7ivmzfwgjwboj7godq7way.05e9227d22e027a60d031cf93f352231.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-hand (without history: the project is shared)\ninfo: session: sharing as u-067d4eaf1403cb23; ticket 3daw1.endpointactr6edwsjoaglktttod6ar2djqn5m53ycayel6eznq5ovdz5mz2ubabaafdemqlt2wagaiavqkaubm6vqbqcajkaaicuudx2flbjdjcgcvv73gj3duqgaibfiabaksqo7ivmzfwgjwboj7godmosay.1119e48addb8aa63a939578c0863ccb0.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-show (without history: the project is shared)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
   "tickets": [
    "arrangement",
    "arrangement",
