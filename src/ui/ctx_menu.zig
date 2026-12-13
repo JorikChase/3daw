@@ -587,7 +587,11 @@ fn clipAct(v: *View, p: *const core.Project, a: Act) void {
     };
     const tid = p.tracks.items[ti].id;
     const arrsel = vw.arrsel;
-    arrsel.selectClip(v, p, id); // the clip menu acts on (and selects) that clip
+    // D173: Consolidate on a clip of a multi-clip selection joins the whole selection (Live)
+    var sel: std.ArrayList(core.Id) = .empty;
+    arrsel.selectedClips(v, p, &sel, v.batch.allocator()) catch {};
+    const in_sel = sel.items.len > 1 and std.mem.indexOfScalar(core.Id, sel.items, id) != null;
+    if (!(a == .clip_consolidate and in_sel)) arrsel.selectClip(v, p, id); // the clip menu acts on (and selects) that clip
     const tracks = v.batch.allocator().dupe(core.Id, &.{tid}) catch return;
     const clips = v.batch.allocator().dupe(core.Id, &.{id}) catch return;
     switch (a) {
@@ -596,7 +600,7 @@ fn clipAct(v: *View, p: *const core.Project, a: Act) void {
         .clip_duplicate => v.req(.{ .arrange = .{ .op = .duplicate, .clips = clips } }),
         .clip_split => v.req(.{ .arrange = .{ .op = .split, .tracks = tracks, .range = .{ .start = s.at, .end = s.at } } }),
         .clip_reverse => _ = arrsel.reverse(v, p, clips),
-        .clip_consolidate => v.req(.{ .arrange = .{ .op = .consolidate, .tracks = tracks, .range = .{ .start = c0, .end = c1 } } }),
+        .clip_consolidate => if (in_sel) v.req(.{ .arrange = .{ .op = .consolidate, .clips = sel.items } }) else v.req(.{ .arrange = .{ .op = .consolidate, .tracks = tracks, .range = .{ .start = c0, .end = c1 } } }),
         .clip_warp => |on| if (any == .audio) {
             const c = p.tracks.items[any.audio.track].clips.items[any.audio.clip];
             v.edit(.{ .set_clip_warp = .{ .clip = id, .on = on, .mode = c.warp.mode } }, 0);
@@ -774,8 +778,9 @@ fn clipItems(v: *View, parent: u8) void {
             _ = add(s, parent, "Reverse  R", .clip_reverse, null);
             _ = add(s, parent, "Warp", .{ .clip_warp = !c.warp.on }, c.warp.on);
         },
-        .midi => _ = add(s, parent, "Consolidate  ⌘J", .clip_consolidate, null),
+        .midi => {},
     }
+    _ = add(s, parent, "Consolidate  ⌘J", .clip_consolidate, null); // D173: audio and MIDI
     _ = add(s, parent, "Delete  ⌫", .clip_delete, null);
 }
 

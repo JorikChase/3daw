@@ -367,11 +367,43 @@ pub fn deleteFades(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Ra
 /// audible notes copied in). Audio consolidation needs a render and is not done here.
 /// Returns the number of new clips.
 pub fn consolidateMidi(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Range) !usize {
+    return consolidate(a, gpa, tracks, r, &.{});
+}
+
+/// D173: one track's rendered audio for `consolidate`: `media` holds the clips of `track` over
+/// the range (clip gain, fades, warp; before the devices), `offset` frames in.
+pub const Rendered = struct { track: Id, media: P.MediaId, frames: u64, offset: u64 = 0 };
+
+/// D173 ⌘J, Live's Consolidate: on every track of `tracks`, the clips in `r` (cut at its edges)
+/// become one clip spanning `r`. MIDI: their audible notes merge into it (timeline positions
+/// kept). Audio: the track's entry in `audio` (rendered by the shell; tracks without one are left
+/// alone) replaces them, gaps included as silence. Returns how many clips were made.
+pub fn consolidate(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Range, audio: []const Rendered) !usize {
     if (!r.valid()) return error.BadValue;
     var made: usize = 0;
     for (tracks) |tid| {
         const ti = a.project().trackIndex(tid) orelse continue;
-        if (a.project().tracks.items[ti].kind != .midi) continue;
+        if (a.project().tracks.items[ti].kind != .midi) {
+            const rd = for (audio) |x| {
+                if (x.track == tid) break x;
+            } else continue;
+            var spans: std.ArrayList(Span) = .empty;
+            defer spans.deinit(gpa);
+            try clipsIn(gpa, a.project(), ti, r, &spans);
+            if (spans.items.len == 0) continue;
+            var first = spans.items[0];
+            for (spans.items) |sp| if (sp.start < first.start) {
+                first = sp;
+            };
+            const c0 = a.project().tracks.items[ti].clips.items[a.project().findClip(first.id).?.clip];
+            const m = a.project().findMedia(rd.media) orelse return error.NotFound;
+            // never longer than the rendered file (a frame of rounding)
+            const avail = time.sampleToTick(@as(f64, @floatFromInt(rd.frames -| rd.offset)) / m.sample_rate * a.project().sample_rate, a.project().tempo_bpm, a.project().sample_rate);
+            try clear(a, gpa, &.{tid}, r);
+            _ = try a.apply(.{ .add_clip = .{ .track = tid, .media = rd.media, .start = r.start, .length = @min(r.len(), avail), .offset = rd.offset, .name = c0.name, .color = c0.color } });
+            made += 1;
+            continue;
+        }
         _ = try split(a, gpa, &.{tid}, r);
         var spans: std.ArrayList(Span) = .empty;
         defer spans.deinit(gpa);
@@ -990,6 +1022,7 @@ pub const Request = struct {
 pub fn stepLabel(op: Op) ?[]const u8 {
     return switch (op) {
         .copy => "duplicate_clips",
+        .consolidate => "consolidate",
         else => null,
     };
 }
@@ -1543,4 +1576,57 @@ test "⌥-drag copies elsewhere are named in the history: a Session slot copy is
     try testing.expectEqualStrings("duplicate_clip", h.tree.?.nodes.items[h.tree.?.head].labelSlice());
     _ = try h.do(gpa, &p, .{ .set_clip_slot = .{ .clip = c, .track = t, .scene = s2, .copy = false } }, 0);
     try testing.expectEqualStrings("set_clip_slot", h.tree.?.nodes.items[h.tree.?.head].labelSlice());
+}
+
+test "D173 consolidate: audio clips + gap → one clip of the rendered media over the range; MIDI (overlapping) → one clip, notes where they played; one undo step; redo" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const media = try p.addMedia(gpa, "x.wav", 48_000, 2, 48_000 * 60);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = P.Name.from("A") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = media, .start = 0, .length = 4 * q, .name = P.Name.from("first") } });
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = media, .start = 6 * q, .length = 4 * q, .offset = 96_000 } });
+    const m = (try p.apply(gpa, .{ .add_track = .{ .name = P.Name.from("M"), .kind = .midi } })).created;
+    const m1 = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = m, .start = 0, .length = 4 * q } })).created;
+    _ = try p.apply(gpa, .{ .add_notes = .{ .clip = m1, .notes = &.{ .{ .tick = q, .length = q, .key = 60 }, .{ .tick = 3 * q, .length = 2 * q, .key = 62 } } } });
+    const m2 = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = m, .start = 2 * q, .length = 6 * q } })).created; // overlaps m1
+    _ = try p.apply(gpa, .{ .add_notes = .{ .clip = m2, .notes = &.{.{ .tick = 4 * q, .length = q, .key = 64 }} } });
+    // the render of 1..9 q (8 beats = 4 s), as the shell would add it
+    const rendered = try p.addMedia(gpa, "A consolidated.wav", 48_000, 2, 192_000);
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const r: Range = .{ .start = 1 * q, .end = 9 * q };
+    try testing.expectEqual(@as(usize, 2), try consolidate(a, gpa, &.{ t, m }, r, &.{.{ .track = t, .media = rendered, .frames = 192_000 }}));
+    // audio: 0..1 (outside, kept), the new clip 1..9, 9..10 (outside, kept)
+    const at = &p.tracks.items[0];
+    var new: ?P.Clip = null;
+    for (at.clips.items) |c| if (c.media == rendered) {
+        new = c;
+    };
+    try testing.expectEqual(@as(Tick, 1 * q), new.?.start);
+    try testing.expectEqual(@as(Tick, 8 * q), new.?.length);
+    try testing.expectEqual(@as(u64, 0), new.?.offset);
+    try testing.expectEqualStrings("first", new.?.name.slice());
+    try testing.expectEqual(@as(usize, 3), at.clips.items.len);
+    // MIDI: one clip over 1..9 with every note that played there, at its timeline position
+    const mt = &p.tracks.items[1];
+    var mc: ?P.MidiClip = null;
+    for (mt.midi_clips.items) |c| if (c.start == 1 * q) {
+        mc = c;
+    };
+    try testing.expectEqual(@as(Tick, 8 * q), mc.?.length);
+    var ticks: [8]Tick = undefined;
+    var n: usize = 0;
+    for (mt.notes.items) |nt| if (nt.clip == mc.?.id) {
+        ticks[n] = mc.?.start + nt.tick - mc.?.offset;
+        n += 1;
+    };
+    std.mem.sort(Tick, ticks[0..n], {}, std.sort.asc(Tick));
+    try testing.expectEqualSlices(Tick, &.{ 1 * q, 3 * q, 6 * q }, ticks[0..n]); // 60 at 1, 62 at 3, 64 at 2 + 4
+    try testing.expect(try h.undo(gpa, &p)); // one step
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].clips.items.len);
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[1].midi_clips.items.len);
+    try testing.expect(try h.redo(gpa, &p));
+    try testing.expectEqual(@as(usize, 3), p.tracks.items[0].clips.items.len);
 }

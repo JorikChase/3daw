@@ -1816,3 +1816,27 @@ test "D167 a value field too narrow for its value collapses to a glyph: drag ↔
     try f.key(.delete, .{});
     try testing.expectEqual(@as(f32, 0), f.p.tracks.items[1].pan);
 }
+
+test "D173 ⌘J on ⌘-clicked clips asks to consolidate exactly them; on a time range, the range" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    try f.clickTitle(0, 2 * tpq, cmd);
+    try f.clickTitle(0, 10 * tpq, cmd);
+    const r1 = try keyReqs(&f, .j, cmd);
+    var got: ?core.arrange.Request = null;
+    for (r1) |r| if (r == .arrange and r.arrange.op == .consolidate) {
+        got = r.arrange;
+    };
+    try testing.expectEqual(@as(usize, 2), got.?.clips.len);
+    try testing.expect(!got.?.range.valid());
+    try f.dragSel(0, 1 * tpq, 1, 3 * tpq, .{});
+    const r2 = try keyReqs(&f, .j, cmd);
+    got = null;
+    for (r2) |r| if (r == .arrange and r.arrange.op == .consolidate) {
+        got = r.arrange;
+    };
+    try testing.expectEqual(@as(Tick, 1 * tpq), got.?.range.start);
+    try testing.expectEqual(@as(usize, 2), got.?.tracks.len);
+}

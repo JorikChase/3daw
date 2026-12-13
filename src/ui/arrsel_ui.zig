@@ -3,7 +3,7 @@
 //!               time and over tracks), a click = the insert marker (also locates while
 //!               stopped, like Live's start marker); a clip click selects it and its time span,
 //!               Cmd-click adds/removes clips, Shift-click extends the selection to the clip.
-//!   edits       ⌘E split · ⌘J consolidate (MIDI) · ⌘⇧J crop · ⌘D duplicate · ⌘C/⌘X/⌘V copy,
+//!   edits       ⌘E split · ⌘J consolidate (D173: MIDI joins, audio renders) · ⌘⇧J crop · ⌘D duplicate · ⌘C/⌘X/⌘V copy,
 //!               cut, paste · ⌫ delete · ⌘I insert silence · ⌘⇧⌫ delete time · ⌘⇧X/C/V/D
 //!               cut/copy/paste/duplicate time · ←/→/↑/↓ move the selected material or clips
 //!               (D118; ⌘ off the grid, ⌥ marker to clip edges) · R reverse · ⇧-drag at a clip
@@ -1001,10 +1001,13 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         send(v, .{ .op = .crop, .tracks = trs, .range = r });
         return true;
     }
-    if (eq(u8, op, "consolidate")) {
-        if (!has_range) return false;
-        send(v, .{ .op = .consolidate, .tracks = trs, .range = r });
-        av.say(v, "Consolidate: MIDI clips joined; audio needs a render (bounce) for now", .{});
+    if (eq(u8, op, "consolidate")) { // D173 Live's Consolidate: a time range, else the selected clips
+        if (has_range) {
+            send(v, .{ .op = .consolidate, .tracks = trs, .range = r });
+            return true;
+        }
+        if (cls.len == 0) return false;
+        send(v, .{ .op = .consolidate, .clips = cls });
         return true;
     }
     if (eq(u8, op, "duplicate")) {
