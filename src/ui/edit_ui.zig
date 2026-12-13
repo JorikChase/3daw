@@ -92,7 +92,7 @@ pub fn rippleTrim(v: *View, p: *const core.Project, clip: Id, old_end: Tick, new
 }
 
 /// Shuffle: a clip moved to (`track`, `start`) butts against the nearest neighbour edge there.
-pub fn butt(v: *View, p: *const core.Project, clip: Id, track: Id, start: Tick) void {
+pub fn butt(v: *View, p: *const core.Project, clip: Id, track: Id, start: Tick, key: u64) void {
     const l = p.findClip(clip) orelse return;
     const ti = p.trackIndex(track) orelse return;
     const tr = &p.tracks.items[ti];
@@ -112,7 +112,7 @@ pub fn butt(v: *View, p: *const core.Project, clip: Id, track: Id, start: Tick) 
             }
         }
     }
-    if (best) |b| if (b != c.start) v.edit(.{ .move_clip = .{ .clip = clip, .track = tr.id, .start = b } }, 0);
+    if (best) |b| if (b != c.start) v.edit(.{ .move_clip = .{ .clip = clip, .track = tr.id, .start = b } }, key); // the drag's step
 }
 
 // ------------------------------------------------------------------ clip gain line (A54)

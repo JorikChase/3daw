@@ -1287,3 +1287,332 @@ test "⌥-drag snaps like a move (the grid), ⌘ held during the drag bypasses i
     for (f.p.tracks.items[2].clips.items) |c| off_grid = off_grid or (c.start > 20 * tpq and c.start < 20 * tpq + g);
     try testing.expect(off_grid);
 }
+
+// ------------------------------------------------------------------ D151–D153 moving material
+
+/// Order-independent fingerprint of everything a move can touch (clips, MIDI clips, notes,
+/// automation), ids left out (a redo may re-create pieces).
+fn stateHash(p: *const core.Project) u64 {
+    var sum: u64 = 0;
+    const H = std.hash.Wyhash;
+    for (p.tracks.items, 0..) |t, ti| {
+        for (t.clips.items) |c| sum +%= H.hash(1, std.mem.asBytes(&[_]i64{ @intCast(ti), c.start, c.length, @intCast(c.offset), @intCast(c.media), c.fade_in, c.fade_out }));
+        for (t.midi_clips.items) |c| sum +%= H.hash(2, std.mem.asBytes(&[_]i64{ @intCast(ti), c.start, c.length, c.offset }));
+        for (t.notes.items) |n| sum +%= H.hash(3, std.mem.asBytes(&[_]i64{ @intCast(ti), n.tick, n.length, n.key }));
+        for (t.auto_points.items) |q| sum +%= H.hash(4, std.mem.asBytes(&[_]i64{ @intCast(ti), q.tick, @intFromFloat(q.value * 1e6), @intFromFloat(q.bend * 1e6) }));
+        sum +%= H.hash(5, std.mem.asBytes(&[_]i64{ @intCast(ti), @intCast(t.auto_lanes.items.len) }));
+    }
+    return sum;
+}
+
+const autoAt = core.arrange.auto.valueAt;
+
+/// Where a MIDI note plays on the timeline (its clip's start + note − start marker), for the
+/// main-playlist clips of track `ti` whose window holds the note's start.
+fn notePlays(p: *const core.Project, ti: usize, key: u7) ?Tick {
+    const t = &p.tracks.items[ti];
+    for (t.midi_clips.items) |c| for (t.notes.items) |n| if (n.clip == c.id and n.key == key and n.tick >= c.offset and n.tick < c.offset + c.length)
+        return c.start + n.tick - c.offset;
+    return null;
+}
+
+/// T0..T2 audio (0..4 and 8..16 beats), T3 MIDI 0..16 beats (notes at 8.5, 9.5, 15.5 beats),
+/// T0 volume automation: a ramp 0.1 → 0.9 over 0..16 beats.
+fn movesFixture(f: *F) !struct { mt: Id, mc: Id, lane: Id } {
+    const gpa = f.gpa;
+    const mt = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("M"), .kind = .midi } })).created;
+    const mc = (try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = mt, .start = 0, .length = 16 * tpq } })).created;
+    _ = try f.p.apply(gpa, .{ .add_notes = .{ .clip = mc, .notes = &.{
+        .{ .tick = 8 * tpq + tpq / 2, .length = tpq / 4, .key = 60 }, .{ .tick = 9 * tpq + tpq / 2, .length = tpq / 4, .key = 62 }, .{ .tick = 15 * tpq + tpq / 2, .length = tpq / 4, .key = 64 },
+    } } });
+    const t0 = f.p.tracks.items[0].id;
+    const lane = (try f.p.apply(gpa, .{ .add_auto_lane = .{ .track = t0, .addr = .{ .owner = t0, .param = core.project.params.track_gain } } })).created;
+    _ = try f.p.apply(gpa, .{ .add_auto_points = .{ .lane = lane, .points = &.{ .{ .tick = 0, .value = 0.1 }, .{ .tick = 16 * tpq, .value = 0.9 } } } });
+    return .{ .mt = mt, .mc = mc, .lane = lane };
+}
+
+fn ramp16(t: Tick) f32 {
+    return 0.1 + 0.8 * @as(f32, @floatFromInt(@min(t, 16 * tpq))) / @as(f32, 16 * tpq);
+}
+
+test "D151 →×3 on a range over audio, MIDI and automation sticking out both sides: cut at the edges, only the inside moves, selection follows; one step per press; redo exact" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const x = try movesFixture(&f);
+    try f.frame();
+    f.v.pointer = f.xy(0, 12 * tpq);
+    const g = arrsel.gridTicks(&f.v, 4);
+    try testing.expectEqual(@as(Tick, tpq), g); // the beat grid at this zoom
+    const h0 = stateHash(&f.p);
+    try f.dragSel(0, 9 * tpq, 3, 11 * tpq, .{}); // 9..11 beats over T0..T3, inside the 8..16 clips
+    var st: std.ArrayList(Id) = .empty;
+    defer st.deinit(gpa);
+    try arrsel.tracks(&f.v, &f.p, &st, gpa);
+    try testing.expectEqual(@as(usize, 4), st.items.len);
+    var hs: [3]u64 = undefined;
+    for (&hs) |*h| {
+        try f.key(.right, .{});
+        h.* = stateHash(&f.p);
+    }
+    const d = 3 * g;
+    try testing.expectEqual(9 * tpq + d, arrsel.range(&f.v).start); // the selection follows
+    try testing.expectEqual(11 * tpq + d, arrsel.range(&f.v).end);
+    for (0..3) |ti| {
+        // left of the range: as it was (8..9, offset 1 s)
+        const left = clipAt(&f, ti, 8 * tpq) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(Tick, tpq), left.length);
+        try testing.expectEqual(@as(u64, 48_000), left.offset);
+        // the inside moved 3 beats and still plays the source from beat 9 (clip offset 1 s + ½ s)
+        const moved = clipAt(&f, ti, 12 * tpq) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(Tick, 2 * tpq), moved.length);
+        try testing.expectEqual(@as(u64, 72_000), moved.offset);
+        // right of it: what the moved part did not cover, its own audio (offset at beat 14)
+        const right = clipAt(&f, ti, 14 * tpq) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(Tick, 2 * tpq), right.length);
+        try testing.expectEqual(@as(u64, 48_000 + 6 * 24_000), right.offset);
+        for (f.p.tracks.items[ti].clips.items) |c| try testing.expect(c.start + c.length <= 9 * tpq or c.start >= 12 * tpq); // 9..12: left empty
+        try testing.expect(clipAt(&f, ti, 0) != null); // the 0..4 clip: untouched
+    }
+    // MIDI: the note at 9.5 beats moved with its piece, those outside stayed
+    try testing.expectEqual(9 * tpq + tpq / 2 + d, notePlays(&f.p, 3, 62).?);
+    try testing.expectEqual(8 * tpq + tpq / 2, notePlays(&f.p, 3, 60).?);
+    try testing.expectEqual(15 * tpq + tpq / 2, notePlays(&f.p, 3, 64).?);
+    // automation: the ramp's 9..11 beats now at 12..14; before 9 and from 14 beats on as before
+    for ([_]Tick{ 0, 4 * tpq, 9 * tpq - 1 }) |t| try testing.expect(@abs(autoAt(&f.p, x.lane, t) - ramp16(t)) < 1e-4);
+    for ([_]Tick{ 9 * tpq, 10 * tpq, 11 * tpq - 1 }) |t| try testing.expect(@abs(autoAt(&f.p, x.lane, t + d) - ramp16(t)) < 1e-4);
+    for ([_]Tick{ 14 * tpq, 15 * tpq, 17 * tpq }) |t| try testing.expect(@abs(autoAt(&f.p, x.lane, t) - ramp16(t)) < 1e-4);
+    // one undo step per press; redo restores each exactly
+    for (0..3) |k| {
+        try testing.expect(try f.h.undo(gpa, &f.p));
+        try testing.expectEqual(if (k == 2) h0 else hs[1 - k], stateHash(&f.p));
+    }
+    for (hs) |h| {
+        try testing.expect(try f.h.redo(gpa, &f.p));
+        try testing.expectEqual(h, stateHash(&f.p));
+    }
+}
+
+test "D151 ↓ moves the range with its automation onto the next track's volume; its own volume outside the range stays" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const x = try movesFixture(&f);
+    const t1 = f.p.tracks.items[1].id;
+    _ = try f.p.apply(gpa, .{ .set_track_gain = .{ .track = t1, .db = -6 } });
+    try f.frame();
+    try f.dragSel(0, 1 * tpq, 0, 3 * tpq, .{});
+    f.v.pointer = f.xy(0, 2 * tpq);
+    try f.key(.down, .{});
+    const l1 = core.arrange.auto.laneOf(&f.p, .{ .owner = t1, .param = core.project.params.track_gain }) orelse return error.TestUnexpectedResult;
+    const base: f32 = (-6.0 + 60.0) / 66.0;
+    for ([_]Tick{ 1 * tpq, 2 * tpq, 3 * tpq - 1 }) |t| try testing.expect(@abs(autoAt(&f.p, l1, t) - ramp16(t)) < 1e-4);
+    for ([_]Tick{ 0, 2 * tpq, 5 * tpq }) |t| try testing.expect(@abs(autoAt(&f.p, x.lane, t) - ramp16(t)) < 1e-4); // T0: the gap a line on the same ramp
+    try testing.expect(@abs(autoAt(&f.p, l1, 2 * tpq) - ramp16(2 * tpq)) < 1e-4); // T0's value landed on T1
+    for ([_]Tick{ 0, tpq / 2, 3 * tpq, 10 * tpq }) |t| try testing.expect(@abs(autoAt(&f.p, l1, t) - base) < 1e-4);
+    // the audio went too (T0's 1..3 piece now on T1, T1's 1..3 replaced)
+    try testing.expectEqual(@as(Tick, 2 * tpq), clipAt(&f, 1, 1 * tpq).?.length);
+    try testing.expect(clipAt(&f, 0, 1 * tpq) == null);
+    try testing.expect(try f.h.undo(gpa, &f.p)); // one step: the lane it made goes too
+    try testing.expect(core.arrange.auto.laneOf(&f.p, .{ .owner = t1, .param = core.project.params.track_gain }) == null);
+}
+
+test "D152 a clip dragged partly / fully over another wins; moving it away does not restore; ⌘Z does (one step per drag)" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    // T0: A = 0..4, B = 8..16. Drag A (title) 6 beats later: 6..10 covers B's 8..10
+    const a_id = clipAt(&f, 0, 0).?.id;
+    const h0 = stateHash(&f.p);
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), titleXY(&f, 0, 4 * tpq), titleXY(&f, 0, 7 * tpq) }, &.{ .{}, .{}, .{} });
+    try testing.expectEqual(@as(Tick, 6 * tpq), f.p.tracks.items[0].clips.items[f.p.findClip(a_id).?.clip].start);
+    const b_rest = clipAt(&f, 0, 10 * tpq) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(Tick, 6 * tpq), b_rest.length); // 10..16 stays
+    try testing.expectEqual(@as(u64, 48_000 + 48_000), b_rest.offset); // still plays its own audio from there
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    const h1 = stateHash(&f.p);
+    // drag A away again (to 20 beats): B's covered 8..10 does not come back
+    try gesture(&f, &.{ titleXY(&f, 0, 7 * tpq), titleXY(&f, 0, 21 * tpq) }, &.{ .{}, .{} });
+    try testing.expect(clipAt(&f, 0, 8 * tpq) == null);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h1, stateHash(&f.p));
+    try testing.expect(try f.h.undo(gpa, &f.p)); // the first drag, move + cut, in one step
+    try testing.expectEqual(h0, stateHash(&f.p));
+    // fully inside: A (4 beats) dropped onto 10..14 of B (8..16): B → 8..10 and 14..16
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), titleXY(&f, 0, 11 * tpq) }, &.{ .{}, .{} });
+    try testing.expectEqual(@as(Tick, 2 * tpq), clipAt(&f, 0, 8 * tpq).?.length);
+    const tail = clipAt(&f, 0, 14 * tpq) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(Tick, 2 * tpq), tail.length);
+    try testing.expectEqual(@as(u64, 48_000 + 6 * 24_000), tail.offset);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+    // fully covering: B (8 beats) dragged onto A (0..4) at 0: A is gone, nothing left of it
+    try gesture(&f, &.{ titleXY(&f, 0, 9 * tpq), titleXY(&f, 0, 1 * tpq) }, &.{ .{}, .{} });
+    try testing.expect(f.p.findClip(a_id) == null);
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(0));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+}
+
+test "D152 a clip moved with the arrows onto another cuts it; ⌥-drag copies win the same way (D144)" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const h0 = stateHash(&f.p);
+    // select A (0..4 on T0), → until it overlaps B (8..16): 6 presses of the beat grid → 6..10
+    try f.clickTitle(0, 2 * tpq, .{});
+    f.v.pointer = f.xy(0, 2 * tpq);
+    const g = arrsel.gridTicks(&f.v, 4);
+    const n: usize = @intCast(@divTrunc(6 * tpq, g));
+    for (0..n) |_| try f.key(.right, .{});
+    try testing.expect(clipAt(&f, 0, 6 * tpq) != null);
+    try testing.expect(clipAt(&f, 0, 8 * tpq) == null);
+    try testing.expectEqual(@as(Tick, 6 * tpq), clipAt(&f, 0, 10 * tpq).?.length);
+    // ← back: nothing comes back
+    for (0..n) |_| try f.key(.left, .{});
+    try testing.expect(clipAt(&f, 0, 0) != null and clipAt(&f, 0, 8 * tpq) == null);
+    for (0..2 * n) |_| try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+    // ⌥-drag A's copy onto 10..14 of B: B splits around it, A stays
+    try f.clickAt(2, 5 * tpq, .{});
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), titleXY(&f, 0, 11 * tpq) }, &.{ alt, alt });
+    try testing.expect(clipAt(&f, 0, 0) != null);
+    try testing.expectEqual(@as(Tick, 2 * tpq), clipAt(&f, 0, 8 * tpq).?.length);
+    try testing.expectEqual(@as(Tick, 4 * tpq), clipAt(&f, 0, 10 * tpq).?.length);
+    try testing.expectEqual(@as(Tick, 2 * tpq), clipAt(&f, 0, 14 * tpq).?.length);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+}
+
+test "D153 a partly empty range moved onto clips replaces only where its material lands (keys and drag)" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    f.v.pointer = f.xy(0, 4 * tpq);
+    try testing.expectEqual(@as(Tick, tpq), arrsel.gridTicks(&f.v, 4));
+    const h0 = stateHash(&f.p);
+    // 3..8 beats on T0: 3..4 is material, 4..8 empty. → once: the material lands on 4..5 (empty),
+    // the empty part over 8..9 of the 8..16 clip, which must stay whole
+    try f.dragSel(0, 3 * tpq, 0, 8 * tpq, .{});
+    try f.key(.right, .{});
+    try testing.expectEqual(@as(Tick, tpq), clipAt(&f, 0, 4 * tpq).?.length);
+    const b = clipAt(&f, 0, 8 * tpq) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(Tick, 8 * tpq), b.length);
+    try testing.expectEqual(@as(u64, 48_000), b.offset);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0)); // 0..3, the moved 4..5, B whole
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+    // the same with a drag of the range: 2..6 (2..4 material) dragged 4 beats later in one gesture
+    try f.dragSel(0, 2 * tpq, 0, 6 * tpq, .{});
+    try gesture(&f, &.{ f.xy(0, 3 * tpq), f.xy(0, 5 * tpq), f.xy(0, 7 * tpq) }, &.{ .{}, .{}, .{} });
+    try testing.expectEqual(@as(Tick, 2 * tpq), clipAt(&f, 0, 6 * tpq).?.length);
+    try testing.expectEqual(@as(Tick, 8 * tpq), clipAt(&f, 0, 8 * tpq).?.length);
+    try testing.expectEqual(@as(usize, 3), f.clipsOn(0));
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+}
+
+// ------------------------------------------------------------------ D154 mouse / wheel (draft B, H)
+
+test "D154 B.16 a clip dropped on the empty space below the last track lands on a new track of its kind; one undo step" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const n0 = f.p.tracks.items.len;
+    const c0 = clipAt(&f, 0, 0).?.id;
+    const L = f.v.layout();
+    const below_y = f.v.trackRow(L, 2).y + f.v.trackRow(L, 2).h + 30; // under T2, the last track
+    try testing.expect(f.v.belowTracks(L, &f.p, below_y));
+    try gesture(&f, &.{ titleXY(&f, 0, 1 * tpq), .{ titleXY(&f, 0, 3 * tpq)[0], below_y } }, &.{ .{}, .{} });
+    try testing.expectEqual(n0 + 1, f.p.tracks.items.len);
+    const l = f.p.findClip(c0).?;
+    const nt = &f.p.tracks.items[l.track];
+    try testing.expectEqual(core.TrackKind.audio, nt.kind);
+    try testing.expectEqual(@as(usize, 1), nt.clips.items.len);
+    try testing.expectEqual(2 * tpq, nt.clips.items[0].start); // moved 2 beats as well
+    try testing.expectEqual(@as(usize, 1), f.clipsOn(0)); // gone from T0
+    try testing.expect(try f.h.undo(gpa, &f.p)); // move + new track: one step
+    try testing.expectEqual(n0, f.p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 0), f.p.findClip(c0).?.track);
+    // a time selection dragged there: its material goes onto a new track too (⌥: a copy)
+    try f.dragSel(0, 1 * tpq, 0, 3 * tpq, .{});
+    try gesture(&f, &.{ f.xy(0, 2 * tpq), .{ f.xy(0, 2 * tpq)[0], below_y } }, &.{ alt, alt });
+    try testing.expectEqual(n0 + 1, f.p.tracks.items.len);
+    try testing.expectEqual(@as(usize, 2), f.clipsOn(0)); // a copy: the source untouched
+    var found = false;
+    for (f.p.tracks.items) |t| for (t.clips.items) |c| {
+        found = found or (t.clips.items.len == 1 and c.start == 1 * tpq and c.length == 2 * tpq and c.offset == 24_000);
+    };
+    try testing.expect(found);
+}
+
+test "D154 H.47/H.48 wheel scrolls the tracks, Shift+wheel the timeline, ⌘+wheel and pinch zoom around the pointer" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    for (0..12) |i| {
+        var b: [8]u8 = undefined;
+        _ = try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from(try std.fmt.bufPrint(&b, "X{d}", .{i})) } });
+    }
+    try f.frame();
+    const L = f.v.layout();
+    const at = f.xy(1, 6 * tpq);
+    const sx0 = f.v.scroll_x;
+    try f.v.inject(.{ .scroll = .{ .x = at[0], .y = at[1], .dx = 0, .dy = 40, .mods = .{} } });
+    try f.frame();
+    try testing.expect(f.v.scroll_y > 0); // vertical
+    try testing.expectEqual(sx0, f.v.scroll_x);
+    const sy = f.v.scroll_y;
+    try f.v.inject(.{ .scroll = .{ .x = at[0], .y = at[1], .dx = 0, .dy = 40, .mods = .{ .shift = true } } });
+    try f.frame();
+    try testing.expectEqual(sy, f.v.scroll_y); // Shift: sideways, not down
+    try testing.expect(f.v.scroll_x > sx0);
+    // ⌘+wheel: zoom, the time under the pointer stays under it
+    const t_at = f.v.xToTick(L, at[0]);
+    const ppq0 = f.v.tickToX(L, t_at + tpq) - f.v.tickToX(L, t_at);
+    try f.v.inject(.{ .scroll = .{ .x = at[0], .y = at[1], .dx = 0, .dy = -60, .mods = .{ .cmd = true } } });
+    try f.frame();
+    const ppq1 = f.v.tickToX(f.v.layout(), t_at + tpq) - f.v.tickToX(f.v.layout(), t_at);
+    try testing.expect(ppq1 > ppq0 * 1.2);
+    try testing.expect(@abs(f.v.tickToX(f.v.layout(), t_at) - at[0]) < 2);
+    // pinch (magnify) zooms out around the pointer too
+    try f.v.inject(.{ .magnify = .{ .x = at[0], .y = at[1], .amount = -0.3 } });
+    try f.frame();
+    const ppq2 = f.v.tickToX(f.v.layout(), t_at + tpq) - f.v.tickToX(f.v.layout(), t_at);
+    try testing.expect(ppq2 < ppq1);
+    try testing.expect(@abs(f.v.tickToX(f.v.layout(), t_at) - at[0]) < 2);
+}
+
+test "D154 edge drag trims, Shift at the edge stretches; ⌘ while trimming bypasses the grid" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    try f.frame();
+    const L = f.v.layout();
+    const row = f.v.trackRow(L, 0);
+    const edge = f.v.tickToX(L, 4 * tpq) - 1; // the 0..4 clip's right edge handle
+    const y = row.y + row.h / 2;
+    const per_q = f.v.tickToX(L, tpq) - f.v.tickToX(L, 0);
+    // a plain edge drag 1.3 beats left: trimmed to the beat grid, same audio offset
+    try gesture(&f, &.{ .{ edge, y }, .{ edge - per_q * 1.3, y } }, &.{ .{}, .{} });
+    var c = clipAt(&f, 0, 0).?;
+    try testing.expectEqual(3 * tpq, c.length);
+    try testing.expect(!c.warp.on);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    // ⌘ held: off the grid
+    try gesture(&f, &.{ .{ edge, y }, .{ edge - per_q * 1.3, y } }, &.{ cmd, cmd });
+    c = clipAt(&f, 0, 0).?;
+    try testing.expect(c.length != 3 * tpq and c.length != 2 * tpq and c.length < 3 * tpq);
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    // Shift at the edge: stretched (warped), the whole source still plays
+    try gesture(&f, &.{ .{ edge, y }, .{ edge + per_q * 4, y } }, &.{ .{ .shift = true }, .{ .shift = true } });
+    c = clipAt(&f, 0, 0).?;
+    try testing.expect(c.warp.on);
+    try testing.expect(c.length > 6 * tpq);
+}

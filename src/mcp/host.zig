@@ -439,6 +439,8 @@ pub const DragResult = struct { from: ClickResult, to: ClickResult };
 
 /// `key` is a name like "space", "a", "delete", "left", "z".
 pub const KeyEvent = struct { key: []const u8, mods: Mods = .{} };
+/// D154: a scroll-wheel / trackpad scroll (dx, dy in points) or, with `magnify` ≠ 0, a pinch.
+pub const WheelEvent = struct { x: f32, y: f32, dx: f32 = 0, dy: f32 = 0, magnify: f32 = 0, mods: Mods = .{} };
 
 /// What the app implements. Every method runs on the UI thread, inside `service`.
 /// Slices passed in (paths, ids) live in the job's arena and are valid only during the call.
@@ -495,6 +497,8 @@ pub const Host = struct {
         /// D81: a right-button press + release (panel context menus).
         rightClick: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
         hover: *const fn (*anyopaque, ClickTarget) anyerror!ClickResult,
+        /// D154: a wheel / trackpad scroll or a pinch at a window point.
+        wheel: *const fn (*anyopaque, WheelEvent) anyerror!void,
         /// D53 panels: get / set (validated) / suggest; writes one JSON value.
         panel: *const fn (*anyopaque, PanelRequest, arena: std.mem.Allocator, *Stringify) anyerror!void,
         /// Native instruments: sample add, presets, readouts; writes one JSON value.
@@ -689,6 +693,10 @@ pub const Host = struct {
                 if (!@hasDecl(T, "click")) return error.Unsupported;
                 return self(p).click(t);
             }
+            fn wheel(p: *anyopaque, e: WheelEvent) anyerror!void {
+                if (!@hasDecl(T, "wheel")) return error.Unsupported;
+                return self(p).wheel(e);
+            }
             fn doubleClick(p: *anyopaque, t: ClickTarget) anyerror!ClickResult {
                 if (!@hasDecl(T, "doubleClick")) return error.Unsupported;
                 return self(p).doubleClick(t);
@@ -766,6 +774,7 @@ pub const Host = struct {
                 .uiTree = uiTree,
                 .click = click,
                 .doubleClick = doubleClick,
+                .wheel = wheel,
                 .rightClick = rightClick,
                 .hover = hover,
                 .key = key,
@@ -838,6 +847,7 @@ pub const Request = union(enum) {
     ui_tree,
     click: ClickTarget,
     double_click: ClickTarget,
+    wheel: WheelEvent,
     right_click: ClickTarget,
     hover: ClickTarget,
     drag: DragRequest,
@@ -1126,6 +1136,10 @@ fn writeResult(host: Host, job: *Job, s: *Stringify) anyerror!void {
         .ui_tree => try h.uiTree(p, s),
         .click => |t| try s.write(try h.click(p, t)),
         .double_click => |t| try s.write(try h.doubleClick(p, t)),
+        .wheel => |e| {
+            try h.wheel(p, e);
+            try s.write(.{ .ok = true });
+        },
         .right_click => |t| try s.write(try h.rightClick(p, t)),
         .hover => |t| try s.write(try h.hover(p, t)),
         .drag => |d| try s.write(try h.drag(p, d)),

@@ -57,6 +57,8 @@ pub const State = struct {
     snap_track: Id = core.project.none,
     copy: bool = false,
     moved: bool = false,
+    /// Over the empty space below the last track: the material goes onto new tracks (B.16).
+    below: bool = false,
     /// Non-zero: the undo-step key of a live drag handed over here (`fromLive`).
     group: u64 = 0,
     /// What a press without a drag does on release.
@@ -151,6 +153,7 @@ pub fn drag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T
     s.moved = true;
     const start = @max(0, edit_ui.snapOn(v, s.snap_track, s.lo + v.dxToTicks(x - s.x0), mods));
     s.delta = start - s.lo;
+    s.below = v.belowTracks(L, p, y);
     const row = rowAt(v, L, p, y) orelse return; // off the lanes: the tracks stay as they were
     const rows: i32 = @as(i32, @intCast(row)) - @as(i32, @intCast(s.row0));
     if (rows == 0) {
@@ -169,14 +172,14 @@ pub fn up(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.M
     drag(v, L, p, x, y, mods);
     const ba = v.batch.allocator();
     const src = ba.dupe(Id, s.src[0..s.n_src]) catch return;
-    const to: []const Id = if (s.rows != 0) (ba.dupe(Id, s.to[0..s.n_src]) catch return) else &.{};
-    if (s.delta == 0 and s.rows == 0) {
+    const to: []const Id = if (s.rows != 0 and !s.below) (ba.dupe(Id, s.to[0..s.n_src]) catch return) else &.{};
+    if (s.delta == 0 and s.rows == 0 and !s.below) {
         return; // dropped where it was: nothing to do (a copy onto itself neither)
     }
     const op: A.Op = if (s.copy) .copy else .move;
     switch (s.kind) {
         .range => {
-            v.req(.{ .arrange = .{ .op = op, .tracks = src, .to = to, .range = s.range, .delta = s.delta, .group = s.group } });
+            v.req(.{ .arrange = .{ .op = op, .tracks = src, .to = to, .range = s.range, .delta = s.delta, .group = s.group, .new_tracks = s.below } });
             const dd = @max(s.delta, -s.range.start);
             arrsel.setRange(v, .{ .start = s.range.start + dd, .end = s.range.end + dd });
             if (to.len > 0) {
@@ -189,7 +192,7 @@ pub fn up(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.M
         },
         .clips => {
             const ids = ba.dupe(Id, s.ids[0..s.n]) catch return;
-            v.req(.{ .arrange = .{ .op = op, .clips = ids, .tracks = src, .to = to, .delta = s.delta, .group = s.group } });
+            v.req(.{ .arrange = .{ .op = op, .clips = ids, .tracks = src, .to = to, .delta = s.delta, .group = s.group, .new_tracks = s.below } });
             const dd = @max(s.delta, -s.lo);
             if (s.copy) {
                 // Live: the copies become the selection

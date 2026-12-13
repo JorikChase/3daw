@@ -13,6 +13,8 @@
 const std = @import("std");
 const P = @import("project.zig");
 const time = @import("time.zig");
+/// D151: automation of moved / copied ranges.
+pub const auto = @import("arrange_auto.zig");
 
 const Id = P.Id;
 const Tick = time.Tick;
@@ -697,8 +699,10 @@ fn movePieces(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []cons
 /// D118 ←/→/↑/↓ with a time selection (Live 12 manual §6.9 "you can nudge a selection of
 /// material using the left and right arrow keys"; §42.26.1 Move Clips with Arrow Keys): the clips
 /// of `tracks` are cut at the edges of `r`, the parts inside move by `delta` and onto `to`
-/// (the track each source track moves to; empty = the same tracks), replacing what they land on.
-/// Automation inside `r` moves with it when the tracks stay. Returns the moved range.
+/// (the track each source track moves to; empty = the same tracks), replacing only what they
+/// cover (D152/D153: empty space in the range erases nothing). D151: the automation inside `r`
+/// is cut at its edges and moves with it, onto the target tracks' same parameters
+/// (`arrange_auto.zig`). Returns the moved range.
 pub fn moveRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []const Id, r: Range, delta_in: Tick) !Range {
     if (!r.valid()) return error.BadValue;
     const delta = @max(delta_in, -r.start); // the song starts at 0
@@ -715,35 +719,10 @@ pub fn moveRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []c
         for (spans.items) |s| if (s.start >= r.start and s.end <= r.end) try ids.append(gpa, s.id);
     }
     const dst: Range = .{ .start = r.start + delta, .end = r.end + delta };
-    // the whole destination of each track is replaced, also where no piece lands (Live)
-    for (tracks, 0..) |tid, k| {
-        const dt = if (across) to[k] else tid;
-        try clearExcept(a, gpa, dt, dst, ids.items);
-    }
+    // D153: only what the moved pieces cover is replaced; empty space in the range erases nothing
     try movePieces(a, gpa, tracks, if (across) to else &.{}, ids.items, delta);
-    if (!across and delta != 0) for (tracks) |tid| try moveAuto(a, gpa, tid, r, delta);
+    _ = try auto.moveRange(a, gpa, tracks, if (across) to else &.{}, .{ .start = r.start, .end = r.end }, delta, false);
     return dst;
-}
-
-/// Automation points of `tid` inside `r` move by `delta`; the points they land on go.
-fn moveAuto(a: anytype, gpa: std.mem.Allocator, tid: Id, r: Range, delta: Tick) !void {
-    const ti = a.project().trackIndex(tid) orelse return;
-    var moving: std.ArrayList(P.AutoPoint) = .empty;
-    defer moving.deinit(gpa);
-    var gone: std.ArrayList(Id) = .empty;
-    defer gone.deinit(gpa);
-    for (a.project().tracks.items[ti].auto_points.items) |pt| {
-        if (pt.tick >= r.start and pt.tick < r.end) {
-            try moving.append(gpa, pt);
-        } else if (pt.tick >= r.start + delta and pt.tick < r.end + delta) try gone.append(gpa, pt.id);
-    }
-    for (gone.items) |id| _ = try a.apply(.{ .remove_auto_point = .{ .point = id } });
-    std.mem.sort(P.AutoPoint, moving.items, delta > 0, struct {
-        fn lt(desc: bool, x: P.AutoPoint, y: P.AutoPoint) bool {
-            return if (desc) x.tick > y.tick else x.tick < y.tick;
-        }
-    }.lt);
-    for (moving.items) |pt| _ = try a.apply(.{ .move_auto_point = .{ .point = pt.id, .tick = pt.tick + delta, .value = pt.value } });
 }
 
 /// D118 arrows on selected clips: move `clips` by `delta` (clamped so the earliest stays ≥ 0)
@@ -803,9 +782,9 @@ pub fn copyClipsTo(a: anytype, gpa: std.mem.Allocator, clips: []const Id, tracks
 
 /// ⌥-drag of a time selection: the material of `tracks` inside `r` (clip parts, cut at its edges
 /// by value: the originals are not touched) is copied `delta` later and onto `to` (per track;
-/// empty = the same tracks), replacing the destination range on each track; automation inside
-/// `r` is copied too when the tracks stay. A copy onto itself does nothing. Returns the copy's
-/// range.
+/// empty = the same tracks), replacing only what the copies cover (D153); the automation inside
+/// `r` is copied too (D151, cut at the edges, onto the target tracks' same parameters). A copy
+/// onto itself does nothing. Returns the copy's range.
 pub fn copyRangeTo(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []const Id, r: Range, delta_in: Tick) !Range {
     if (!r.valid()) return error.BadValue;
     const delta = @max(delta_in, -r.start);
@@ -817,8 +796,6 @@ pub fn copyRangeTo(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: [
     defer gpa.free(data);
     var n_data: usize = 0;
     defer for (data[0..n_data]) |d| freeClips(gpa, d);
-    var pts: std.ArrayList(struct { k: usize, pt: P.AutoPoint }) = .empty;
-    defer pts.deinit(gpa);
     for (tracks, 0..) |tid, k| {
         data[k] = try capture(gpa, a.project(), &.{tid}, r, &.{});
         n_data += 1;
@@ -826,17 +803,17 @@ pub fn copyRangeTo(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: [
         const di = a.project().trackIndex(dt) orelse return error.NotFound;
         const dtr = a.project().tracks.items[di];
         for (data[k]) |d| if (dtr.role == .main or d.midi != (dtr.kind == .midi)) return error.BadValue;
-        if (!across) if (a.project().trackIndex(tid)) |ti| {
-            for (a.project().tracks.items[ti].auto_points.items) |pt| if (pt.tick >= r.start and pt.tick < r.end) try pts.append(gpa, .{ .k = k, .pt = pt });
-        };
     }
+    // D151 (read before the clips change): the automation inside the range is copied too
+    _ = try auto.moveRange(a, gpa, tracks, if (across) to else &.{}, .{ .start = r.start, .end = r.end }, delta, true);
     for (tracks, 0..) |tid, k| {
         const dt = if (across) to[k] else tid;
-        try clear(a, gpa, &.{dt}, dst);
-        if (!across) try clearAuto(a, gpa, dt, dst);
-        for (data[k]) |d| _ = try restore(a, gpa, d, dt, dst.start + d.at);
+        // D153: a copy replaces only what its clips cover
+        for (data[k]) |d| {
+            try clearExcept(a, gpa, dt, .{ .start = dst.start + d.at, .end = dst.start + d.at + d.length }, &.{});
+            _ = try restore(a, gpa, d, dt, dst.start + d.at);
+        }
     }
-    for (pts.items) |e| _ = try a.apply(.{ .add_auto_point = .{ .lane = e.pt.lane, .tick = e.pt.tick + delta, .value = e.pt.value, .bend = e.pt.bend } });
     return dst;
 }
 
@@ -1003,6 +980,10 @@ pub const Request = struct {
     to: []const Id = &.{},
     /// Non-zero: the undo-step key to use (a drag that already made a step folds into it).
     group: u64 = 0,
+    /// `.move` / `.copy`: onto new tracks (one per source track, its kind, before the returns),
+    /// as when material is dropped on the empty space below the last track (Live). `to` is
+    /// ignored then.
+    new_tracks: bool = false,
 };
 
 /// The name of the history step an op makes, when it differs from its first command's.
@@ -1074,19 +1055,42 @@ pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
         .consolidate => return .{ .count = try consolidateMidi(a, gpa, r.tracks, r.range), .range = r.range },
         .deactivate => return .{ .count = try deactivate(a, gpa, r.tracks, r.range, r.clips), .range = if (r.range.valid()) r.range else null },
         .insert_midi_clip => return .{ .count = try insertMidiClips(a, gpa, r.tracks, r.range), .range = r.range },
-        .move => {
-            if (r.range.valid()) return .{ .range = try moveRange(a, gpa, r.tracks, r.to, r.range, r.delta) };
-            const d = try moveClips(a, gpa, r.clips, r.tracks, r.to, r.delta);
-            return .{ .count = r.clips.len, .delta = d };
-        },
-        .copy => {
-            if (r.range.valid()) return .{ .range = try copyRangeTo(a, gpa, r.tracks, r.to, r.range, r.delta) };
-            const ids = try copyClipsTo(a, gpa, r.clips, r.tracks, r.to, r.delta);
+        .move, .copy => {
+            const made = if (r.new_tracks) try newTracks(a, gpa, r.tracks) else null;
+            defer if (made) |m| gpa.free(m);
+            const to = made orelse r.to;
+            if (r.op == .move) {
+                if (r.range.valid()) return .{ .range = try moveRange(a, gpa, r.tracks, to, r.range, r.delta) };
+                const d = try moveClips(a, gpa, r.clips, r.tracks, to, r.delta);
+                return .{ .count = r.clips.len, .delta = d };
+            }
+            if (r.range.valid()) return .{ .range = try copyRangeTo(a, gpa, r.tracks, to, r.range, r.delta) };
+            const ids = try copyClipsTo(a, gpa, r.clips, r.tracks, to, r.delta);
             defer gpa.free(ids);
             return .{ .count = ids.len };
         },
         .stretch => return .{ .count = try stretch(a, gpa, r.clips, r.range, .{ .start = r.at, .end = r.at + r.span }), .range = .{ .start = r.at, .end = r.at + r.span } },
     }
+}
+
+/// D154 / draft B.16: material dropped below the last track lands on new tracks, one per source
+/// track, of its kind (audio / MIDI), added after the last ordinary track (before the returns
+/// and Main, where Live adds tracks). Returns their ids in `tracks` order (caller frees).
+pub fn newTracks(a: anytype, gpa: std.mem.Allocator, tracks: []const Id) ![]Id {
+    const out = try gpa.alloc(Id, tracks.len);
+    errdefer gpa.free(out);
+    for (tracks, 0..) |tid, k| {
+        const p = a.project();
+        const ti = p.trackIndex(tid) orelse return error.NotFound;
+        const midi = p.tracks.items[ti].kind == .midi;
+        var at: u32 = @intCast(p.tracks.items.len);
+        for (p.tracks.items, 0..) |t, i| if (t.role == .ret or t.role == .main) {
+            at = @intCast(i);
+            break;
+        };
+        out[k] = (try a.apply(.{ .add_track = .{ .name = P.Name.from(if (midi) "MIDI" else "Audio"), .color = if (midi) 0x9b7bff else 0x8f9aa3, .index = at, .kind = if (midi) .midi else .audio } })).created;
+    }
+    return out;
 }
 
 /// ⌘0 (Live's Deactivate Clip(s)): a time range splits at its edges, then the MIDI clips inside
@@ -1158,6 +1162,10 @@ fn fixture(gpa: std.mem.Allocator, p: *Project) !struct { t: Id, m: Id, c: Id, m
     const mc = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = m, .start = 0, .length = 8 * q } })).created;
     _ = try p.apply(gpa, .{ .add_notes = .{ .clip = mc, .notes = &.{ .{ .tick = q, .length = q, .key = 60 }, .{ .tick = 5 * q, .length = q, .key = 64 } } } });
     return .{ .t = t, .m = m, .c = c, .mc = mc };
+}
+
+test {
+    _ = auto;
 }
 
 test "split: audio offset follows the cut, fades stay on the outer edges, one undo step" {
@@ -1353,10 +1361,13 @@ test "D118 move a time selection: clips cut at its edges, the parts inside move,
     try testing.expectEqual(@as(Tick, 2 * q), moved.?.length);
     try testing.expectEqual(@as(u64, 48_000), moved.?.offset);
     try testing.expectEqual(@as(Tick, 6 * q), cover); // 0..2, 4..5, moved 5..7, 7..8
-    // automation: 3 q → 6 q replaced the point that was at 6 q
-    try testing.expectEqual(@as(usize, 1), t.auto_points.items.len);
-    try testing.expectEqual(@as(Tick, 6 * q), t.auto_points.items[0].tick);
-    try testing.expectEqual(@as(f32, 0.2), t.auto_points.items[0].value);
+    // D151 automation (0.2 at 3 q, 0.9 at 6 q): cut at 2 q / 4 q, the 2..4 q part (flat 0.2)
+    // lands on 5..7 q, the rest reads as before
+    try testing.expect(@abs(auto.valueAt(&p, lane, 5 * q + q / 2) - 0.2) < 1e-4);
+    try testing.expect(@abs(auto.valueAt(&p, lane, 6 * q + q / 2) - (0.2 + 0.7 * 0.5 / 3.0)) < 1e-4); // the ramp's start, moved
+    try testing.expect(@abs(auto.valueAt(&p, lane, 1 * q) - 0.2) < 1e-4);
+    try testing.expect(@abs(auto.valueAt(&p, lane, 8 * q) - 0.9) < 1e-4);
+    try testing.expect(@abs(auto.valueAt(&p, lane, 4 * q + q / 2) - (0.2 + 0.7 * 1.5 / 3.0)) < 1e-4); // 4..5 q: the ramp, untouched
     // MIDI moved too: a piece 5..7 exists
     var mfound = false;
     for (p.tracks.items[1].midi_clips.items) |c| mfound = mfound or (c.start == 5 * q and c.length == 2 * q and c.offset == 2 * q);
@@ -1487,6 +1498,7 @@ test "⌥-drag copy of a time selection: the parts inside copied by value (origi
     const f = try fixture(gpa, &p);
     const lane = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = f.t, .addr = .{ .owner = f.t, .param = P.params.track_gain } } })).created;
     _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 3 * q, .value = 0.2 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = lane, .tick = 4 * q, .value = 0.6 } });
     const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
     const same = try copyRangeTo(a, gpa, &.{ f.t, f.m }, &.{}, .{ .start = 2 * q, .end = 4 * q }, 0);
     try testing.expectEqual(@as(Tick, 2 * q), same.start);
@@ -1502,13 +1514,18 @@ test "⌥-drag copy of a time selection: the parts inside copied by value (origi
     };
     try testing.expectEqual(@as(Tick, 2 * q), copy.?.length);
     try testing.expectEqual(@as(u64, 48_000), copy.?.offset); // plays the source from 2 q = 1 s
-    try testing.expectEqual(@as(usize, 2), t.auto_points.items.len); // 3 q stays, 11 q copied
+    // D151: 2..4 q of the envelope (0.2 flat, then 0.2 → 0.6) copied onto 10..12 q; the source stays
+    for ([_]Tick{ 2 * q, 3 * q, 3 * q + q / 2, 4 * q - 1 }) |at| {
+        try testing.expect(@abs(auto.valueAt(&p, lane, at + 8 * q) - auto.valueAt(&p, lane, at)) < 1e-4);
+    }
+    try testing.expect(@abs(auto.valueAt(&p, lane, 3 * q + q / 2) - 0.4) < 1e-4);
+    try testing.expect(@abs(auto.valueAt(&p, lane, 12 * q) - 0.6) < 1e-4); // after the copy: the envelope's own value
     var mfound = false;
     for (p.tracks.items[1].midi_clips.items) |c| mfound = mfound or (c.start == 10 * q and c.length == 2 * q);
     try testing.expect(mfound);
     try testing.expect(try h.undo(gpa, &p)); // one step
     try testing.expectEqual(@as(usize, 1), p.tracks.items[0].clips.items.len);
-    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].auto_points.items.len);
+    try testing.expectEqual(@as(usize, 2), p.tracks.items[0].auto_points.items.len);
 }
 
 test "⌥-drag copies elsewhere are named in the history: a Session slot copy is \"duplicate_clip\"" {

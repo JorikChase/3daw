@@ -157,9 +157,11 @@ test "clip drag: move_clip per change, one coalesce key per drag, snaps, crosses
     try f.ev(.{ .pointer_up = .{ .x = c[0] + 41, .y = c[1] + 48 * 2 } });
     const r = try f.frame(.{});
     defer gpa.free(r);
-    try testing.expectEqual(@as(usize, 2), r.len);
+    try testing.expectEqual(@as(usize, 3), r.len); // two moves, then the D152 drop (same step)
     try testing.expectEqual(r[0].edit.coalesce, r[1].edit.coalesce);
     try testing.expect(r[0].edit.coalesce != 0);
+    try testing.expectEqual(r[0].edit.coalesce, r[2].arrange.group);
+    try testing.expectEqual(core.arrange.Op.move, r[2].arrange.op);
     try testing.expectEqual(@as(core.Tick, 10 * tpq), r[0].edit.cmd.move_clip.start);
     const loc = f.p.findClip(clip).?;
     try testing.expectEqual(@as(usize, 2), loc.track);
@@ -1938,15 +1940,17 @@ test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; 
     try f.click(.add_midi_track, .{});
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.TrackKind.midi, f.p.tracks.items[4].kind);
-    // double-click an empty lane of a MIDI track: one-bar clip at the bar
+    // double-click an empty lane of a MIDI track: a clip of one grid step on the cell (D154 H.53)
     gpa.free(try f.frame(.{}));
+    const g = @import("arrsel_ui.zig").gridTicks(&f.v, f.p.beats_per_bar);
     const row4 = f.v.trackRow(L, 4);
     const x = f.v.tickToX(L, 9 * tpq);
     try f.ev(.{ .pointer_down = .{ .x = x, .y = row4.y + row4.h / 2, .clicks = 2 } });
     try f.ev(.{ .pointer_up = .{ .x = x, .y = row4.y + row4.h / 2 } });
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(usize, 1), f.p.tracks.items[4].midi_clips.items.len);
-    try testing.expectEqual(8 * tpq, f.p.tracks.items[4].midi_clips.items[0].start);
+    try testing.expectEqual(@divFloor(9 * tpq, g) * g, f.p.tracks.items[4].midi_clips.items[0].start);
+    try testing.expectEqual(g, f.p.tracks.items[4].midi_clips.items[0].length);
 }
 
 test "D109: in 3die the Warp glass switch acts on release; a click flips it, a drag ends at the nearer end; held it is glass" {

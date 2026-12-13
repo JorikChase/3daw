@@ -647,10 +647,11 @@ const hand_tools = [_]Hand{
         at: core.Tick = 0,
         span: core.Tick = 0,
         to: []const core.Id = &.{},
-        pub const docs = .{ .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move / copy: destination track per entry of `tracks` (empty = same tracks)." };
+        new_tracks: bool = false,
+        pub const docs = .{ .new_tracks = "move / copy: onto new tracks (one per entry of `tracks`, same kind), as dropping below the last track.", .op = "Edit to run.", .tracks = "Track ids the time range applies to.", .start = "Range start (ticks).", .end = "Range end (ticks).", .clips = "Clip ids (duplicate / nudge / move / stretch / fades / paste_range without a range).", .delta = "Nudge / move distance (ticks, signed).", .track = "paste_range: first destination track.", .at = "paste_range: destination time; stretch: new start (ticks).", .span = "stretch: new length of the clips' joint span (ticks).", .to = "move / copy: destination track per entry of `tracks` (empty = same tracks)." };
     }, .{}, struct {
         fn f(a: anytype) Request {
-            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at, .span = a.span, .to = a.to } };
+            return .{ .arrange = .{ .op = a.op, .tracks = a.tracks, .range = .{ .start = a.start, .end = a.end }, .clips = a.clips, .delta = a.delta, .track = a.track, .at = a.at, .span = a.span, .to = a.to, .new_tracks = a.new_tracks } };
         }
     }.f),
     hand("session_share", "Share project", "Start co-editing (D14): returns a ticket (`3daw1.…`) another 3DAW joins with session_join. While shared, every edit goes through the shared document; undo/redo are per user.", NoArgs, .{}, struct {
@@ -1022,6 +1023,22 @@ const hand_tools = [_]Hand{
         fn f(a: anytype) Request {
             if (a.id) |id| return .{ .double_click = .{ .id = id } };
             return .{ .double_click = .{ .point = .{ .x = a.x orelse -1, .y = a.y orelse -1 } } };
+        }
+    }.f),
+    hand("ui_scroll", "Scroll wheel / pinch", "D154: a scroll-wheel or trackpad scroll at x/y (dy > 0 = down, dx > 0 = right, in points) with modifiers held (Shift = sideways, ⌘/⌥ = zoom around the pointer in the arrangement), or with `magnify` ≠ 0 a trackpad pinch (> 0 zooms in). Same input path as the mouse.", struct {
+        x: f32,
+        y: f32,
+        dx: f32 = 0,
+        dy: f32 = 0,
+        magnify: f32 = 0,
+        shift: bool = false,
+        ctrl: bool = false,
+        alt: bool = false,
+        cmd: bool = false,
+        pub const docs = .{ .x = "Window x in logical px.", .y = "Window y in logical px.", .dx = "Horizontal scroll (points).", .dy = "Vertical scroll (points).", .magnify = "Pinch amount (0 = a scroll).", .shift = "Shift held.", .ctrl = "Control held.", .alt = "Option held.", .cmd = "Command held." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .wheel = .{ .x = a.x, .y = a.y, .dx = a.dx, .dy = a.dy, .magnify = a.magnify, .mods = .{ .shift = a.shift, .ctrl = a.ctrl, .alt = a.alt, .cmd = a.cmd } } };
         }
     }.f),
     hand("ui_right_click", "Right click", "Right-button press + release through the OS input queue (source mcp). On an empty part of a panel it opens that panel's context menu (D81: a few actions + Customize); the menu's items are ctx_menu.item.<k> in ui_get_tree (a nested item prefixes its ancestors, e.g. ctx_menu.item.3.5), clicked with ui_click. Target a node id or x/y.", struct {
