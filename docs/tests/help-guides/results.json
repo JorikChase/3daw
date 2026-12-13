@@ -1,8 +1,8 @@
 {
  "part": "help-guides",
  "date": "2026-12-13",
- "passed": 146,
- "total": 146,
+ "passed": 144,
+ "total": 144,
  "checks": [
   {
    "step": "menu",
@@ -198,15 +198,9 @@
   },
   {
    "step": "default",
-   "id": "hand.step25",
-   "pass": true,
-   "detail": "by hand: click → done"
-  },
-  {
-   "step": "default",
    "id": "hand.step26",
    "pass": true,
-   "detail": "by hand: click → done"
+   "detail": "by hand: click + click → done"
   },
   {
    "step": "default",
@@ -384,15 +378,9 @@
   },
   {
    "step": "default",
-   "id": "show.step25",
-   "pass": true,
-   "detail": "Show me (click) → shown"
-  },
-  {
-   "step": "default",
    "id": "show.step26",
    "pass": true,
-   "detail": "Show me (click) → shown"
+   "detail": "Show me (click + click) → shown"
   },
   {
    "step": "default",
@@ -404,7 +392,7 @@
    "step": "default",
    "id": "show.finished",
    "pass": true,
-   "detail": "outcomes ['shown', 'shown', 'shown', 'shown', 'shown', 'done', 'shown', 'done', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown']"
+   "detail": "outcomes ['shown', 'shown', 'shown', 'shown', 'shown', 'done', 'shown', 'done', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'done', 'shown', 'shown']"
   },
   {
    "step": "specimen",
@@ -981,7 +969,7 @@
      "shown",
      "shown",
      "shown",
-     "shown",
+     "done",
      "shown",
      "shown"
     ]
@@ -1056,8 +1044,8 @@
    }
   },
   "guides_zon": "// 3DAW guides (D166): the guide to resume and the ones finished. Written by 3DAW.\n.{\n    .schema = \"3daw.guides/1\",\n    .resume_id = \"share\",\n    .resume_step = 2,\n    .finished = .{\n        \"default\",\n        \"specimen\",\n        \"share\",\n        \"report\",\n    },\n}",
-  "wall_seconds": 54.9,
-  "app_log_tail": "ed, backup cleared\ninfo: Preset Crushed Kit: 8 zones, 8 pads\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-help-guides-5c8j1df_ (132.7x real time)\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: session: sharing as u-067d4eaf1403cb23; ticket 3daw1.endpointadc3e4a5lywn4pkdb4ddqbnrn7bkzpchw7t4y4aok5g3dq2l5pnkybabaafdemqlvo5agaiavqkaubnlxibqcajkaaicuudx2flbjdjcgcvv73gj4h5qgaibfiabaksqo7ivmzfwgjwboj7godq7way.05e9227d22e027a60d031cf93f352231.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-hand (without history: the project is shared)\ninfo: session: sharing as u-067d4eaf1403cb23; ticket 3daw1.endpointactr6edwsjoaglktttod6ar2djqn5m53ycayel6eznq5ovdz5mz2ubabaafdemqlt2wagaiavqkaubm6vqbqcajkaaicuudx2flbjdjcgcvv73gj3duqgaibfiabaksqo7ivmzfwgjwboj7godmosay.1119e48addb8aa63a939578c0863ccb0.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-show (without history: the project is shared)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
+  "wall_seconds": 53.4,
+  "app_log_tail": "T/3daw-ut-help-guides-5l0ox_s4 (232.4x real time)\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: recovery: saved, backup cleared\ninfo: Preset Glass Keys: 1 zones, 0 pads\ninfo: session: sharing as u-cd22a63fda99b762; ticket 3daw1.endpointabdamf5szrlq55cw4uf3ury7gqqq3ck6qltxgh5ebq7k56fjl466obabaafdemqlxgaagaiavqkaubnzqabqcajkaaicuudx2flbjdjcgcvv73gj6l4agaibfiabaksqo7ivmzfwgjwboj7godzpqay.d0d8d94ded0a791793de35a08463130c.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: save copy: /private/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-help-guides-5l0ox_s4/copy-hand.3daw (1 media files, 1 history steps), linked both ways\ninfo: Saved a copy: copy-hand (its own project and history; linked in both History panels)\ninfo: session: sharing as u-cd22a63fda99b762; ticket 3daw1.endpointacf7twoe2jydpj76v4blkxvjtvvx33krf5zmuygcmb2zyvumnsgwqbabaafdemqlz7aqgaiavqkaubopyebqcajkaaicuudx2flbjdjcgcvv73gjy32qgaibfiabaksqo7ivmzfwgjwboj7goddpkay.03bbc0bb55d559b3f77a2c8860636e65.<redacted>\ninfo: Sharing: 0 peer(s) can join with the link\ninfo: ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), 263 bytes\ninfo: session: closed (host)\ninfo: Left the shared session; working locally\ninfo: Saved a copy: copy-show (without history: the project is shared)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n",
   "tickets": [
    "arrangement",
    "arrangement",

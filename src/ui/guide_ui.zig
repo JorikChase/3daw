@@ -608,6 +608,18 @@ pub fn tick(v: *View, p: *const core.Project) void {
         if (find(v, step.target)) |r| {
             s.target = r.rect;
             s.target_visible = r.visible and r.rect.w > 0 and r.rect.h > 0;
+            // a control's opened options (its child nodes: a chooser's list) count as the
+            // target, so the card never lands on them (D168 Export choosers)
+            if (s.target_visible and std.mem.indexOfScalar(u8, step.target, '*') == null) {
+                var b: [160]u8 = undefined;
+                const base = expand(v, step.target, &b);
+                for (v.guide.refs.items) |c| if (c.visible and c.rect.w > 0 and c.id.len > base.len + 1 and std.mem.startsWith(u8, c.id, base) and c.id[base.len] == '.') {
+                    const t0 = s.target.?;
+                    const x0 = @min(t0.x, c.rect.x);
+                    const y0 = @min(t0.y, c.rect.y);
+                    s.target = .{ .x = x0, .y = y0, .w = @max(t0.x + t0.w, c.rect.x + c.rect.w) - x0, .h = @max(t0.y + t0.h, c.rect.y + c.rect.h) - y0 };
+                };
+            }
         } else {
             s.target = null;
             s.target_visible = false;
