@@ -3773,3 +3773,25 @@ test "D177 J1: a kit track's clip opens in the piano roll folded to its pads, pa
     const y = P.grid.y + @as(f32, @floatFromInt(f.v.pr.n_rows - 1)) * f.v.pr.key_h - f.v.pr.scroll_y;
     try testing.expect(y >= P.grid.y - 1 and y + f.v.pr.key_h <= P.grid.y + P.grid.h + 1);
 }
+
+test "D177 J2: the File menu: a top-bar list under its button with New, Open, Save, Save As, Save a Copy, Export Audio, Export .als and their shortcuts" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const b = f.v.findNode(.file_button) orelse return error.TestUnexpectedResult;
+    try f.click(.file_button, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .file);
+    try testing.expectEqual(@as(usize, 7), f.v.ctx.n);
+    const want = [_][]const u8{ "New  \u{2318}N", "Open\u{2026}  \u{2318}O", "Save  \u{2318}S", "Save As\u{2026}  \u{21e7}\u{2318}S", "Save a Copy\u{2026}", "Export Audio\u{2026}  \u{21e7}\u{2318}R", "Export .als\u{2026}" };
+    for (want, 0..) |w, k| try testing.expectEqualStrings(w, f.v.ctx.items[k].label[0..f.v.ctx.items[k].len]);
+    try testing.expect(f.v.ctx.x >= b.rect.x - 0.5 and f.v.ctx.y >= b.rect.y + b.rect.h - 0.5); // under its button
+    // Save a Copy → a file request; Export Audio → the D168 sheet
+    @import("ctx_menu.zig").choose(&f.v, 4); // Save a Copy…
+    var saw = false;
+    for (f.v.requests.items) |r| saw = saw or (r == .file_action and r.file_action == .save_copy);
+    try testing.expect(saw);
+    @import("file_menu_ui.zig").act(&f.v, @intFromEnum(@import("file_menu_ui.zig").Act.export_audio));
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+}

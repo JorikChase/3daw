@@ -2299,6 +2299,9 @@ pub const App = struct {
                     .save => .save,
                     .save_as => .save_as,
                     .open => .open_path,
+                    .new => .new_project, // D177 J2: the File menu
+                    .save_copy => .save_copy,
+                    .export_als => .export_als,
                 };
                 try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
             },

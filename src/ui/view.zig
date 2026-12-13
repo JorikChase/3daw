@@ -363,6 +363,8 @@ pub const Target = union(enum) {
     help_backdrop,
     /// D166: the top bar's ? button, a guide card's buttons (guide_ui.Btn) and the card itself.
     help_button,
+    /// D177 J2: the top bar's File menu button.
+    file_button,
     guide_btn: u8,
     guide_card,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
@@ -550,11 +552,11 @@ pub const transport_full_w: f32 = 1180;
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
     if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
-        const x0 = L.top.x + L.lead + 8;
+        const x0 = L.top.x + L.lead + 8 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
         const right = L.top.x + L.top.w;
         return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
     }
-    const x0 = L.top.x + transportEnd(L.top.w) + 140;
+    const x0 = L.top.x + transportEnd(L.top.w) + 140 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
 
@@ -2226,6 +2228,7 @@ pub const View = struct {
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .help_button => guide_ui.pressButton(v), // D166
+            .file_button => @import("file_menu_ui.zig").press(v), // D177 J2
             .guide_btn => |k| guide_ui.button(v, k),
             .guide_card => {},
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
@@ -2545,6 +2548,7 @@ pub const View = struct {
         // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
         if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
+            .n => if (!mods.shift) return v.req(.{ .file_action = .new }), // D177 J2: Live's New Live Set
             .o => if (!mods.shift) return v.req(.{ .file_action = .open }),
             else => {},
         };

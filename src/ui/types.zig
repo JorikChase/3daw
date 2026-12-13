@@ -479,7 +479,8 @@ pub const Request = union(enum) {
     /// D142 Specimen Lab: export (`save`) or import (`open`) a `.specimen.json` (file dialog).
     specimen_file: struct { device: core.Id, op: enum { save, open } },
     /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
-    file_action: enum { save, save_as, open },
+    /// D177 J2: the File menu's (and ⌘N / ⌘O / ⌘S / ⇧⌘S) file actions.
+    file_action: enum { save, save_as, open, new, save_copy, export_als },
     /// D111 ⌘R render dialog.
     render_dialog: RenderDialogReq,
     /// D130: the track header menu's Freeze Track / Unfreeze Track / Flatten (Live's): freeze
