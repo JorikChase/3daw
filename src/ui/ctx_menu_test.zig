@@ -247,7 +247,7 @@ test "D81: right-click on an empty lane opens the arrangement menu; on a clip it
 test "D81: list menu — Add audio track, Customize ▸ Look ▸ Console, Density, Escape walks back" {
     var f = try F.init(testing.allocator, 1);
     defer f.deinit();
-    cm.setStyle(&f.v, .list); // radial is the default (D89)
+    try testing.expectEqual(cm.Style.list, f.v.ctx.pref); // the default (D172)
     try f.frame();
     const pt = f.emptyLane();
     const n0 = f.p.tracks.items.len;
@@ -421,17 +421,29 @@ test "D81: MCP — menu_style op, ctx_menu nodes in ui_get_tree, style kept in p
         has_customize = true;
     };
     try testing.expect(has_customize);
-    // prefs round trip (list, since radial is the default, D89)
-    try av.mcp(&f.v, .{ .op = "menu_style", .name = "list" }, &aw.writer);
+    // prefs round trip (radial, since the list is the default, D172)
+    try av.mcp(&f.v, .{ .op = "menu_style", .name = "radial" }, &aw.writer);
     aw.clearRetainingCapacity();
     try av.writePrefs(&f.v, &aw.writer);
     const src = try testing.allocator.dupeZ(u8, aw.written());
     defer testing.allocator.free(src);
     var g = try F.init(testing.allocator, 1);
     defer g.deinit();
-    try testing.expectEqual(cm.Style.radial, g.v.ctx.style);
-    try testing.expect(av.readPrefs(&g.v, src));
     try testing.expectEqual(cm.Style.list, g.v.ctx.style);
+    try testing.expect(av.readPrefs(&g.v, src));
+    try testing.expectEqual(cm.Style.radial, g.v.ctx.style); // chosen since D172: kept
+    // D172: a file from before D172 saved "radial" because it was the default: it opens as a list
+    const rev = try std.fmt.allocPrint(testing.allocator, ".default_rev = {d}", .{wsp.default_rev});
+    defer testing.allocator.free(rev);
+    const old = try std.mem.replaceOwned(u8, testing.allocator, src, rev, ".default_rev = 122");
+    defer testing.allocator.free(old);
+    try testing.expect(std.mem.indexOf(u8, old, ".default_rev = 122") != null);
+    const oz = try testing.allocator.dupeZ(u8, old);
+    defer testing.allocator.free(oz);
+    var h = try F.init(testing.allocator, 1);
+    defer h.deinit();
+    try testing.expect(av.readPrefs(&h.v, oz));
+    try testing.expectEqual(cm.Style.list, h.v.ctx.style);
 }
 
 // ------------------------------------------------------------------ radial fan-out (docs/ux/radial)

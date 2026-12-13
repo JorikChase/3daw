@@ -606,7 +606,7 @@ test "clip context menu: right-click a clip → colour, split here, warp, rename
     }.go;
     try rclick(&f, 12 * tpq);
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .clip and f.v.ctx.clip == c0);
-    try testing.expectEqual(ctx.Style.radial, f.v.ctx.style); // D89 default
+    try testing.expectEqual(ctx.Style.list, f.v.ctx.style); // D172 default
     try pick(&f, "Colour");
     try pick(&f, "Blue");
     try f.frame();

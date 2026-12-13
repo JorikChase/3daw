@@ -947,7 +947,8 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.list.deinit(v.gpa);
     v.ws.list = fresh;
     v.ws.active = 0;
-    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st| {
+    if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st0| {
+        const st: vw.ctx_menu.Style = if (st0 == .radial and prefs.default_rev < wsp.list_menu_rev) .list else st0; // D172
         v.ctx.pref = st;
         v.ctx.style = st;
     }
@@ -970,7 +971,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     // D122: a file from before the Live default whose active workspace is the old default
     // (3DAW Default, what every install started in) moves to Arrange + Session once; any
     // other saved choice, and every choice saved since, is kept
-    if (prefs.default_rev < wsp.default_rev and cur(v).id.eql(wsp.default_id)) _ = openDefault(v);
+    if (prefs.default_rev < wsp.live_default_rev and cur(v).id.eql(wsp.default_id)) _ = openDefault(v);
     return true;
 }
 
