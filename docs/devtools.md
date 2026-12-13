@@ -95,6 +95,32 @@ screenshot toggle (on by default, D98).
   every minute while offline, and dropped on a 4xx (except 429).
 - `3DAW_TICKETS_URL` / `3DAW_TICKETS_KEY` override the settings (local dev, tests).
 
+## Report an issue from anywhere (D157)
+
+Every right-click menu ends with **Report an issue…**: the panel menus, the lane / selection,
+track, clip, pad and sample-editor menus, the area menu, the EQ band menu and a browser Place's
+menu. A right-click on anything with no menu of its own (a button, empty space) opens a menu
+with only that entry. The top bar's left-click dropdowns (Settings, workspaces) do not have it.
+
+Choosing it opens an inline strip where the menu was (no popup, D112), with the focus in it:
+- a description field (Enter = new line, ⌘↩ = Send, Esc = cancel);
+- the screenshot: **Just this panel** (default: cropped to the bounds of the panel that was
+  right-clicked) or **Whole window**, and the D98 **screenshot** switch (off = none);
+- **Cancel** / **Send**. Nothing leaves before Send, and an empty description is not sent.
+
+Send files the ticket through the same path as Share (scrubbing, the queue, the key, the
+`3DAW_TICKETS_URL` / `3DAW_TICKETS_KEY` overrides). The ticket's `panel` is the panel id
+(`arrangement`, `arrangement/headers`, `browser`, `device_chain/eq` …); `content` adds the menu,
+the panel's bounds, the click point, the window size, the look and the screenshot kind;
+`source` is `"report"` and `screenshot_kind` `panel` / `window` / `none`. The strip is hidden
+while the screenshot is taken. Results (filed / saved for later / refused) show in the strip.
+
+Code: `src/ui/devtools/report.zig` (the strip), `ctx_menu.zig` (`report_label`, `reportAt`,
+`.report_only`), `app/devtools_ctl.zig` (`Origin`, `screenshotFor`). MCP ids: `report`,
+`report.note`, `report.shot.panel`, `report.shot.window`, `report.screenshot`, `report.send`,
+`report.cancel`, `report.status`. User test: `scripts/usertest_report_issue.py` →
+`docs/tests/report-issue/` (against a local fake ticket server).
+
 ## Server (iori repo, branch `claude/3daw-tickets`, not deployed)
 
 - **`api/daw.py`**, mounted in `api/main.py`:

@@ -795,6 +795,8 @@ const W = struct {
             c.automation_lanes += lost;
             try w.line("\"{s}\": {d} automation lanes not exported (only plug-in automation is)", .{ t.name.slice(), lost });
         }
+        // D155: Live's mixer has no stereo width (3DAW-only; Live users put a Utility device in)
+        if (t.width != 1) try w.line("\"{s}\": Width {d:.0}% not exported (Live's mixer has no width)", .{ t.name.slice(), t.width * 100 });
         if (t.modulators.items.len > 0) {
             c.modulators += t.modulators.items.len;
             try w.line("\"{s}\": {d} modulators not exported", .{ t.name.slice(), t.modulators.items.len });
@@ -3005,4 +3007,22 @@ test "D100: Live MIDI effects are kept and go back in front of the instrument" {
     try testing.expectEqual(@as(usize, 1), r2.report.counts.device_automation_kept);
     try testing.expectEqual(@as(usize, 0), r2.report.counts.automated_params);
     try testing.expectEqualStrings("OriginalSimpler", r2.project.tracks.items[0].devices.items[0].plugin.uid.slice());
+}
+
+test "D155: track Width is 3DAW-only: reported as not exported, 100 % says nothing" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Wide") } })).created;
+    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Plain") } });
+    _ = try p.apply(gpa, .{ .set_track_width = .{ .track = t, .width = 1.5 } });
+    var out = try render(gpa, &p, .{});
+    defer gpa.free(out.xml);
+    defer out.report.deinit();
+    var n: usize = 0;
+    for (out.report.lines) |l| if (std.mem.indexOf(u8, l, "Width") != null) {
+        n += 1;
+        try testing.expect(std.mem.indexOf(u8, l, "\"Wide\": Width 150% not exported") != null);
+    };
+    try testing.expectEqual(@as(usize, 1), n);
 }

@@ -79,6 +79,8 @@ pub const Kind = enum(u8) {
     br_cols,
     br_tags,
     br_place,
+    /// D156: how the Plug-Ins category groups (By format / By maker / By type).
+    br_group,
 };
 
 pub const Hit = struct { kind: Kind, id: Id = 0, k: u16 = 0 };
@@ -731,7 +733,7 @@ pub fn retPre(p: *const core.Project, ret: Id) bool {
 /// The items of the choice menu for `kind` (ctx_menu Panel.choice, always a list).
 pub fn buildChoice(v: *View, s: *ctx.State) void {
     switch (v.lv.menu_kind) {
-        .br_cols, .br_tags, .br_place => return @import("live_browser_ui.zig").buildChoice(v, s, v.lv.menu_kind),
+        .br_cols, .br_tags, .br_place, .br_group => return @import("live_browser_ui.zig").buildChoice(v, s, v.lv.menu_kind),
         else => {},
     }
     const p = v.project orelse return;
@@ -801,7 +803,7 @@ pub fn buildChoice(v: *View, s: *ctx.State) void {
 /// A choice menu's item was picked (`k` as built above).
 pub fn choose(v: *View, k: u16) void {
     switch (v.lv.menu_kind) {
-        .br_cols, .br_tags, .br_place => return @import("live_browser_ui.zig").choose(v, v.lv.menu_kind, k),
+        .br_cols, .br_tags, .br_place, .br_group => return @import("live_browser_ui.zig").choose(v, v.lv.menu_kind, k),
         else => {},
     }
     const p = v.project orelse return;
@@ -921,7 +923,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, 
         .grid => _ = vw.arrsel.run(v, if (mods.shift) "grid.narrow" else "grid.widen"),
         .monitor => v.edit(.{ .set_track_monitor = .{ .track = h.id, .monitor = @enumFromInt(@min(h.k, 2)) } }, 0),
         .cue_out => av.say(v, "Cue output: the cue (pre-listen) bus is not in 3DAW yet; it follows Main", .{}),
-        .br_cols, .br_tags, .br_place => {},
+        .br_cols, .br_tags, .br_place, .br_group => {},
         .ret_prepost => {
             const to = !retPre(p, h.id);
             var any = false;
@@ -981,10 +983,10 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             if (d.kind == .loop_start) {
                 const len = d.t1 - d.t0;
                 const s = @max(0, d.t0 + steps * unit);
-                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = s + len } } });
+                v.req(.{ .transport = .{ .set_loop = .{ .start = s, .end = s + len, .coalesce = v.dragKey(62, 0) } } });
             } else {
                 const e_ = @max(d.t0 + unit, d.t1 + steps * unit);
-                v.req(.{ .transport = .{ .set_loop = .{ .start = d.t0, .end = e_ } } });
+                v.req(.{ .transport = .{ .set_loop = .{ .start = d.t0, .end = e_, .coalesce = v.dragKey(62, 1) } } });
             }
         },
         else => {},
@@ -1096,6 +1098,7 @@ const names = std.EnumArray(Kind, []const u8).init(.{
     .br_cols = "Columns",
     .br_tags = "Collections",
     .br_place = "Place",
+    .br_group = "Group plug-ins",
 });
 
 /// Every `live` node drawn this frame, as MCP nodes.

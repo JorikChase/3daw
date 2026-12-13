@@ -1,8 +1,10 @@
 //! D111 render dialog (⌘R / ⌘⇧R): Live's Export Audio options in one compact sheet under the
 //! top bar (D112: as few popup windows as possible; the only other window is the native save
 //! panel). It opens on the current selection (core.render_opts.rangeFor): a time selection's
-//! start and length, else the loop brace when it is on, else the song start to the end marker;
-//! a selection over two or more tracks preselects "Selected Tracks Only".
+//! start and length, else the loop brace when it is on, else the song start to the end marker.
+//! D163 (Live's Export Audio): a Render Range row picks the time selection, the loop brace or the
+//! whole song; Rendered Track picks Main (the default), All Individual Tracks or Selected Tracks
+//! Only (the tracks of the time selection, else the selected track), each track to its own file.
 //!
 //! Export… sends `render_dialog.go`; the app asks where (file_dialog.saveFile), saves the
 //! settings next to the project (render.json) and renders offline on a Long job. The sheet
@@ -36,6 +38,9 @@ pub const State = struct {
     rendering: bool = false,
     /// Where the range came from (shown, and in the MCP tree).
     from: enum { selection, loop, end_marker, song } = .song,
+    /// D163: the ranges the Render Range row offers (null = not available): time selection,
+    /// loop brace (on or off), whole song (to the end marker).
+    ranges: [3]?RO.Range = .{ null, null, null },
 
     pub fn selTracks(st: *const State) []const Id {
         return st.tracks[0..st.n_tracks];
@@ -43,7 +48,7 @@ pub const State = struct {
 };
 
 /// Dialog controls (`Target.render_ctl.ctl`).
-pub const Ctl = enum(u8) { mode, start, len, include_fx, loop, mono, normalize, analysis, rate, pcm, file_type, depth, dither, mp3, export_, cancel, mp3_kbps };
+pub const Ctl = enum(u8) { mode, start, len, include_fx, loop, mono, normalize, analysis, rate, pcm, file_type, depth, dither, mp3, export_, cancel, mp3_kbps, range };
 
 fn songEnd(p: *const core.Project) Tick {
     var e: Tick = 0;
@@ -72,7 +77,10 @@ pub fn open(v: *View, p: *const core.Project) void {
     st.from = if (sel != null) .selection else if (loop != null and loop.?.end > loop.?.start) .loop else if (v.arr.end_marker != null) .end_marker else .song;
     st.start = rg.start;
     st.len = rg.end - rg.start;
-    // the tracks the time selection spans
+    const brace: ?RO.Range = if (v.status.loop_end > v.status.loop_start) .{ .start = v.status.loop_start, .end = v.status.loop_end } else null;
+    st.ranges = .{ sel, brace, RO.rangeFor(null, null, v.arr.end_marker, songEnd(p)) };
+    if (st.ranges[2].?.end <= st.ranges[2].?.start) st.ranges[2] = null;
+    // the selected tracks: those the time selection spans, else the selected track
     st.n_tracks = 0;
     if (sel != null) {
         var list: std.ArrayList(Id) = .empty;
@@ -82,14 +90,30 @@ pub fn open(v: *View, p: *const core.Project) void {
             st.tracks[st.n_tracks] = id;
             st.n_tracks += 1;
         }
-    }
+    } else if (v.sel_track) |id| if (p.trackIndex(id)) |ti| if (p.tracks.items[ti].role != .main) {
+        st.tracks[0] = id;
+        st.n_tracks = 1;
+    };
     applyMode(st);
     v.dialog = .render;
     v.req(.{ .render_dialog = .load }); // the project's saved settings (render.json)
 }
 
+/// D163: Main unless chosen otherwise; Selected Tracks Only needs selected tracks.
 fn applyMode(st: *State) void {
-    if (st.n_tracks >= 2) st.s.mode = .selected else if (st.s.mode == .selected) st.s.mode = .main;
+    if (st.s.mode == .selected and st.n_tracks == 0) st.s.mode = .main;
+}
+
+/// D163: the Render Range row (0 time selection, 1 loop brace, 2 whole song).
+pub fn pickRange(st: *State, which: u8) void {
+    const rg = st.ranges[@min(which, 2)] orelse return;
+    st.start = rg.start;
+    st.len = rg.end - rg.start;
+    st.from = switch (which) {
+        0 => .selection,
+        1 => .loop,
+        else => .song,
+    };
 }
 
 /// The app's answer to `.load`: this project's saved settings (the mode still follows the
@@ -149,6 +173,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
         .dither => s.dither = @enumFromInt(c.val),
         .mp3 => s.mp3 = !s.mp3,
         .mp3_kbps => s.mp3_kbps = RO.mp3_bitrates[@min(c.val, RO.mp3_bitrates.len - 1)],
+        .range => pickRange(st, c.val),
         .export_ => go(v),
         .cancel => if (st.rendering) v.req(.{ .render_dialog = .cancel }) else {
             v.dialog = .none;
@@ -255,7 +280,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .w = .fixed,
             .wv = 540,
             .h = .fixed,
-            .hv = 494,
+            .hv = 517,
             .clip = true,
             // a sheet hanging from the top bar (no separate window)
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 44 }, .z = 20, .capture = true },
@@ -280,6 +305,21 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             chip(v, "mode.main", .mode, 0, "Main", s.mode == .main, true, 56);
             chip(v, "mode.all", .mode, 1, "All Individual Tracks", s.mode == .all, true, 128);
             chip(v, "mode.selected", .mode, 2, if (st.n_tracks > 0) k.fmt("Selected Tracks Only ({d})", .{st.n_tracks}) else "Selected Tracks Only", s.mode == .selected, st.n_tracks > 0, 150);
+            k.end();
+        }
+        // D163 Render Range: the time selection, the loop brace or the whole song
+        {
+            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
+            label(k, t, "Render Range");
+            const is = struct {
+                fn f(x: *const State, i: usize) bool {
+                    const rg = x.ranges[i] orelse return false;
+                    return rg.start == x.start and rg.end == x.start + x.len;
+                }
+            }.f;
+            chip(v, "range.selection", .range, 0, "Time Selection", is(st, 0), st.ranges[0] != null, 104);
+            chip(v, "range.loop", .range, 1, "Loop", is(st, 1) and !is(st, 0), st.ranges[1] != null, 56);
+            chip(v, "range.song", .range, 2, "Whole Song", is(st, 2) and !is(st, 0) and !is(st, 1), st.ranges[2] != null, 88);
             k.end();
         }
         var b1: [32]u8 = undefined;

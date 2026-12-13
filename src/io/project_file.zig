@@ -142,6 +142,7 @@ const TrackJ = struct {
     color: u32 = 0x8f9aa3,
     gain_db: f32 = 0,
     pan: f32 = 0,
+    width: f32 = 1, // D155 (absent in older files: 100 %)
     mute: bool = false,
     solo: bool = false,
     arm: bool = false,
@@ -218,6 +219,10 @@ const FileJ = struct {
     xfade_curve: P.XfadeCurve = .dipless,
     // D117 Live's locators (absent in older files: none)
     locators: []const LocatorJ = &.{},
+    // D162 Live's loop brace and switch (absent in older files: none, off)
+    loop_start: core.Tick = 0,
+    loop_end: core.Tick = 0,
+    loop_on: bool = false,
 };
 const LocatorJ = struct { id: core.Id, tick: core.Tick, name: []const u8 = "" };
 
@@ -361,7 +366,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
         for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
-        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
+        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = t.width, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
@@ -395,7 +400,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     for (p.scenes.items, sc) |*x, *o| o.* = .{ .id = x.id, .name = x.name.slice(), .color = x.color };
     const lj = try a.alloc(LocatorJ, p.locators.items.len);
     for (p.locators.items, lj) |*x, *o| o.* = .{ .id = x.id, .tick = x.tick, .name = x.name.slice() };
-    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj };
+    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj, .loop_start = p.loop_start, .loop_end = p.loop_end, .loop_on = p.loop_on };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
@@ -422,7 +427,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     for (f.media) |m| p.media.appendAssumeCapacity(.{ .id = m.id, .path = core.Name.from(m.path), .sample_rate = m.sample_rate, .channels = m.channels, .frames = m.frames, .bytes = m.bytes, .hash = m.hash });
     try p.tracks.ensureTotalCapacity(gpa, f.tracks.len);
     for (f.tracks) |t| {
-        var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .role = t.role, .parent = t.parent, .xfade = t.xfade, .monitor = t.monitor };
+        var nt: core.Track = .{ .id = t.id, .name = core.Name.from(t.name), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = if (t.width >= 0 and t.width <= 2) t.width else 1, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .role = t.role, .parent = t.parent, .xfade = t.xfade, .monitor = t.monitor };
         for (t.sends[0..@min(t.sends.len, P.max_sends)], 0..) |sd, k| nt.sends[k] = sd;
         p.tracks.appendAssumeCapacity(nt); // owned by p from here (errdefer frees lists)
         const tp = &p.tracks.items[p.tracks.items.len - 1];
@@ -499,6 +504,11 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
     }
     p.launch_quant = if (f.launch_quant == .global) .bar_1 else f.launch_quant;
     p.crossfader = if (f.crossfader >= -1 and f.crossfader <= 1) f.crossfader else 0;
+    if (f.loop_start >= 0 and f.loop_end >= f.loop_start) {
+        p.loop_start = f.loop_start;
+        p.loop_end = f.loop_end;
+        p.loop_on = f.loop_on and f.loop_end > f.loop_start;
+    }
     p.xfade_curve = f.xfade_curve;
     try p.locators.ensureTotalCapacity(gpa, f.locators.len);
     for (f.locators) |x| if (x.tick >= 0) {
@@ -621,6 +631,7 @@ fn demoProject(gpa: std.mem.Allocator) !core.Project {
     const d = (try p.apply(gpa, .{ .add_device = .{ .track = t2, .kind = .eq } })).created;
     _ = try p.apply(gpa, .{ .set_eq_band = .{ .device = d, .band = 3, .value = .{ .on = true, .kind = .high_cut, .freq_hz = 9000, .slope_db = 48 } } });
     _ = try p.apply(gpa, .{ .set_track_pan = .{ .track = t2, .pan = -0.25 } });
+    _ = try p.apply(gpa, .{ .set_track_width = .{ .track = t2, .width = 1.5 } }); // D155
     _ = try p.apply(gpa, .{ .set_track_solo = .{ .track = t2, .on = true } });
     _ = try p.apply(gpa, .{ .set_view_mode = .{ .target = .track, .id = t1, .mode = .spectrogram } });
     _ = try p.apply(gpa, .{ .set_view_mode = .{ .target = .global, .mode = .three_band } });
@@ -643,6 +654,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
         try testing.expectEqualStrings(x.name.slice(), y.name.slice());
         try testing.expectEqual(x.id, y.id);
         try testing.expectEqual(x.pan, y.pan);
+        try testing.expectEqual(x.width, y.width);
         try testing.expectEqual(x.solo, y.solo);
         try testing.expectEqual(x.view_mode, y.view_mode);
         try testing.expectEqual(x.clips.items.len, y.clips.items.len);

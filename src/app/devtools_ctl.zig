@@ -33,6 +33,8 @@ const Call = struct {
 const Send = struct {
     arena: std.heap.ArenaAllocator,
     panel: T.DtPanel,
+    /// D157: a "Report an issue…" ticket (results go to the report strip).
+    report: bool = false,
     url: []const u8,
     key: []const u8,
     body: []const u8,
@@ -168,7 +170,8 @@ pub fn request(app: *App, r: T.Request) !void {
     switch (r) {
         .dt_call => |c| try queueCall(app, c.tool, c.args_json),
         .dt_theme => |t| try theme(app, t.json, t.save),
-        .dt_share => |x| try share(app, x.panel, x.note, x.content, x.screenshot),
+        .dt_share => |x| try share(app, .{ .panel = x.panel }, x.note, x.content, if (x.screenshot) .window else .none),
+        .dt_report => |x| try share(app, .{ .report = .{ .id = x.panel, .crop = .{ .x = x.crop[0], .y = x.crop[1], .w = x.crop[2], .h = x.crop[3] } } }, x.note, x.content, x.shot),
         .dt_open_source => |o| openSource(app, o.file, o.line),
         else => {},
     }
@@ -320,18 +323,61 @@ fn which(app: *App, name: []const u8) bool {
 
 // ------------------------------------------------------------------ tickets
 
-fn share(app: *App, panel: T.DtPanel, note: []const u8, content: []const u8, with_shot: bool) !void {
-    const s = &app.dt;
+/// Where a ticket comes from: a devtools panel's Share strip, or (D157) a report on any panel
+/// (its id, and its bounds for a "Just this panel" screenshot).
+const Origin = union(enum) {
+    panel: T.DtPanel,
+    report: struct { id: []const u8, crop: ui.draw.Rect = .{} },
+
+    fn result(o: Origin, v: *ui.view.View, ok: bool, msg: []const u8) void {
+        switch (o) {
+            .panel => |p| dt.shareResult(v, p, ok, msg),
+            .report => dt.report.result(v, ok, msg),
+        }
+    }
+};
+
+/// The screenshot for a ticket: the window as it is now, or (D157) cropped to the reported
+/// panel; the report strip is hidden while it is taken (it is not what went wrong).
+fn screenshotFor(app: *App, a: std.mem.Allocator, origin: Origin, shot: T.ReportShot) ![]u8 {
+    const w = app.win orelse return error.Unsupported;
     const vw = viewOf(app);
+    if (vw) |v| v.dt.report.hide = true;
+    defer if (vw) |v| {
+        v.dt.report.hide = false;
+    };
+    app.uiStep();
+    const crop: ?ui.draw.Rect = switch (origin) {
+        .report => |r| if (shot == .panel and r.crop.w >= 1 and r.crop.h >= 1) r.crop else null,
+        .panel => null,
+    };
+    return w.screenshot(a, crop);
+}
+
+fn share(app: *App, origin_in: Origin, note_in: []const u8, content_in: []const u8, shot: T.ReportShot) !void {
+    // the request's strings live in the view's frame arena, which the screenshot's UI step
+    // recycles: copy them first
     var ar = std.heap.ArenaAllocator.init(app.gpa);
     defer ar.deinit();
     const a = ar.allocator();
+    const note = try a.dupe(u8, note_in);
+    const content = try a.dupe(u8, content_in);
+    const origin: Origin = switch (origin_in) {
+        .panel => origin_in,
+        .report => |r| .{ .report = .{ .id = try a.dupe(u8, r.id), .crop = r.crop } },
+    };
+    const panel: T.DtPanel = switch (origin) {
+        .panel => |p| p,
+        .report => .inspector, // unused for reports (results go to the strip)
+    };
+    const s = &app.dt;
+    const vw = viewOf(app);
     const w_ = who();
     const note_s = try scrub.scrub(a, note, w_);
     const content_s = try scrub.scrub(a, content, w_);
     // screenshot of the frame as it is now (the panel included), 1x, deflated
     var shot_b64: ?[]const u8 = null;
-    if (!with_shot) {} else if (app.screenshot(a, null)) |png| {
+    if (shot == .none) {} else if (screenshotFor(app, a, origin, shot)) |png| {
         if (ticket_png.forTicket(a, png, 1600)) |small| {
             const enc = std.base64.standard.Encoder;
             const out = try a.alloc(u8, enc.calcSize(small.len));
@@ -344,8 +390,14 @@ fn share(app: *App, panel: T.DtPanel, note: []const u8, content: []const u8, wit
     const git = if (std.mem.indexOfScalar(u8, bid, '-')) |i| bid[0..i] else bid;
     var body: Io.Writer.Allocating = .init(a);
     var js: std.json.Stringify = .{ .writer = &body.writer };
+    const panel_name = switch (origin) {
+        .panel => @tagName(panel),
+        .report => |r| r.id,
+    };
     try js.write(.{
-        .panel = @tagName(panel),
+        .panel = panel_name,
+        .source = if (origin == .report) "report" else "share",
+        .screenshot_kind = @tagName(shot),
         .note = note_s,
         .content = content_s,
         .app_version = bid,
@@ -355,17 +407,19 @@ fn share(app: *App, panel: T.DtPanel, note: []const u8, content: []const u8, wit
         .screenshot_png = shot_b64,
     });
     // queue first: nothing is lost if the app quits or the network is down
-    const qname = try std.fmt.allocPrint(a, "{d}-{s}.json", .{ @as(u64, @intCast(@max(0, @divTrunc(Io.Timestamp.now(app.io, .real).toNanoseconds(), 1000)))), @tagName(panel) });
+    const qname = try std.fmt.allocPrint(a, "{d}-{s}.json", .{ @as(u64, @intCast(@max(0, @divTrunc(Io.Timestamp.now(app.io, .real).toNanoseconds(), 1000)))), if (origin == .report) "report" else @tagName(panel) });
     const qpath = queueWrite(app, qname, body.written());
     if (s.key_len == 0) {
-        if (vw) |v| dt.shareResult(v, panel, false, "Saved, not sent: no ticket key yet. Run tickets_config key=… in the Command line.");
+        if (vw) |v| origin.result(v, false, "Saved, not sent: no ticket key yet. Run tickets_config key=… in the Command line.");
+        if (qpath) |q| app.gpa.free(q);
         return;
     }
     if (s.send != null) {
-        if (vw) |v| dt.shareResult(v, panel, true, "Queued: another ticket is still sending; this one follows.");
+        if (vw) |v| origin.result(v, true, "Queued: another ticket is still sending; this one follows.");
+        if (qpath) |q| app.gpa.free(q);
         return;
     }
-    try startSend(app, panel, body.written(), qpath);
+    try startSend(app, panel, origin == .report, body.written(), qpath);
 }
 
 fn queueDir(app: *App, buf: []u8) ?[]const u8 {
@@ -382,10 +436,10 @@ fn queueWrite(app: *App, name: []const u8, data: []const u8) ?[]const u8 {
     return app.gpa.dupe(u8, p) catch null;
 }
 
-fn startSend(app: *App, panel: T.DtPanel, body: []const u8, queued: ?[]const u8) !void {
+fn startSend(app: *App, panel: T.DtPanel, report: bool, body: []const u8, queued: ?[]const u8) !void {
     const s = &app.dt;
     const t = try app.gpa.create(Send);
-    t.* = .{ .arena = std.heap.ArenaAllocator.init(app.gpa), .panel = panel, .url = "", .key = "", .body = "", .queued = null };
+    t.* = .{ .arena = std.heap.ArenaAllocator.init(app.gpa), .panel = panel, .report = report, .url = "", .key = "", .body = "", .queued = null };
     const a = t.arena.allocator();
     t.url = try std.fmt.allocPrint(a, "{s}/3daw/tickets", .{std.mem.trimEnd(u8, s.url[0..s.url_len], "/")});
     t.key = try a.dupe(u8, s.key[0..s.key_len]);
@@ -435,8 +489,8 @@ fn pollSend(app: *App) void {
                 id = x.integer;
             };
         } else |_| {}
-        log.line("info", "devtools: ticket #{d} filed ({s})", .{ id, @tagName(t.panel) });
-        if (vw) |v| dt.shareResult(v, t.panel, true, std.fmt.bufPrint(&b, "Ticket #{d} filed: dash.3die.fr/3daw/#ticket-{d}", .{ id, id }) catch "Ticket filed");
+        log.line("info", "devtools: ticket #{d} filed ({s})", .{ id, if (t.report) "report" else @tagName(t.panel) });
+        if (vw) |v| result(v, t, true, std.fmt.bufPrint(&b, "Ticket #{d} filed: dash.3die.fr/3daw/#ticket-{d}", .{ id, id }) catch "Ticket filed");
         return;
     }
     // 4xx (except 429): the ticket itself is wrong; drop it so it does not retry forever
@@ -446,8 +500,12 @@ fn pollSend(app: *App) void {
     }
     const why = if (t.err) |e| @errorName(e) else std.fmt.bufPrint(b[100..], "HTTP {d} {s}", .{ t.status, t.resp[0..@min(t.resp.len, 60)] }) catch "HTTP error";
     log.line("warning", "devtools: ticket not sent: {s}", .{why});
-    if (vw) |v| dt.shareResult(v, t.panel, false, std.fmt.bufPrint(b[0..100], "{s}: {s}", .{ if (permanent) "Refused" else "Saved, will retry", why }) catch "Not sent");
+    if (vw) |v| result(v, t, false, std.fmt.bufPrint(b[0..100], "{s}: {s}", .{ if (permanent) "Refused" else "Saved, will retry", why }) catch "Not sent");
     s.next_retry_ns = nowNs(app) + 60 * std.time.ns_per_s;
+}
+
+fn result(v: *ui.view.View, t: *const Send, ok: bool, msg: []const u8) void {
+    if (t.report) dt.report.result(v, ok, msg) else dt.shareResult(v, t.panel, ok, msg);
 }
 
 /// Oldest queued ticket, sent when nothing else is sending (once a minute).
@@ -478,7 +536,7 @@ fn retryQueue(app: *App) void {
     const body = Io.Dir.cwd().readFileAlloc(app.io, p, app.gpa, .limited(16 << 20)) catch return;
     defer app.gpa.free(body);
     const panel: T.DtPanel = if (std.mem.indexOf(u8, name, "cmdline") != null) .cmdline else if (std.mem.indexOf(u8, name, "syslog") != null) .syslog else .inspector;
-    startSend(app, panel, body, app.gpa.dupe(u8, p) catch null) catch {};
+    startSend(app, panel, std.mem.indexOf(u8, name, "report") != null, body, app.gpa.dupe(u8, p) catch null) catch {};
 }
 
 // ------------------------------------------------------------------ per frame

@@ -176,6 +176,18 @@ fn hasFeature(d: *const k.PluginDescriptor, f: []const u8) bool {
     return false;
 }
 
+/// D156: the descriptor's features, `|`-joined ("audio-effect|equalizer|stereo").
+fn features(a: std.mem.Allocator, d: *const k.PluginDescriptor) ![]const u8 {
+    const feats = d.features orelse return "";
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (feats[i]) |s| : (i += 1) {
+        if (i > 0) try out.append(a, '|');
+        try out.appendSlice(a, std.mem.span(s));
+    }
+    return out.items;
+}
+
 /// Every plugin class in a .clap bundle. Creates each plugin briefly to read its audio ports,
 /// so call it in the scanner child. Strings are allocated in `arena`.
 /// Plugins in a CLAP bundle. `instantiate` = also create each plugin once for its port counts
@@ -195,6 +207,7 @@ pub fn list(arena: std.mem.Allocator, path: []const u8, out: *std.ArrayList(T.In
             .vendor = try arena.dupe(u8, if (d.vendor) |v| std.mem.span(v) else ""),
             .version = try arena.dupe(u8, if (d.version) |v| std.mem.span(v) else ""),
             .is_instrument = hasFeature(d, "instrument"),
+            .category = try features(arena, d), // D156
             .path = try arena.dupe(u8, path),
             .mtime = sys.mtime(path),
             .probed = instantiate,

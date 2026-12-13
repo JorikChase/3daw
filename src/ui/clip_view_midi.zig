@@ -688,7 +688,7 @@ fn nextCtl(v: *View, tr: *const core.Track, back: bool) void {
             };
             s.cc = cc_common[if (back) (i + cc_common.len - 1) % cc_common.len else (i + 1) % cc_common.len];
         },
-        .mixer => s.param.param = if (s.param.param == P.params.track_gain) P.params.track_pan else P.params.track_gain,
+        .mixer => s.param.param = if (s.param.param == P.params.track_gain) P.params.track_pan else if (s.param.param == P.params.track_pan) P.params.track_width else P.params.track_gain,
         .device => |i| {
             const dv = &tr.devices.items[i];
             s.param.param = nextParam(v, dv, s.param.param) orelse nextParam(v, dv, null) orelse 0;

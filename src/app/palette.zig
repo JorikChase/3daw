@@ -443,7 +443,9 @@ pub const Palette = struct {
                     .clap => "CLAP",
                     .live => "Live",
                 };
-                sink.add(.{ .section = .plugin, .key = i, .title = info.name, .detail = std.fmt.allocPrint(a, "{s} · {s}", .{ info.vendor, fmt_name }) catch "", .score = score(text, info.name) });
+                // D156: maker · format · type · subcategory (the browser groups by any of them)
+                const cls = @import("plugins").types.classify(info);
+                sink.add(.{ .section = .plugin, .key = i, .title = info.name, .detail = std.fmt.allocPrint(a, "{s} · {s} · {s} · {s}", .{ info.vendor, fmt_name, cls.kind.label(), cls.sub }) catch "", .score = score(text, info.name) });
             }
         }
         if (want(scope, .track)) for (app.project.tracks.items) |*t| {

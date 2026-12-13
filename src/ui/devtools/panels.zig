@@ -18,13 +18,14 @@ pub const cmdline = @import("cmdline.zig");
 pub const logfilter = @import("logfilter.zig");
 pub const srcmap = @import("srcmap.zig");
 pub const scrub = @import("scrub.zig");
+pub const report = @import("report.zig"); // D157
 
 const View = vw.View;
 const Rect = draw.Rect;
 
 pub const Panel = T.DtPanel;
 
-pub const Field = enum(u8) { none, cmd, log_search, note_inspector, note_cmd, note_log, token };
+pub const Field = enum(u8) { none, cmd, log_search, note_inspector, note_cmd, note_log, token, report };
 
 pub const Btn = enum(u8) {
     pick,
@@ -53,6 +54,12 @@ pub const Btn = enum(u8) {
     shot_log,
     tab_element,
     tab_tokens,
+    // D157 report strip
+    rep_panel,
+    rep_window,
+    rep_shot,
+    rep_send,
+    rep_cancel,
 };
 
 pub fn Buf(comptime n: usize) type {
@@ -153,6 +160,8 @@ pub const State = struct {
     filter_cat: ?logfilter.Category = null,
     // share strips
     share: [3]ShareState = [_]ShareState{.{}} ** 3,
+    /// D157: the "Report an issue…" strip.
+    report: report.State = .{},
 };
 
 fn st(v: *View) *State {
@@ -213,6 +222,7 @@ pub fn text(v: *View, str: []const u8) void {
         .note_cmd => s.share[1].note.append(str),
         .note_log => s.share[2].note.append(str),
         .token => s.tok_edit.append(str),
+        .report => s.report.note.append(str),
     }
 }
 
@@ -220,6 +230,7 @@ pub fn text(v: *View, str: []const u8) void {
 pub fn key(v: *View, k: T.Key, mods: T.Mods) bool {
     const s = st(v);
     if (k == .escape) {
+        if (s.focus == .report) report.close(v); // D157: Esc cancels the report
         s.focus = .none;
         if (s.picking) s.picking = false;
         return true;
@@ -240,6 +251,11 @@ pub fn key(v: *View, k: T.Key, mods: T.Mods) bool {
         .token => switch (k) {
             .enter => applyTokenEdit(v),
             .backspace, .delete => s.tok_edit.back(mods.cmd),
+            else => {},
+        },
+        .report => switch (k) {
+            .enter => if (mods.cmd) report.send(v) else text(v, "\n"),
+            .backspace, .delete => s.report.note.back(mods.cmd),
             else => {},
         },
         else => switch (k) {
@@ -497,6 +513,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             .cat_dropout => s.filter_cat = .dropout,
             .cat_timing => s.filter_cat = .timing,
             .cat_plugin => s.filter_cat = .plugin,
+            .rep_panel, .rep_window, .rep_shot, .rep_send, .rep_cancel => |rb| report.button(v, rb),
         },
         else => {},
     }
@@ -629,6 +646,7 @@ fn fieldText(v: *const View, f: Field) []const u8 {
         .note_cmd => s.share[1].note.s(),
         .note_log => s.share[2].note.s(),
         .token => s.tok_edit.s(),
+        .report => s.report.note.s(),
     };
 }
 

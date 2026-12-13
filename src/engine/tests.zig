@@ -2417,6 +2417,81 @@ test "D75 session: a MIDI session clip plays the test synth from its slot, loope
     try testing.expect(peakDiff(.{ l[0..96_000], r[0..96_000] }, .{ l[96_000..], r[96_000..] }) < 1e-6); // second pass
 }
 
+// D155: track stereo Width (mid/side at the fader): 0 % = mono, 100 % = untouched (bit-exact),
+// 200 % = side doubled; automated width is the same realtime (odd blocks) and offline.
+test "D155 track width: mono, unity bit-exact, wide, automated realtime == offline" {
+    const n = 48_000;
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    {
+        const ch = try gpa.alloc([]f32, 2);
+        ch[0] = try signal(n, 48_000, 110, 2500, 7);
+        ch[1] = try signal(n, 48_000, 330, 700, 8);
+        _ = try store.put(1, 48_000, ch);
+    }
+    _ = try p.addMedia(gpa, "media/0001-w.wav", 48_000, 2, n);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("W") } })).created;
+    _ = try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = 0, .length = q(1.5) } });
+    const ref = try engine.renderToBuffers(gpa, &p, &store, .{});
+    defer for (ref) |c| gpa.free(c);
+    // 100 % (explicitly set) is the same samples
+    _ = try p.apply(gpa, .{ .set_track_width = .{ .track = t, .width = 1 } });
+    {
+        const o = try engine.renderToBuffers(gpa, &p, &store, .{});
+        defer for (o) |c| gpa.free(c);
+        try testing.expectEqualSlices(f32, ref[0], o[0]);
+        try testing.expectEqualSlices(f32, ref[1], o[1]);
+    }
+    // 0 % = mono: L == R == (L + R) / 2 of the reference
+    _ = try p.apply(gpa, .{ .set_track_width = .{ .track = t, .width = 0 } });
+    {
+        const o = try engine.renderToBuffers(gpa, &p, &store, .{});
+        defer for (o) |c| gpa.free(c);
+        try testing.expectEqualSlices(f32, o[0], o[1]);
+        for (0..ref[0].len) |i| try testing.expectApproxEqAbs((ref[0][i] + ref[1][i]) / 2, o[0][i], 1e-6);
+    }
+    // 200 %: mid kept, side doubled
+    _ = try p.apply(gpa, .{ .set_track_width = .{ .track = t, .width = 2 } });
+    {
+        const o = try engine.renderToBuffers(gpa, &p, &store, .{});
+        defer for (o) |c| gpa.free(c);
+        for (0..ref[0].len) |i| {
+            try testing.expectApproxEqAbs(ref[0][i] + ref[1][i], o[0][i] + o[1][i], 1e-5);
+            try testing.expectApproxEqAbs(2 * (ref[0][i] - ref[1][i]), o[0][i] - o[1][i], 1e-5);
+        }
+    }
+    // automated: 0 % → 200 % over a quarter; realtime (odd block sizes) == offline, bit-exact
+    _ = try p.apply(gpa, .{ .set_track_width = .{ .track = t, .width = 1 } });
+    const al = (try p.apply(gpa, .{ .add_auto_lane = .{ .track = t, .addr = .{ .owner = t, .param = core.project.params.track_width } } })).created;
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = al, .tick = 0, .value = 0 } });
+    _ = try p.apply(gpa, .{ .add_auto_point = .{ .lane = al, .tick = q(1), .value = 1 } });
+    const off = try engine.renderToBuffers(gpa, &p, &store, .{});
+    defer for (off) |c| gpa.free(c);
+    try testing.expectApproxEqAbs(off[0][10], off[1][10], 1e-3); // starts (nearly) mono: the ramp from 0 %
+    try testing.expect(@abs(off[0][30000] - off[1][30000]) > 0.1); // wide after it
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&p, &store);
+    try e.transport(.play);
+    const len = off[0].len;
+    const rl = try gpa.alloc(f32, len);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, len);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < len) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], len - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+    try testing.expectEqualSlices(f32, off[1], rr);
+}
+
 // Perf pass (docs/perf/2026-12.md): realtime tripwire. Runs only under `zig build test-rt` (the
 // rtcheck interposer is loaded); elsewhere it skips.
 test "rt tripwire: catches a malloc in a cycle; a heavy song through processCycle makes none" {

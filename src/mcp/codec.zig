@@ -453,6 +453,7 @@ fn fieldDescription(comptime name: []const u8) ?[]const u8 {
         .{ "media", "Media id (from media_import)." },
         .{ "db", "Gain in dB, -150..24." },
         .{ "pan", "Pan, -1 (left) .. 1 (right)." },
+        .{ "width", "Stereo width 0..2: 0 = mono, 1 = 100 % (unchanged), 2 = 200 %." },
         .{ "color", "0xRRGGBB as an integer." },
         .{ "index", "Position in the list; omitted = append." },
         .{ "band", "EQ band index, 0..23." },
@@ -843,7 +844,7 @@ test "M2 command tool names" {
     inline for (want) |w| try testing.expectEqualStrings(w[1], commandToolName(w[0]));
     // no M2 command falls back to the catch-all project_ namespace except project-wide ones
     for (command_tools) |t| if (std.mem.startsWith(u8, t.tool, "project_")) {
-        try testing.expect(std.mem.eql(u8, t.field, "set_tempo") or std.mem.eql(u8, t.field, "set_view_mode") or std.mem.eql(u8, t.field, "set_signature")); // D117: the time signature is project-wide too
+        try testing.expect(std.mem.eql(u8, t.field, "set_tempo") or std.mem.eql(u8, t.field, "set_view_mode") or std.mem.eql(u8, t.field, "set_signature") or std.mem.eql(u8, t.field, "set_loop")); // D117: the time signature is project-wide too; D162: so is the loop brace
     };
 }
 

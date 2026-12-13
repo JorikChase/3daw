@@ -573,6 +573,7 @@ fn hostDevtools(_: *anyopaque, r: ui.Request) anyerror!void {
     switch (r) {
         .dt_call => ui.view.devtools.cmdOutput(v, "  not in the web build yet: run tools against the desktop app"),
         .dt_share => |x| ui.view.devtools.shareResult(v, x.panel, false, "Tickets are not in the web build yet (use the desktop app)."),
+        .dt_report => ui.view.devtools.report.result(v, false, "Tickets are not in the web build yet (use the desktop app)."),
         .dt_theme, .dt_open_source => {},
         else => {},
     }

@@ -286,7 +286,7 @@ pub const Core = struct {
             .automation_record => |x| c.autoRecord(x.on, if (c.rec.mode == .latch) .latch else .touch),
             .save_panel, .pattern_file, .dock_editor, .plugin_param, .open_plugin_editor, .rack_pick, .rack_item, .browser_add_folder, .inst_preset, .specimen_file, .file_action, .render_dialog, .track_render, .recovery, .missing_media, .history => try h.vt.plugin(h.ctx, r),
             .share, .join, .leave_session, .chat_send, .notes_set, .chat_seen, .go_offline => try h.vt.collab(h.ctx, r),
-            .dt_call, .dt_theme, .dt_share, .dt_open_source => try h.vt.devtools(h.ctx, r),
+            .dt_call, .dt_theme, .dt_share, .dt_report, .dt_open_source => try h.vt.devtools(h.ctx, r),
         }
     }
 
@@ -496,13 +496,15 @@ pub const Core = struct {
             .locate => |tick| try e.transport(.{ .locate = tick }),
             .toggle_play => try e.transport(if (e.snapshot().playing) .stop else .play),
             .toggle_loop => {
+                c.syncLoop();
                 if (!c.loop.on and c.loop.end <= c.loop.start) {
-                    c.loop.start = 0;
-                    c.loop.end = core.time.bars(4, c.project.beats_per_bar);
-                }
-                try c.setLoop(!c.loop.on, null, null);
+                    try c.setLoopKeyed(true, 0, core.time.bars(4, c.project.beats_per_bar), 0);
+                } else try c.setLoop(!c.loop.on, null, null);
             },
-            .set_loop => |l| try c.setLoop(c.loop.on, l.start, l.end),
+            .set_loop => |l| {
+                c.syncLoop();
+                try c.setLoopKeyed(l.on orelse c.loop.on, l.start, l.end, l.coalesce);
+            },
             .metronome => |on| c.setMetronome(on orelse !c.metro_on, null),
             .metronome_level => |db| c.setMetronome(c.metro_on, db),
             .punch_in => |on| try c.setPunch(on orelse !c.punch_in, c.punch_out),
@@ -532,11 +534,8 @@ pub const Core = struct {
     /// Live's punch switches; the brace (`loop`) is the range. A switch turned on with no
     /// brace gets the default 4-bar one, as the Loop switch does.
     pub fn setPunch(c: *Core, in: bool, out: bool) !void {
-        if ((in or out) and c.loop.end <= c.loop.start) {
-            c.loop.start = 0;
-            c.loop.end = core.time.bars(4, c.project.beats_per_bar);
-            try c.eng.transport(.{ .set_loop = c.loop });
-        }
+        c.syncLoop();
+        if ((in or out) and c.loop.end <= c.loop.start) try c.setLoop(c.loop.on, 0, core.time.bars(4, c.project.beats_per_bar));
         c.punch_in = in;
         c.punch_out = out;
         try c.eng.transport(.{ .set_punch = .{ .in = in, .out = out } });
@@ -652,12 +651,27 @@ pub const Core = struct {
         c.say(.info, "Metronome {s} ({d:.0} dB)", .{ if (on) "on" else "off", c.metro_db });
     }
 
+    /// D162: the loop brace and switch are song state (`Project.loop_*`, one undo step each:
+    /// `set_loop`); `c.loop` mirrors them for the engine and the transport.
     pub fn setLoop(c: *Core, on: bool, start: ?core.Tick, end: ?core.Tick) !void {
-        c.loop.on = on;
-        if (start) |s| c.loop.start = s;
-        if (end) |x| c.loop.end = x;
-        if (c.loop.on and c.loop.end <= c.loop.start) return error.BadValue;
-        try c.eng.transport(.{ .set_loop = c.loop });
+        c.syncLoop();
+        return c.setLoopKeyed(on, start orelse c.loop.start, end orelse c.loop.end, 0);
+    }
+
+    fn setLoopKeyed(c: *Core, on: bool, start: core.Tick, end: core.Tick, coalesce: u64) !void {
+        if (start < 0 or end < start or (on and end <= start)) return error.BadValue;
+        if (on == c.project.loop_on and start == c.project.loop_start and end == c.project.loop_end) return;
+        _ = try c.apply(.{ .set_loop = .{ .start = start, .end = end, .on = on } }, coalesce);
+        c.syncLoop();
+    }
+
+    /// The engine's loop follows the project's (after an edit, undo, redo, a peer's change or
+    /// opening a project). Cheap: called for every status.
+    pub fn syncLoop(c: *Core) void {
+        const want: engine.render.Loop = .{ .on = c.project.loop_on, .start = c.project.loop_start, .end = c.project.loop_end };
+        if (std.meta.eql(want, c.loop)) return;
+        c.loop = want;
+        c.eng.transport(.{ .set_loop = c.loop }) catch |e| std.log.warn("loop: {t}", .{e});
     }
 
     fn sessionRequest(c: *Core, sr: T.SessionReq) !void {
@@ -1002,6 +1016,7 @@ pub const Core = struct {
 
     /// The UI status for this frame; `message` / `severity` are the shell's status line.
     pub fn status(c: *Core, message: []const u8, severity: T.Severity) T.Status {
+        c.syncLoop();
         const s = c.eng.snapshot();
         const tracks = c.project.tracks.items;
         c.ui_meters.resize(c.gpa, tracks.len) catch c.ui_meters.clearRetainingCapacity();
@@ -1063,6 +1078,7 @@ pub const Core = struct {
             return switch (addr.param) {
                 P.params.track_gain => A.fromReal(.gain_db, t.gain_db),
                 P.params.track_pan => A.fromReal(.pan, t.pan),
+                P.params.track_width => A.fromReal(.width, t.width),
                 else => null,
             };
         }
@@ -1222,6 +1238,7 @@ pub const Core = struct {
         if (c.project.trackIndex(addr.owner) != null) return switch (addr.param) {
             P.params.track_gain => .{ .name = "Gain", .unit = "dB", .default = engine.automation.fromReal(.gain_db, 0) },
             P.params.track_pan => .{ .name = "Pan", .default = 0.5 },
+            P.params.track_width => .{ .name = "Width", .unit = "%", .default = 0.5 },
             else => null,
         };
         const loc = c.project.findDevice(addr.owner) orelse return null;
@@ -1256,6 +1273,7 @@ pub const Core = struct {
         if (c.project.trackIndex(addr.owner) != null) {
             return switch (addr.param) {
                 P.params.track_gain => if (value <= 0) "-inf dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{A.toReal(.gain_db, value)}) catch "",
+                P.params.track_width => std.fmt.bufPrint(buf, "{d:.0} %", .{A.toReal(.width, value) * 100}) catch "",
                 else => std.fmt.bufPrint(buf, "{d:.2}", .{A.toReal(.pan, value)}) catch "",
             };
         }
