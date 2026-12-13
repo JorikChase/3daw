@@ -67,6 +67,8 @@ pub const Panel = enum {
     choice,
     /// D157: a right-click on something with no menu of its own: only "Report an issue…".
     report_only,
+    /// D166: the top bar's ? menu (Report a problem, the guides; always a list).
+    help,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -92,6 +94,7 @@ pub const Panel = enum {
             .sample => "Sample editor",
             .choice => "Choose",
             .report_only => "Report",
+            .help => "Help",
         };
     }
 };
@@ -180,6 +183,8 @@ pub const Act = union(enum) {
     plug_group: u8,
     /// D157: open the inline report strip for the panel the menu was opened on.
     report,
+    /// D166: a ? menu entry (guide_ui.menuAct).
+    help: u8,
 };
 
 pub const Item = struct {
@@ -356,7 +361,7 @@ fn ownRightClick(t: vw.Target) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
+    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice or panel == .help) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -377,7 +382,7 @@ fn build(v: *View) void {
 fn addReport(v: *View) void {
     const s = &v.ctx;
     switch (s.panel) {
-        .settings, .layouts => return,
+        .settings, .layouts, .help => return,
         .choice => if (v.lv.menu_kind != .br_place) return,
         else => {},
     }
@@ -392,6 +397,7 @@ fn buildItems(v: *View) void {
     if (s.panel == .report_only) return; // D157: only the Report entry
     if (s.panel == .settings) return buildSettings(v);
     if (s.panel == .layouts) return sm.buildLayouts(v, s);
+    if (s.panel == .help) return @import("guide_ui.zig").buildMenu(v, s);
     if (s.panel == .clip) return buildClip(v);
     if (s.panel == .pad) return buildPad(v);
     if (s.panel == .sample) return buildSample(v);
@@ -651,6 +657,7 @@ fn run(v: *View, a: Act) void {
         .live => |k| @import("live_ui.zig").choose(v, k),
         .plug_group => |k| @import("live_browser_ui.zig").setPlugGroup(v, @enumFromInt(@min(k, 2))),
         .report => openReport(v),
+        .help => |k| @import("guide_ui.zig").menuAct(v, k),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),

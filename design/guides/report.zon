@@ -1,0 +1,60 @@
+// D166 guide: reporting a problem (D157, D166). Schema: src/ui/guide_ui.zig `Guide`.
+.{
+    .format = "3daw-guide",
+    .version = 1,
+    .id = "report",
+    .title = "Report a problem",
+    .menu = "Report a problem",
+    .about = "Send us what went wrong, with a screenshot of the panel or the window.",
+    .order = 4,
+    .steps = .{
+        .{
+            .target = "transport.help",
+            .say = "Click ? in the top bar.",
+            .done = .{ .{ .node = "ctx_menu.item*|Report a problem" } },
+            .show = .{ .{ .click = "transport.help" } },
+        },
+        .{
+            .target = "ctx_menu.item*|Report a problem",
+            .say = "Choose Report a problem….",
+            .done = .{ .{ .node = "report" } },
+            .show = .{ .{ .click = "ctx_menu.item*|Report a problem" } },
+        },
+        .{
+            .target = "report.note",
+            .say = "Say what went wrong; one line is enough.",
+            .done = .{ .{ .changes = "report.note" } },
+            .show = .{ .{ .click = "report.note" }, .{ .text = "Guide practice: nothing is wrong." } },
+        },
+        .{
+            .target = "report.shot.panel",
+            .say = "Pick the screenshot: this panel, the whole window, or none.",
+            .done = .{ .{ .click = "report.shot.*" }, .{ .click = "report.screenshot" } },
+            .show = .{ .{ .click = "report.shot.window" } },
+        },
+        .{
+            .target = "report.send",
+            .say = "Click Send. Nothing leaves before this; your user name is removed first.",
+            .done = .{ .{ .click = "report.send" }, .{ .key = "cmd+return" } },
+            .show = .{ .{ .click = "report.send" } },
+        },
+        .{
+            .target = "report.cancel",
+            .say = "Close the strip.",
+            .done = .{ .{ .gone = "report" } },
+            .show = .{ .{ .click = "report.cancel" } },
+        },
+        .{
+            .target = "arrangement",
+            .say = "Right-clicking anywhere also offers Report an issue… for that panel.",
+            .done = .{ .{ .node = "ctx_menu.item*|Report an issue" } },
+            .show = .{ .{ .rclick = "arrangement.time_ruler" } },
+        },
+        .{
+            .target = "",
+            .say = "Press Esc to close the menu.",
+            .done = .{ .{ .gone = "ctx_menu" } },
+            .show = .{ .{ .key = "esc" } },
+        },
+    },
+}

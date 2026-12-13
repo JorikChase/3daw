@@ -18,3 +18,4 @@ area.channel_rack 250 78 680 290
 transport.collab 2168 8 56 24
 transport.settings 2230 8 30 24
 transport.layouts 2264 8 30 24
+transport.help 2298 8 30 24

@@ -1,0 +1,62 @@
+// D166 guide: Specimen / Alchemy, what is merged today (the Organism and the Specimen Lab's
+// entry). The Specimen Lab is being redesigned (D158, D164): this guide uses only stable ids
+// (area / organism.act / lab, lab.add). Schema: src/ui/guide_ui.zig `Guide`.
+.{
+    .format = "3daw-guide",
+    .version = 1,
+    .id = "specimen",
+    .title = "Grow a sound: Specimen and Alchemy",
+    .menu = "Grow a sound (Specimen)",
+    .about = "Breed a sound from the selected instrument in Alien Studio, then open the Specimen Lab.",
+    .order = 2,
+    .steps = .{
+        .{
+            .target = "transport.layouts",
+            .say = "Open the workspace menu (the grid button).",
+            .done = .{ .{ .node = "ctx_menu.item*|Alien Studio" } },
+            .show = .{ .{ .click = "transport.layouts" } },
+        },
+        .{
+            .target = "ctx_menu.item*|Alien Studio",
+            .say = "Choose Alien Studio.",
+            .done = .{ .{ .node = "area.organism" } },
+            .show = .{ .{ .click = "ctx_menu.item*|Alien Studio" } },
+        },
+        .{
+            .target = "organism.act.0",
+            .say = "Click Grow: six variations of the selected instrument sprout.",
+            .done = .{ .{ .grows = "organism.specimen.*" } },
+            .show = .{ .{ .click = "organism.act.0" } },
+        },
+        .{
+            .target = "organism.specimen.01",
+            .say = "Click a bubble to hear it; the one you click becomes NOW.",
+            .done = .{ .{ .click = "organism.specimen.*" } },
+            .show = .{ .{ .click = "organism.specimen.01" } },
+        },
+        .{
+            .target = "organism.act.1",
+            .say = "Click Keep to keep the one you like.",
+            .done = .{ .{ .click = "organism.act.1" } },
+            .show = .{ .{ .click = "organism.act.1" } },
+        },
+        .{
+            .target = "area.organism",
+            .say = "Press ⌥⌘Y to swap this area to the Specimen Lab.",
+            .done = .{ .{ .node = "lab" } },
+            .show = .{ .{ .key = "alt+cmd+y" } },
+        },
+        .{
+            .target = "lab.add",
+            .say = "No Specimen yet: click Add a Specimen (a seeded instrument on this track).",
+            .done = .{ .{ .gone = "lab.add" } },
+            .show = .{ .{ .click = "lab.add" } },
+        },
+        .{
+            .target = "lab",
+            .say = "Shape it in the Lab. ⌥⌘Y goes back to the Organism.",
+            .done = .{ .{ .node = "organism.act.0" } },
+            .show = .{ .{ .key = "alt+cmd+y" } },
+        },
+    },
+}
