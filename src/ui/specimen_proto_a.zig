@@ -57,7 +57,7 @@ pub fn screen(c: *const Ctx, k: usize) void {
         2 => network(c),
         3 => learn(c),
         4 => journey(c),
-        else => P.rackScreen(c, .{ .panel = &panel, .cabinet = hex("#0f1a24"), .socket = hex("#05090d"), .ink = ink, .dim = dim, .on_cab = ink, .accent = cyan, .cols = .{ 0, hex("#0f7f9f"), cyan, amber, hex("#9aa4ae"), violet, magenta, lime, hex("#5ff2a8") } }),
+        else => P.rackScreen(c, .{ .panel = &panel, .cabinet = hex("#0f1a24"), .socket = hex("#05090d"), .ink = ink, .dim = dim, .on_cab = ink, .on_cab_dim = dim, .accent = cyan }),
     }
 }
 

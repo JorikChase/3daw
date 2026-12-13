@@ -24,7 +24,8 @@ STAR0, STAR_N = 40, 9
 # prototype node ids (specimen_proto.zig `Id`)
 VIAL0, SEAL0, ROUTE0, HERB0 = 8, 20, 32, 152
 SAMPLE, GRIND, STIR, BOTTLE = 164, 165, 166, 167
-SLOT0, NEXT, NOTE0, SRC0 = 180, 190, 192, 210
+SLOT0, NEXT, NOTE0, SRC0 = 220, 190, 192, 210
+RACT0, PAGE0, JALT0 = 180, 236, 240
 EMPTY, BOTTLE0 = 168, 170
 
 
@@ -168,15 +169,37 @@ def run(S, a, only):
             go(look, 4)
             for _ in range(5):
                 click(PREV)
-            for _ in range(4):
+            for _ in range(3 if look == 2 else 4):
                 click(NEXT)
-            S.check("journey", f"{L}.steps", val(S).get("step") == 4, f"step {val(S).get('step')}")
-            shot(f"{L}5-journey")
+            S.check("journey", f"{L}.steps", val(S).get("step") in (3, 4), f"step {val(S).get('step')}")
+            if look == 2:
+                # phase 1c: two alternatives to the station strip
+                click(JALT0 + 1)
+                S.check("journey", "C.scene", val(S).get("jalt") == 1, f"jalt {val(S).get('jalt')}")
+                shot("C5b-scene")
+                click(JALT0 + 2)
+                S.check("journey", "C.counter", val(S).get("jalt") == 2, f"jalt {val(S).get('jalt')}")
+                shot("C5c-counter")
+                click(JALT0 + 1)
+            else:
+                shot(f"{L}5-journey")
         if want(5):
             go(look, 5)
-            click(SLOT0 + 4)
-            after = val(S).get("rack", [])
-            S.check("rack", f"{L}.placed", len(after) == 8 and after[4] != 0 and after.count(0) >= 2, f"rack {after}")
+            page = [0, 1, 0][look]
+            click(PAGE0 + page)
+            S.check("rack", f"{L}.page", val(S).get("page") == page, f"page {val(S).get('page')}")
+            free = [i for i, x in enumerate(val(S).get("rack", [])) if x == 0]
+            if free:
+                click(SLOT0 + free[0])
+                after = val(S).get("rack", [])
+                S.check("rack", f"{L}.placed", after[free[0]] != 0 and after.count(0) >= 2, f"rack {after}")
+            sel = [4, 1, 3][look]
+            click(SLOT0 + sel)
+            m0 = val(S).get("mute", 0)
+            click(RACT0 + [2, 1, 0][look])  # A: choke group, B: solo, C: mute
+            click(RACT0 + 4)  # key range +1
+            v = val(S)
+            S.check("rack", f"{L}.actions", v.get("rack_sel") == sel and (v.get("choke_sel", 0) != 0 or v.get("solo", 0) != 0 or v.get("mute", 0) != m0), f"sel {v.get('rack_sel')} choke {v.get('choke_sel')} solo {v.get('solo')} mute {v.get('mute')} span {v.get('span_sel')}")
             shot(f"{L}6-rack")
 
 

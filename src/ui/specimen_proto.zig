@@ -83,7 +83,10 @@ pub const Id = struct {
     pub const bottle: u8 = 167; // bottle the brew
     pub const empty: u8 = 168; // empty the cauldron (back to the seed)
     pub const bottle0: u8 = 170; // 170..177: pick bottle i
-    pub const slot0: u8 = 180; // 180..187: rack slot i
+    pub const slot0: u8 = 220; // 220..235: rack place i (phase 1c: 16 a page)
+    pub const ract0: u8 = 180; // 180..186: rack place actions
+    pub const page0: u8 = 236; // 236..238: rack pages
+    pub const jalt0: u8 = 240; // 240..242: Athanor journey alternative
     pub const next: u8 = 190; // journey: next step
     pub const prev: u8 = 191;
     pub const note0: u8 = 192; // 192..203: a branch / note medallion
@@ -108,8 +111,15 @@ pub const Play = struct {
     bottles: u8 = 0,
     bottle_at: [8][2]f32 = undefined,
     pick: u8 = 0,
-    rack: [8]u8 = .{ 1, 2, 3, 4, 0, 0, 5, 0 },
+    rack: [16]u8 = .{ 1, 2, 3, 6, 4, 5, 9, 0, 8, 7, 0, 10, 11, 0, 0, 7 },
+    rack2: [16]u8 = .{ 4, 10, 5, 9, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     rack_sel: u8 = 0,
+    page: u8 = 0,
+    mute: u16 = 0,
+    solo: u16 = 0,
+    choke: [16]u8 = .{ 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0 },
+    span: [16]u8 = .{ 0, 0, 0, 3, 3, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0 },
+    jalt: u8 = 1,
     step: u8 = 2,
     note: u8 = 0,
     nodes: [256]Rect = @splat(.{}),
@@ -532,11 +542,8 @@ pub fn press(v: *View, cur: u8, id: u8, dev: ?*const core.Device) u8 {
             pl.poured = false;
         },
         Id.bottle0...Id.bottle0 + 7 => pl.pick = id - Id.bottle0,
-        Id.slot0...Id.slot0 + 7 => {
-            const i = id - Id.slot0;
-            if (pl.rack[i] == 0) pl.rack[i] = 6 + pl.pick % 3;
-            pl.rack_sel = i;
-        },
+        Id.slot0...Id.slot0 + 15, Id.page0...Id.page0 + 2, Id.ract0...Id.ract0 + 6 => rackPress(pl, id),
+        Id.jalt0...Id.jalt0 + 2 => pl.jalt = id - Id.jalt0,
         Id.next => pl.step = @min(5, pl.step + 1),
         Id.prev => pl.step -|= 1,
         Id.note0...Id.note0 + 11 => pl.note = id - Id.note0,
@@ -641,7 +648,10 @@ pub fn nodeName(id: u8) []const u8 {
         Id.bottle => "Bottle",
         Id.empty => "Empty the cauldron",
         Id.bottle0...Id.bottle0 + 7 => "Bottle (pick)",
-        Id.slot0...Id.slot0 + 7 => "Rack slot",
+        Id.slot0...Id.slot0 + 15 => "Rack place",
+        Id.ract0...Id.ract0 + 6 => rack_acts[id - Id.ract0],
+        Id.page0...Id.page0 + 2 => "Rack page",
+        Id.jalt0...Id.jalt0 + 2 => "Journey alternative",
         Id.next => "Next step",
         Id.prev => "Previous step",
         Id.note0...Id.note0 + 11 => "Note medallion",
@@ -1031,84 +1041,281 @@ test "D164 prototype: the brew walks the real branch directions and stays on the
     try std.testing.expect(d1 < d0);
 }
 
-// ------------------------------------------------------------------ the rack (D165), any look
+// ------------------------------------------------------------------ the rack (D165, phase 1c), any look
 
 pub const RackTheme = struct {
     panel: *const fn (c: *const Ctx, r: Rect, title: []const u8) void,
     cabinet: Rgba,
     socket: Rgba,
+    /// Text on panels / on the cabinet.
     ink: Rgba,
     dim: Rgba,
     on_cab: Rgba,
+    on_cab_dim: Rgba,
     accent: Rgba,
-    /// Orb liquid colours for rack contents 1..8.
-    cols: [9]Rgba,
+    /// Hand-inked outlines (Athanor).
+    inked: bool = false,
 };
-pub const rack_names = [_][]const u8{ "", "this Specimen", "F3", "F5", "kick.wav", "pad sample", "F1", "F4", "F2" };
+pub const RackKind = enum { free, specimen, sample, kit, plugin };
+pub const RackItem = struct { name: []const u8, kind: RackKind, col: Rgba };
+/// What can sit in a rack place (index 0 = free).
+pub const rack_items = [_]RackItem{
+    .{ .name = "free", .kind = .free, .col = 0 },
+    .{ .name = "this Specimen", .kind = .specimen, .col = hex("#c0703a") },
+    .{ .name = "F3", .kind = .specimen, .col = hex("#3fa58c") },
+    .{ .name = "F5", .kind = .specimen, .col = hex("#c9963a") },
+    .{ .name = "kick kit", .kind = .kit, .col = hex("#d0604a") },
+    .{ .name = "snare.wav", .kind = .sample, .col = hex("#b8b8b0") },
+    .{ .name = "pad sample", .kind = .sample, .col = hex("#5d6fc4") },
+    .{ .name = "plug-in slot", .kind = .plugin, .col = hex("#8a8f99") },
+    .{ .name = "F1", .kind = .specimen, .col = hex("#e0632e") },
+    .{ .name = "vox chop", .kind = .sample, .col = hex("#c86a9a") },
+    .{ .name = "perc kit", .kind = .kit, .col = hex("#6aa84f") },
+    .{ .name = "F2", .kind = .specimen, .col = hex("#8a62d6") },
+    .{ .name = "F4", .kind = .specimen, .col = hex("#3b8ab0") },
+};
+pub const rack_pages = [_][]const u8{ "1  Leads & pads", "2  Kits & chops", "3  empty" };
+pub const macros = [_][]const u8{ "Grow", "Heat", "Tone", "Space", "Drive", "Width", "Swing", "Mix" };
+pub const choke_names = [_][]const u8{ "-", "A", "B", "C" };
+pub const rack_acts = [_][]const u8{ "Mute", "Solo", "Choke group", "Swap with next", "Key range +1", "Open in the Lab", "Remove" };
 
-/// Finished orbs sit in a synth rack that keeps places free for the producer's own samples; a
-/// click on a free place drops the next bottle there (`Id.slot0 + i`).
+/// The place at `i` (0..15) on the shown page.
+fn placeOf(pl: *const Play, i: usize) u8 {
+    return if (pl.page == 0) pl.rack[i] else if (pl.page == 1) pl.rack2[i] else 0;
+}
+pub fn rackPress(pl: *Play, id: u8) void {
+    const pg: *[16]u8 = if (pl.page == 1) &pl.rack2 else &pl.rack;
+    switch (id) {
+        Id.slot0...Id.slot0 + 15 => {
+            const i = id - Id.slot0;
+            if (pl.page < 2 and pg[i] == 0) {
+                const next = [_]u8{ 8, 11, 12 };
+                pg[i] = next[pl.pick % 3];
+                pl.pick +%= 1;
+            }
+            pl.rack_sel = i;
+        },
+        Id.page0...Id.page0 + 2 => pl.page = id - Id.page0,
+        Id.ract0...Id.ract0 + rack_acts.len - 1 => {
+            const i = pl.rack_sel;
+            const bit = @as(u16, 1) << @intCast(i);
+            switch (id - Id.ract0) {
+                0 => pl.mute ^= bit,
+                1 => pl.solo ^= bit,
+                2 => pl.choke[i] = (pl.choke[i] + 1) % 4,
+                3 => if (pl.page < 2) {
+                    const j = (i + 1) % 16;
+                    std.mem.swap(u8, &pg[i], &pg[j]);
+                    pl.rack_sel = @intCast(j);
+                },
+                4 => pl.span[i] = (pl.span[i] + 1) % 6,
+                6 => if (pl.page < 2) {
+                    pg[i] = 0;
+                },
+                else => {},
+            }
+        },
+        else => {},
+    }
+}
+fn keyName(buf: []u8, key: usize) []const u8 {
+    return fmt(buf, "{s}{d}", .{ note_names[key % 12], key / 12 - 1 });
+}
+/// The lowest key place `i` plays (C1 + i) and its span.
+fn placeKeys(pl: *const Play, i: usize) [2]usize {
+    const lo = 24 + i;
+    return .{ lo, lo + pl.span[i] };
+}
+
+fn placeIcon(c: *const Ctx, th: RackTheme, it: RackItem, x: f32, y: f32, rad: f32, muted: bool) void {
+    switch (it.kind) {
+        .free => {},
+        .specimen => orb3d(c, x, y, rad, .{ .col = it.col, .level = 0.55, .bubbles = 0.4, .shadow = true }),
+        .sample => {
+            orb3d(c, x, y, rad, .{ .col = it.col, .level = 0.7, .helix = false, .bubbles = 0.05, .shadow = true });
+            var wv: [32]f32 = undefined;
+            sampleWave(@intFromFloat(@abs(x)), &wv);
+            for (&wv) |*q| q.* = 0.5 - q.* * 0.4;
+            prim.plot(c.e, rect(x - rad * 0.6, y + rad * 0.05, rad * 1.2, rad * 0.5), &wv, alpha(hex("#ffffff"), 200), .{ .width = 1 }, c.r);
+        },
+        .kit => {
+            const o = [_][2]f32{ .{ -0.45, -0.3 }, .{ 0.45, -0.3 }, .{ -0.45, 0.42 }, .{ 0.45, 0.42 } };
+            for (o, 0..) |q, k| orb3d(c, x + q[0] * rad, y + q[1] * rad, rad * 0.46, .{ .col = tk.mix(it.col, hex("#ffffff"), fi(k) * 0.12), .level = 0.6, .helix = false, .bubbles = 0, .shadow = k >= 2 });
+        },
+        .plugin => {
+            const pr = rect(x - rad * 0.95, y - rad * 0.7, rad * 1.9, rad * 1.4);
+            prim.shape(c.e, pr, hex("#20242c"), .{ .corner = @splat(.round), .size = @splat(6), .material = .gradient, .mat = 0.5, .glow = 4 }, c.r);
+            prim.shape(c.e, pr, alpha(th.accent, 140), .{ .corner = @splat(.round), .size = @splat(6), .stroke = 1 }, c.r);
+            for (0..3) |k| {
+                const kx = pr.x + pr.w * (0.25 + 0.25 * fi(k));
+                ring(c, kx, pr.y + pr.h * 0.42, rad * 0.16, 1.5, alpha(hex("#ffffff"), 160));
+            }
+            dot(c, pr.x + 8, pr.y + 8, 2.5, hex("#4fe36a"));
+            textC(c, .micro, "plug-in", x, pr.y + pr.h - 6, alpha(hex("#ffffff"), 200));
+        },
+    }
+    if (muted and it.kind != .free) dot(c, x, y, rad * 1.05, alpha(hex("#000000"), 140));
+}
+
+/// Finished orbs land in a synth rack of many places: Specimen orbs, samples, kits and (later)
+/// plug-in slots, each on a key or a key range, with mute / solo / choke groups, pages of 16 and
+/// the rack's own macros. It always keeps places free for the producer's own samples.
 pub fn rackScreen(c: *const Ctx, th: RackTheme) void {
     const r = c.r;
     var nb: [96]u8 = undefined;
+    var kb: [8]u8 = undefined;
+    var kb2: [8]u8 = undefined;
     const pl = &c.v.lab.play;
     text(c, .xl, "The rack", r.x + 24, r.y + 34, th.on_cab);
-    text(c, .sm, "finished orbs land in a synth rack that always keeps places free for your own samples  ·  click a free place", r.x + 28 + c.e.measure(.xl, "The rack") + 12, r.y + 33, th.dim);
-    const K = rect(r.x + r.w * 0.22, r.y + 60, r.w * 0.56, r.h * 0.56);
+    text(c, .sm, "a synth rack of orbs, samples, kits and plug-in slots, 16 places a page, always some free  ·  click a place, then its actions", r.x + 28 + c.e.measure(.xl, "The rack") + 12, r.y + 33, th.on_cab_dim);
+    // ---- the cabinet: pages, macros, 4 x 4 places
+    const K = rect(r.x + 24, r.y + 56, r.w * 0.66, r.h - 56 - 118);
     prim.shape(c.e, K, th.cabinet, .{ .corner = @splat(.round), .size = @splat(16), .material = .gradient, .mat = 0.4, .glow = 8 }, c.r);
-    prim.shape(c.e, K.inset(10), alpha(th.accent, 90), .{ .corner = @splat(.round), .size = @splat(12), .stroke = 1 }, c.r);
+    if (th.inked) inkRect(c, K.inset(4), 1.6, ink_c, 1) else prim.shape(c.e, K.inset(8), alpha(th.accent, 80), .{ .corner = @splat(.round), .size = @splat(12), .stroke = 1 }, c.r);
+    // pages
+    for (rack_pages, 0..) |pg, k| {
+        const pr = rect(K.x + 18 + fi(k) * 132, K.y + 14, 124, 22);
+        const on = pl.page == k;
+        c.e.rect(pr, alpha(th.accent, if (on) 120 else 30), 11, c.r);
+        textC(c, .micro, pg, pr.x + pr.w / 2, pr.y + 14.5, th.on_cab);
+        hot(c, Id.page0 + @as(u8, @intCast(k)), pr);
+    }
+    textR(c, .micro, "+ page  ·  pages scroll with the keyboard's octave", K.x + K.w - 18, K.y + 29, th.on_cab_dim);
+    // macros
+    const my = K.y + 64;
+    const mvals = [_]f32{ c.grow, c.aton, c.dna[5], 0.42, 0.18, 0.6, 0.1, 0.8 };
+    for (macros, 0..) |m, k| {
+        const mx = K.x + 50 + fi(k) * (K.w - 100) / 7;
+        dot(c, mx, my, 15, alpha(th.socket, 230));
+        prim.arc(c.e, mx, my, 17, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * mvals[k], th.accent, .{ .thickness = 3, .round_caps = true }, c.r);
+        if (th.inked) inkCircle(c, mx, my, 15, 1, ink_c, k + 3);
+        textC(c, .micro, m, mx, my + 30, th.on_cab);
+    }
+    textC(c, .micro, "the rack's macros: each reaches every place that has the matching gene or control", K.x + K.w / 2, my + 46, th.on_cab_dim);
+    // places
+    const gy = my + 58;
+    const gw = (K.w - 36) / 4;
+    const gh = (K.y + K.h - 12 - gy) / 4;
     var free: usize = 0;
-    for (pl.rack) |s| {
-        if (s == 0) free += 1;
+    for (0..16) |i| {
+        if (placeOf(pl, i) == 0) free += 1;
     }
-    for (0..8) |i| {
-        const sx = K.x + 20 + (K.w - 40) * (fi(i % 4) + 0.5) / 4;
-        const sy = K.y + 24 + (K.h - 56) * (fi(i / 4) + 0.5) / 2;
-        const rad = @min((K.w - 40) / 4, (K.h - 56) / 2) * 0.25;
-        prim.shape(c.e, rect(sx - rad * 1.15, sy + rad * 0.45 - rad * 1.15, rad * 2.3, rad * 2.3), th.socket, .{ .corner = @splat(.round), .size = @splat(rad * 1.15), .material = .gradient, .mat = -0.6 }, c.r);
-        const slot = pl.rack[i];
-        if (slot != 0) {
-            const sample = slot == 4 or slot == 5;
-            orb3d(c, sx, sy, rad, .{ .col = th.cols[slot], .level = if (sample) 0.7 else 0.55, .helix = !sample, .bubbles = if (sample) 0.1 else 0.4, .shadow = true });
-            textC(c, .micro, rack_names[slot], sx, sy + rad * 1.75, th.on_cab);
-            textC(c, .micro, fmt(&nb, "plays on {s}1", .{note_names[i]}), sx, sy + rad * 1.75 + 13, th.dim);
-        } else {
-            dashedRing(c, sx, sy, rad, 1.5, alpha(th.on_cab, 200), 18);
-            textC(c, .micro, "free", sx, sy + 3, th.on_cab);
-            textC(c, .micro, "drop a sample", sx, sy + rad * 1.75, th.dim);
+    for (0..16) |i| {
+        const cell = rect(K.x + 18 + fi(i % 4) * gw, gy + fi(i / 4) * gh, gw - 8, gh - 8);
+        const it = rack_items[placeOf(pl, i)];
+        const sel = pl.rack_sel == i;
+        const muted = (pl.mute >> @intCast(i)) & 1 != 0;
+        const solo = (pl.solo >> @intCast(i)) & 1 != 0;
+        c.e.rect(cell, alpha(th.socket, if (sel) 200 else 120), 10, c.r);
+        if (sel) prim.shape(c.e, cell, th.accent, .{ .corner = @splat(.round), .size = @splat(10), .stroke = 2, .glow = 6 }, c.r);
+        if (th.inked) inkRect(c, cell, 0.9, alpha(ink_c, 200), i + 40);
+        const rad = @min(cell.h * 0.3, cell.w * 0.2);
+        const ox = cell.x + rad + 14;
+        const oy = cell.y + cell.h / 2 - 2;
+        if (it.kind == .free) {
+            dashedRing(c, ox, oy, rad, 1.4, alpha(th.on_cab, 170), 16);
+            textC(c, .micro, "+", ox, oy + 4, th.on_cab);
+        } else placeIcon(c, th, it, ox, oy, rad, muted);
+        const tx = ox + rad + 12;
+        text(c, .xs_medium, if (it.kind == .free) "free" else it.name, tx, cell.y + 18, if (muted) th.on_cab_dim else th.on_cab);
+        const kind_s = switch (it.kind) {
+            .free => "drop a sample",
+            .specimen => "Specimen orb",
+            .sample => "sample",
+            .kit => "kit (4 pads)",
+            .plugin => "plug-in slot (later)",
+        };
+        text(c, .micro, kind_s, tx, cell.y + 31, th.on_cab_dim);
+        const ks = placeKeys(pl, i);
+        const krange = if (ks[1] == ks[0]) keyName(&kb, ks[0]) else blk: {
+            const a = keyName(&kb, ks[0]);
+            break :blk fmt(&nb, "{s}-{s}", .{ a, keyName(&kb2, ks[1]) });
+        };
+        text(c, .micro, krange, tx, cell.y + 44, th.on_cab);
+        // chips: M S choke
+        const cy2 = cell.y + cell.h - 18;
+        const chips = [_]struct { s: []const u8, on: bool }{ .{ .s = "M", .on = muted }, .{ .s = "S", .on = solo }, .{ .s = choke_names[pl.choke[i]], .on = pl.choke[i] != 0 } };
+        if (it.kind != .free) for (chips, 0..) |ch, k| {
+            const cr = rect(tx + fi(k) * 22, cy2, 18, 13);
+            c.e.rect(cr, if (ch.on) th.accent else alpha(th.on_cab, 40), 4, c.r);
+            textC(c, .micro, ch.s, cr.x + 9, cr.y + 10, if (ch.on) hex("#101010") else th.on_cab);
+        };
+        hot(c, Id.slot0 + @as(u8, @intCast(i)), cell);
+    }
+    // ---- the keyboard: which keys each place plays, choke groups in colour
+    const kbr = rect(K.x, K.y + K.h + 12, K.w, 44);
+    th.panel(c, rect(kbr.x, kbr.y - 4, kbr.w, kbr.h + 50), "");
+    const n_keys: usize = 40;
+    const kw = (kbr.w - 32) / fi(n_keys);
+    for (0..n_keys) |k| {
+        const key = 24 + k;
+        const kr = rect(kbr.x + 16 + fi(k) * kw, kbr.y + 22, kw - 1.5, 30);
+        const black = switch (key % 12) {
+            1, 3, 6, 8, 10 => true,
+            else => false,
+        };
+        c.e.rect(kr, if (black) hex("#22252a") else hex("#d8d4cc"), 2, c.r);
+        for (0..16) |i| {
+            const ks = placeKeys(pl, i);
+            const it = rack_items[placeOf(pl, i)];
+            if (it.kind != .free and key >= ks[0] and key <= ks[1]) {
+                c.e.rect(rect(kr.x + 1, kr.y + kr.h - 9, kr.w - 2, 7), it.col, 2, c.r);
+                if (pl.rack_sel == i) c.e.rect(rect(kr.x, kr.y - 4, kr.w, 3), th.accent, 1, c.r);
+                break;
+            }
         }
-        if (pl.rack_sel == i) ring(c, sx, sy, rad * 1.42, 2, th.accent);
-        hot(c, Id.slot0 + @as(u8, @intCast(i)), rect(sx - rad * 1.4, sy - rad * 1.4, rad * 2.8, rad * 2.8 + 26));
     }
-    textC(c, .micro, fmt(&nb, "{d} places free  ·  a new row appears when only two are left", .{free}), K.x + K.w / 2, K.y + K.h - 10, th.on_cab);
-    const L = rect(r.x + 24, r.y + 60, r.w * 0.22 - 40, r.h * 0.56);
-    th.panel(c, L, "Bottles waiting");
-    const fnum = [_]usize{ 1, 4, 2 };
-    for (0..3) |i| {
-        const y = L.y + 60 + fi(i) * (L.h - 80) / 3;
-        orb3d(c, L.x + 50, y + 20, 22, .{ .col = th.cols[6 + i], .level = 0.6, .shadow = true });
-        text(c, .xs_medium, fmt(&nb, "F{d}", .{fnum[i]}), L.x + 86, y + 18, th.ink);
-        text(c, .micro, if (pl.pick % 3 == i) "next into the rack" else "waiting", L.x + 86, y + 32, th.dim);
+    text(c, .micro, fmt(&nb, "keys C1 ...  ·  page {d}  ·  {d} places free  ·  the rack adds a page when fewer than 4 are free", .{ pl.page + 1, free }), kbr.x + 16, kbr.y + 14, th.ink);
+    // ---- right: the picked place and its actions
+    const R = rect(K.x + K.w + 16, r.y + 56, r.x + r.w - 24 - (K.x + K.w + 16), r.h - 76);
+    th.panel(c, R, "");
+    const it = rack_items[placeOf(pl, pl.rack_sel)];
+    placeIcon(c, th, it, R.x + 52, R.y + 58, 30, false);
+    if (it.kind == .free) dashedRing(c, R.x + 52, R.y + 58, 30, 1.5, th.dim, 16);
+    text(c, .xl, if (it.kind == .free) "free place" else it.name, R.x + 96, R.y + 56, th.ink);
+    const ks = placeKeys(pl, pl.rack_sel);
+    text(c, .micro, fmt(&nb, "place {d}  ·  keys {s} to {s}  ·  choke {s}", .{ pl.rack_sel + 1, keyName(&kb, ks[0]), keyName(&kb2, ks[1]), choke_names[pl.choke[pl.rack_sel]] }), R.x + 96, R.y + 74, th.dim);
+    var y = R.y + 108;
+    for (rack_acts, 0..) |a, k| {
+        const ar = rect(R.x + 18, y, R.w - 36, 26);
+        const on = switch (k) {
+            0 => (pl.mute >> @intCast(pl.rack_sel)) & 1 != 0,
+            1 => (pl.solo >> @intCast(pl.rack_sel)) & 1 != 0,
+            2 => pl.choke[pl.rack_sel] != 0,
+            else => false,
+        };
+        c.e.rect(ar, alpha(th.accent, if (on) 150 else 40), 8, c.r);
+        if (th.inked) inkRect(c, ar, 0.9, ink_c, k + 70);
+        text(c, .xs_medium, a, ar.x + 12, ar.y + 17, th.ink);
+        const st = switch (k) {
+            0 => if (on) "muted" else "",
+            1 => if (on) "solo" else "",
+            2 => choke_names[pl.choke[pl.rack_sel]],
+            4 => fmt(&kb, "{d} keys", .{pl.span[pl.rack_sel] + 1}),
+            else => "",
+        };
+        textR(c, .micro, st, ar.x + ar.w - 12, ar.y + 17, th.ink);
+        hot(c, Id.ract0 + @as(u8, @intCast(k)), ar);
+        y += 32;
     }
-    const R = rect(r.x + r.w * 0.78 + 16, r.y + 60, r.w * 0.22 - 40, r.h * 0.56);
-    th.panel(c, R, "What it is");
-    const lines = [_][]const u8{ "a synth rack of Specimens", "and samples, one per key", "", "an orb keeps its genome:", "double-click it to open it", "in the Lab again", "", "free places take any", "sample you drag in", "", "every place is project", "state: undo, save, collab" };
-    for (lines, 0..) |ln, i| text(c, .micro, ln, R.x + 16, R.y + 48 + fi(i) * 15, th.ink);
-    const Mc = rect(r.x + 24, K.y + K.h + 16, r.w - 48, r.y + r.h - (K.y + K.h + 16) - 20);
-    th.panel(c, Mc, "The rack's MIDI clip  (each row is a rack place)");
-    const rh = (Mc.h - 44) / 8;
-    for (0..8) |i| {
-        const y = Mc.y + 34 + fi(i) * rh;
-        const slot = pl.rack[i];
-        text(c, .micro, if (slot != 0) rack_names[slot] else "(free)", Mc.x + 16, y + rh / 2 + 3.5, if (slot != 0) th.ink else th.dim);
-        c.e.rect(rect(Mc.x + 120, y + rh, Mc.w - 136, 1), alpha(th.ink, 40), 0, c.r);
-        if (slot == 0) continue;
-        var h = hash(i * 31 + 7);
-        var x = Mc.x + 124;
-        while (x < Mc.x + Mc.w - 30) : (x += 26) {
-            h = hash(h);
-            if (unit(h) < 0.45) c.e.rect(rect(x, y + 2, 20, rh - 4), alpha(th.cols[slot], 210), 3, c.r);
-        }
+    y += 14;
+    text(c, .xs_medium, "Place types", R.x + 18, y, th.ink);
+    const types = [_][2][]const u8{
+        .{ "Specimen orb", "a bottle from the Lab; keeps its genome" },
+        .{ "sample", "any audio you drag in" },
+        .{ "kit", "four pads in one place (a kit)" },
+        .{ "plug-in slot", "a hosted instrument (later)" },
+        .{ "free", "always a few; drop anything" },
+    };
+    for (types) |t| {
+        y += 17;
+        text(c, .micro, t[0], R.x + 22, y, th.ink);
+        text(c, .micro, t[1], R.x + 112, y, th.dim);
+    }
+    y += 26;
+    if (y + 40 < R.y + R.h) {
+        text(c, .micro, "every place, macro and mapping is project state:", R.x + 18, y, th.dim);
+        text(c, .micro, "undo, automation, save and collab", R.x + 18, y + 14, th.dim);
     }
 }
 

@@ -94,7 +94,7 @@ pub fn screen(c: *const Ctx, k: usize) void {
         2 => network(c),
         3 => brew(c),
         4 => journey(c),
-        else => rack(c),
+        else => P.rackScreen(c, .{ .panel = &sheetPanel, .cabinet = hex("#5a3820"), .socket = hex("#2a180c"), .ink = inkC, .dim = sepia, .on_cab = cream, .on_cab_dim = tan, .accent = gold, .inked = true }),
     }
 }
 
@@ -739,7 +739,26 @@ fn toS(ar: Rect, q: [2]f32) [2]f32 {
 
 // ------------------------------------------------------------------ 5 the journey
 
+const jalts = [_][]const u8{ "A  station strip", "B  one scene", "C  the shop counter" };
+
 fn journey(c: *const Ctx) void {
+    const pl = &c.v.lab.play;
+    switch (pl.jalt) {
+        0 => journeyStrip(c),
+        1 => journeyScene(c),
+        else => journeyCounter(c),
+    }
+    // which alternative (phase 1c: two new ones to compare with the strip)
+    for (jalts, 0..) |j, k| {
+        const jr = rect(c.r.x + c.r.w - 24 - 3 * 150 + fi(k) * 150 - 210, c.r.y + 18, 144, 22);
+        P.wash(c, jr, alpha(if (pl.jalt == k) gold else parchment2, if (pl.jalt == k) 230 else 150), 8, 0.3);
+        P.inkRect(c, jr, 1, inkC, k + 800);
+        P.textC(c, .micro, j, jr.x + jr.w / 2, jr.y + 14.5, inkC);
+        P.hot(c, Id.jalt0 + @as(u8, @intCast(k)), jr);
+    }
+}
+
+fn journeyStrip(c: *const Ctx) void {
     const r = c.r;
     var nb: [80]u8 = undefined;
     const pl = &c.v.lab.play;
@@ -819,8 +838,7 @@ fn journey(c: *const Ctx) void {
         P.text(c, .xs_medium, fmt(&nb, "{d}  {s}", .{ i + 1, s[0] }), sx + 4, y, if (on) inkC else cream);
         P.text(c, .micro, s[1], sx + 18, y + 13, if (on) inkC else tan);
     }
-    button(c, rect(r.x + r.w - 24 - 196, r.y + 60, 90, 24), "Back", false, parchment2, Id.prev);
-    button(c, rect(r.x + r.w - 24 - 96, r.y + 60, 90, 24), "Next", true, gold, Id.next);
+    stepBtns(c);
     if (pl.step == 5) P.textR(c, .micro, "-> see 6 Rack", r.x + r.w - 24, r.y + 102, cream);
 }
 
@@ -855,79 +873,291 @@ fn clip(c: *const Ctx, r: Rect, col: Rgba, audio: bool) void {
     }
 }
 
-// ------------------------------------------------------------------ 6 the rack
+fn sheetPanel(c: *const Ctx, r: Rect, ttl: []const u8) void {
+    sheet(c, r, ttl);
+}
 
-fn rack(c: *const Ctx) void {
+fn stepBtns(c: *const Ctx) void {
+    button(c, rect(c.r.x + c.r.w - 24 - 196, c.r.y + 18, 90, 22), "Back", false, parchment2, Id.prev);
+    button(c, rect(c.r.x + c.r.w - 24 - 96, c.r.y + 18, 90, 22), "Next", true, gold, Id.next);
+}
+
+/// A numbered waypoint medallion with its step and the real function behind it.
+fn waypoint(c: *const Ctx, x: f32, y: f32, n: usize, t: []const u8, f: []const u8, right: bool) void {
+    var nb: [4]u8 = undefined;
+    const on = c.v.lab.play.step == n - 1;
+    if (on) P.blob(c, x, y, 22, alpha(gold, 160));
+    P.blob(c, x, y, 13, if (on) gold else parchment2);
+    P.inkCircle(c, x, y, 13, 1.4, inkC, n + 900);
+    P.textC(c, .xs_medium, fmt(&nb, "{d}", .{n}), x, y + 4, inkC);
+    const w = @max(c.e.measure(.xs_medium, t), c.e.measure(.micro, f)) + 16;
+    const lr = rect(if (right) x + 20 else x - 20 - w, y - 17, w, 34);
+    P.paperTag(c, lr);
+    c.e.text(.xs_medium, t, lr.x + 8, lr.y + 14, inkC, c.r);
+    c.e.text(.micro, f, lr.x + 8, lr.y + 27, if (on) seal else sepia, c.r);
+}
+
+fn quad(a: [2]f32, q: [2]f32, b: [2]f32, t: f32) [2]f32 {
+    const u = 1 - t;
+    return .{ u * u * a[0] + 2 * u * t * q[0] + t * t * b[0], u * u * a[1] + 2 * u * t * q[1] + t * t * b[1] };
+}
+
+// ------------------------------------------------------------------ 5B: one continuous scene
+
+fn journeyScene(c: *const Ctx) void {
     const r = c.r;
-    var nb: [96]u8 = undefined;
     const pl = &c.v.lab.play;
-    title(c, "The rack", "finished orbs sit in a synth rack that always keeps places free for your own samples  ·  click a free place");
-    const K = rect(r.x + r.w * 0.22, r.y + 60, r.w * 0.56, r.h * 0.56);
-    P.wash(c, K, hex("#6b4226"), 14, 0.5);
-    P.inkRect(c, K, 2, inkC, 1);
-    P.inkRect(c, K.inset(10), 1, alpha(inkC, 160), 2);
-    const names = [_][]const u8{ "", "this Specimen", "F3", "F5", "kick.wav", "pad sample", "F1", "F4", "F2" };
-    const cols = [_]Rgba{ 0, hex("#b5642e"), verdigris, gold, hex("#a8a8a0"), indigo, ember, amethyst, hex("#6aa84f") };
-    var free: usize = 0;
-    for (pl.rack) |s| {
-        if (s == 0) free += 1;
+    title(c, "The journey", "one continuous scene: follow the gold path");
+    stepBtns(c);
+    const Sc = rect(r.x + 24, r.y + 50, r.w - 48, r.h - 66);
+    sheet(c, Sc, "");
+    // ---- the bench at the bottom: the timeline, its lanes carved as grooves
+    const bench = rect(Sc.x + 14, Sc.y + Sc.h * 0.66, Sc.w - 28, Sc.h * 0.34 - 14);
+    P.wash(c, bench, hex("#8a5a32"), 10, 0.5);
+    P.inkRect(c, bench, 1.6, inkC, 1);
+    const lanes = [_][]const u8{ "Drums", "Specimen", "Bass" };
+    const lcols = [_]Rgba{ gold, ember, indigo };
+    const lh = (bench.h - 20) / 3;
+    var spec_clip: Rect = .{};
+    for (lanes, 0..) |ln, i| {
+        const ly = bench.y + 10 + fi(i) * lh;
+        P.wash(c, rect(bench.x + 10, ly + 3, bench.w - 20, lh - 6), hex("#5a3820"), 6, 0.4);
+        P.text(c, .micro, ln, bench.x + 18, ly + lh / 2 + 3, cream);
+        const x0 = bench.x + 110;
+        const w = bench.w - 130;
+        switch (i) {
+            0 => for (0..4) |q| clip(c, rect(x0 + fi(q) * w / 4 + 3, ly + 6, w / 4 - 6, lh - 12), lcols[i], false),
+            1 => {
+                spec_clip = rect(x0 + w * 0.32, ly + 6, w * 0.4, lh - 12);
+                clip(c, rect(x0 + 3, ly + 6, w * 0.3 - 6, lh - 12), lcols[i], false);
+                clip(c, spec_clip, lcols[i], false);
+            },
+            else => clip(c, rect(x0 + 3, ly + 6, w - 6, lh - 12), lcols[i], false),
+        }
     }
-    for (0..8) |i| {
-        const sx = K.x + 20 + (K.w - 40) * (fi(i % 4) + 0.5) / 4;
-        const sy = K.y + 24 + (K.h - 56) * (fi(i / 4) + 0.5) / 2;
-        const rad = @min((K.w - 40) / 4, (K.h - 56) / 2) * 0.25;
-        P.blob(c, sx, sy + rad * 0.45, rad * 1.15, alpha(hex("#2a180c"), 230));
-        P.inkCircle(c, sx, sy + rad * 0.45, rad * 1.15, 1.4, inkC, i + 10);
-        const slot = pl.rack[i];
-        if (slot != 0) {
-            const sample = slot == 4 or slot == 5;
-            P.orb3d(c, sx, sy, rad, .{ .col = cols[slot], .level = if (sample) 0.7 else 0.55, .helix = !sample, .bubbles = if (sample) 0.1 else 0.4, .shadow = true });
-            P.textC(c, .micro, names[slot], sx, sy + rad * 1.75, cream);
-            P.textC(c, .micro, fmt(&nb, "plays on {s}1", .{P.note_names[i]}), sx, sy + rad * 1.75 + 13, tan);
-        } else {
+    for (0..5) |b| {
+        const bx = bench.x + 110 + fi(b) * (bench.w - 130) / 4;
+        ink(c, .{ bx, bench.y + 4 }, .{ bx, bench.y + bench.h - 4 }, 0.7, alpha(inkC, 140), b + 30);
+    }
+    const orb_p = [2]f32{ bench.x + 86, bench.y + 10 + lh * 1.5 };
+    // ---- the back: furnace, mortar, cauldron, still, bottles, the rack cabinet
+    const base_y = bench.y - 8;
+    // furnace (the Lab)
+    const fx = Sc.x + Sc.w * 0.16;
+    const fw: f32 = 150;
+    const fh = Sc.h * 0.5;
+    P.wash(c, rect(fx - fw / 2, base_y - fh, fw, fh), hex("#9a5a3a"), fw / 2.2, 0.5);
+    P.wash(c, rect(fx - 18, base_y - fh - 70, 36, 80), hex("#7a4a30"), 6, 0.4);
+    P.inkRect(c, rect(fx - 18, base_y - fh - 70, 36, 70), 1.3, inkC, 3);
+    for (0..6) |row| ink(c, .{ fx - fw / 2 + 8, base_y - fh + 30 + fi(row) * fh / 7 }, .{ fx + fw / 2 - 8, base_y - fh + 30 + fi(row) * fh / 7 }, 0.7, alpha(inkC, 120), row + 40);
+    P.blob(c, fx, base_y - 38, 30, alpha(ember, 230));
+    P.blob(c, fx, base_y - 34, 18, alpha(gold, 230));
+    P.textC(c, .micro, "the athanor (the Lab)", fx, base_y - fh - 80, inkC);
+    // mortar
+    const mx = Sc.x + Sc.w * 0.36;
+    P.wash(c, rect(mx - 40, base_y - 44, 80, 44), hex("#9a8a78"), 20, 0.4);
+    ink(c, .{ mx + 6, base_y - 30 }, .{ mx + 36, base_y - 86 }, 5, hex("#7a6a58"), 50);
+    ink(c, .{ mx - 42, base_y - 44 }, .{ mx + 42, base_y - 44 }, 1.4, inkC, 51);
+    // cauldron (3D)
+    const cx = Sc.x + Sc.w * 0.52;
+    const cy = base_y - 96;
+    for (0..5) |i| P.blob(c, cx - 30 + fi(i) * 15, base_y - 22, 10, alpha(if (i % 2 == 0) ember else gold, 210));
+    ink(c, .{ cx - 50, cy + 30 }, .{ cx - 62, base_y - 6 }, 2, inkC, 52);
+    ink(c, .{ cx + 50, cy + 30 }, .{ cx + 62, base_y - 6 }, 2, inkC, 53);
+    P.orb3d(c, cx, cy, 58, .{ .col = hex("#b5642e"), .level = 0.55, .core = alpha(gold, 140), .bubbles = 0.5 });
+    // the still (distil = fit to the sample)
+    const sx = Sc.x + Sc.w * 0.66;
+    P.vial(c, sx, base_y - 170, 34, 150, .{ .level = 0.4, .col = verdigris, .kind = .strain, .seed = 91, .gens = 20 });
+    ink(c, .{ sx + 17, base_y - 150 }, .{ cx + 40, cy - 40 }, 2, sepia, 54);
+    // bottles
+    const bx = Sc.x + Sc.w * 0.76;
+    for (0..4) |i| P.vial(c, bx + fi(i) * 26, base_y - 72, 18, 66, .{ .level = 0.7, .col = branchHue(i * 3), .kind = .flame, .seed = 70 + i, .gens = 14, .sealed = i < pl.bottles or i == 0 });
+    // the rack cabinet
+    const kx = Sc.x + Sc.w * 0.88;
+    const kr = rect(kx, Sc.y + 30, Sc.x + Sc.w - 20 - kx, base_y - Sc.y - 40);
+    P.wash(c, kr, hex("#6b4226"), 10, 0.5);
+    P.inkRect(c, kr, 1.5, inkC, 60);
+    for (0..6) |i| {
+        const ox = kr.x + kr.w * (if (i % 2 == 0) @as(f32, 0.3) else 0.7);
+        const oy = kr.y + 36 + fi(i / 2) * (kr.h - 50) / 3;
+        if (i == 5) {
             var q: f32 = 0;
-            while (q < 1) : (q += 1.0 / 16.0) {
-                const a0 = q * std.math.tau;
-                ink(c, .{ sx + rad * @cos(a0), sy + rad * @sin(a0) }, .{ sx + rad * @cos(a0 + 0.2), sy + rad * @sin(a0 + 0.2) }, 1.2, cream, @intFromFloat(q * 100));
-            }
-            P.textC(c, .micro, "free", sx, sy + 3, cream);
-            P.textC(c, .micro, "drop a sample", sx, sy + rad * 1.75, tan);
+            while (q < 1) : (q += 1.0 / 12.0) ink(c, .{ ox + 13 * @cos(q * std.math.tau), oy + 13 * @sin(q * std.math.tau) }, .{ ox + 13 * @cos(q * std.math.tau + 0.25), oy + 13 * @sin(q * std.math.tau + 0.25) }, 1, cream, i);
+        } else P.orb3d(c, ox, oy, 13, .{ .col = branchHue(i * 2 + 1), .level = 0.6, .helix = false, .bubbles = 0 });
+    }
+    P.textC(c, .micro, "the rack", kr.x + kr.w / 2, kr.y - 6, inkC);
+    // ---- the specimen's orb on its lane
+    P.orb3d(c, orb_p[0], orb_p[1], 22, .{ .col = hex("#b5642e"), .level = 0.5, .core = alpha(gold, 140) });
+    // ---- the gold path: one stroke through the whole scene
+    const pts = [_][2]f32{
+        .{ orb_p[0], orb_p[1] - 24 },
+        .{ fx, base_y - 40 },
+        .{ mx, base_y - 50 },
+        .{ cx, cy - 64 },
+        .{ sx, base_y - 180 },
+        .{ bx + 40, base_y - 82 },
+    };
+    const ctrl = [_][2]f32{
+        .{ orb_p[0] - 10, base_y - 140 },
+        .{ (fx + mx) / 2, base_y - 140 },
+        .{ (mx + cx) / 2, cy - 140 },
+        .{ (cx + sx) / 2, cy - 160 },
+        .{ (sx + bx) / 2 + 40, base_y - 220 },
+    };
+    for (0..pts.len - 1) |k| {
+        var prev = pts[k];
+        for (1..25) |i| {
+            const q = quad(pts[k], ctrl[k], pts[k + 1], fi(i) / 24);
+            if (i % 2 == 0) ink(c, prev, q, 2.4, gold, k * 40 + i);
+            prev = q;
         }
-        if (pl.rack_sel == i) P.inkCircle(c, sx, sy, rad * 1.45, 2, gold, i + 40);
-        P.hot(c, Id.slot0 + @as(u8, @intCast(i)), rect(sx - rad * 1.4, sy - rad * 1.4, rad * 2.8, rad * 2.8 + 26));
     }
-    P.textC(c, .micro, fmt(&nb, "{d} places free  ·  a new row appears when only two are left", .{free}), K.x + K.w / 2, K.y + K.h - 10, cream);
-    const L = rect(r.x + 24, r.y + 60, r.w * 0.22 - 40, r.h * 0.56);
-    sheet(c, L, "Bottles waiting");
-    for (0..3) |i| {
-        const y = L.y + 60 + fi(i) * (L.h - 80) / 3;
-        P.orb3d(c, L.x + 50, y + 20, 22, .{ .col = cols[6 + i], .level = 0.6, .shadow = true });
-        const fnum = [_]usize{ 1, 4, 2 };
-        P.text(c, .xs_medium, fmt(&nb, "F{d}", .{fnum[i]}), L.x + 86, y + 18, inkC);
-        P.text(c, .micro, if (pl.pick % 3 == i) "next into the rack" else "waiting", L.x + 86, y + 32, sepia);
+    // the two endings: down onto the Specimen's MIDI clip, and into the rack
+    const land = [2]f32{ spec_clip.x + 18, spec_clip.y + spec_clip.h / 2 };
+    var prev = pts[pts.len - 1];
+    for (1..25) |i| {
+        const q = quad(pts[pts.len - 1], .{ land[0] + 160, bench.y - 60 }, land, fi(i) / 24);
+        if (i % 2 == 0) ink(c, prev, q, 2.4, verdigris, 700 + i);
+        prev = q;
     }
-    const R = rect(r.x + r.w * 0.78 + 16, r.y + 60, r.w * 0.22 - 40, r.h * 0.56);
-    sheet(c, R, "What it is");
-    const lines = [_][]const u8{ "a synth rack of Specimens", "and samples, one per key", "", "an orb keeps its genome:", "double-click it to open it", "on the bench again", "", "free places take any", "sample you drag in", "", "every place is project", "state: undo, save, collab" };
-    for (lines, 0..) |ln, i| P.text(c, .micro, ln, R.x + 16, R.y + 48 + fi(i) * 15, inkC);
-    const Mc = rect(r.x + 24, K.y + K.h + 16, r.w - 48, r.y + r.h - (K.y + K.h + 16) - 20);
-    sheet(c, Mc, "The rack's MIDI clip  (each row is a rack place)");
-    const rows: usize = 8;
-    const rh = (Mc.h - 44) / fi(rows);
-    for (0..rows) |i| {
-        const y = Mc.y + 34 + fi(i) * rh;
-        const slot = pl.rack[i];
-        P.text(c, .micro, if (slot != 0) names[slot] else "(free)", Mc.x + 16, y + rh / 2 + 3.5, if (slot != 0) inkC else faded);
-        ink(c, .{ Mc.x + 120, y + rh }, .{ Mc.x + Mc.w - 16, y + rh }, 0.5, alpha(inkC, 70), i + 700);
-        if (slot == 0) continue;
-        var h = P.hash(i * 31 + 7);
-        var x = Mc.x + 124;
-        while (x < Mc.x + Mc.w - 30) : (x += 26) {
+    prev = pts[pts.len - 1];
+    for (1..25) |i| {
+        const q = quad(pts[pts.len - 1], .{ kr.x - 10, kr.y + kr.h * 0.3 }, .{ kr.x + kr.w * 0.7, kr.y + 36 + 2 * (kr.h - 50) / 3 }, fi(i) / 24);
+        if (i % 2 == 0) ink(c, prev, q, 2.4, verdigris, 760 + i);
+        prev = q;
+    }
+    if (pl.step >= 3) P.orb3d(c, land[0], land[1], 12, .{ .col = verdigris, .level = 0.6, .helix = false });
+    waypoint(c, orb_p[0] + 6, orb_p[1] - 62, 1, "It breathes", "the orb shows the sound playing", true);
+    waypoint(c, fx + 40, base_y - 120, 2, "Open the athanor", "double-click: the Lab on this device", true);
+    waypoint(c, mx, base_y - 128, 3, "Grind & steer", "herbs = branches; the map; learn", true);
+    waypoint(c, sx - 24, base_y - 236, 4, "Distil & bottle", "fit to the sample; store a slot", false);
+    waypoint(c, land[0] + 300, bench.y - 34, 5, "Float onto MIDI", "the clip now plays the bottle", true);
+    waypoint(c, kr.x - 12, kr.y + kr.h * 0.62, 6, "Or into the rack", "a free place, on its own key", false);
+}
+
+// ------------------------------------------------------------------ 5C: the shop counter
+
+fn journeyCounter(c: *const Ctx) void {
+    const r = c.r;
+    var nb: [64]u8 = undefined;
+    const pl = &c.v.lab.play;
+    title(c, "The journey", "behind the shop counter: the timeline is the shelves, the counter is the Lab");
+    stepBtns(c);
+    // ---- the back wall: one shelf per track, jars where its clips are
+    const wall = rect(r.x + 24, r.y + 50, r.w - 48, r.h * 0.6);
+    P.wash(c, wall, hex("#4a2e1c"), 8, 0.6);
+    const tracks = [_][]const u8{ "Drums", "Specimen", "Bass", "Harvest" };
+    const tcols = [_]Rgba{ gold, ember, indigo, verdigris };
+    const sh = wall.h / 4;
+    const x0 = wall.x + 130;
+    const w = wall.w - 150;
+    var spec_shelf: f32 = 0;
+    for (tracks, 0..) |t, i| {
+        const py = wall.y + fi(i + 1) * sh - 14;
+        P.wash(c, rect(wall.x + 8, py, wall.w - 16, 12), hex("#9a6a3e"), 3, 0.4);
+        ink(c, .{ wall.x + 6, py }, .{ wall.x + wall.w - 6, py + 1 }, 1.4, inkC, i + 10);
+        // chalk bar numbers on the shelf edge
+        for (0..5) |b| {
+            const bx = x0 + fi(b) * w / 4;
+            P.text(c, .micro, fmt(&nb, "{d}", .{b * 4 + 1}), bx + 2, py + 10, cream);
+        }
+        // the shelf's label card
+        const lc = rect(wall.x + 14, py - 40, 96, 24);
+        P.paperTag(c, lc);
+        c.e.text(.xs_medium, t, lc.x + 8, lc.y + 16, inkC, c.r);
+        // jars along time = clips
+        var h = P.hash(i * 77 + 5);
+        var x = x0 + 14;
+        const jar_h = sh - 40;
+        while (x < x0 + w - 20) : (x += 46) {
             h = P.hash(h);
-            if (P.unit(h) < 0.45) {
-                P.wash(c, rect(x, y + 2, 20, rh - 4), alpha(cols[slot], 200), 3, 0.3);
-                P.inkRect(c, rect(x, y + 2, 20, rh - 4), 0.7, inkC, h);
-            }
+            const has = switch (i) {
+                0 => true,
+                1 => x < x0 + w * 0.7,
+                2 => P.unit(h) < 0.8,
+                else => x > x0 + w * 0.7 and pl.step >= 4,
+            };
+            if (!has) continue;
+            P.vial(c, x, py - jar_h, 22, jar_h, .{ .level = 0.4 + 0.5 * P.unit(h), .col = tcols[i], .kind = if (i == 1) .flame else .strain, .seed = h % 997, .gens = 12 });
         }
+        if (i == 1) spec_shelf = py;
+    }
+    // the playhead: a weighted string hanging across the shelves
+    const phx = x0 + w * 0.46;
+    ink(c, .{ phx, wall.y + 4 }, .{ phx, wall.y + wall.h - 6 }, 1, gold, 5);
+    P.blob(c, phx, wall.y + wall.h - 8, 6, gold);
+    // the Specimen's own orb at the start of its shelf
+    P.orb3d(c, x0 - 30, spec_shelf - 22, 18, .{ .col = hex("#b5642e"), .level = 0.5, .core = alpha(gold, 140) });
+    // ---- the counter: the Lab laid out on it
+    const ctr = rect(r.x + 24, wall.y + wall.h + 10, r.w - 48, r.y + r.h - (wall.y + wall.h + 10) - 16);
+    P.wash(c, ctr, hex("#8a5a32"), 10, 0.5);
+    P.inkRect(c, ctr, 1.6, inkC, 20);
+    const top_y = ctr.y + ctr.h - 78;
+    ink(c, .{ ctr.x, top_y }, .{ ctr.x + ctr.w, top_y + 1 }, 1.2, inkC, 21);
+    // the ledger (the genome), open on the counter
+    const lg = rect(ctr.x + 20, top_y - 70, 200, 90);
+    P.paper(c, lg, parchment, 4);
+    for (0..G.n_dna) |k| {
+        const yy = lg.y + 10 + fi(k % 6) * 12;
+        const xx = lg.x + 10 + fi(k / 6) * 96;
+        c.e.text(.micro, P.short[k], xx, yy + 8, inkC, c.r);
+        P.wash(c, rect(xx + 28, yy + 2, 56 * c.dna[k], 6), geneCol(k), 3, 0.3);
+    }
+    // mortar, cauldron, bottles, the bell (render), the rack cabinet
+    const mx = ctr.x + 290;
+    P.wash(c, rect(mx - 36, top_y - 34, 72, 40), hex("#9a8a78"), 18, 0.4);
+    ink(c, .{ mx + 4, top_y - 20 }, .{ mx + 30, top_y - 70 }, 5, hex("#7a6a58"), 22);
+    const cx = ctr.x + ctr.w * 0.42;
+    P.orb3d(c, cx, top_y - 56, 54, .{ .col = hex("#b5642e"), .level = 0.55, .core = alpha(gold, 140), .bubbles = 0.5 });
+    for (0..5) |i| P.vial(c, cx + 110 + fi(i) * 28, top_y - 70, 18, 70, .{ .level = 0.7, .col = branchHue(i * 2), .kind = .flame, .seed = 300 + i, .gens = 12, .sealed = true });
+    const bell = [2]f32{ cx + 290, top_y - 16 };
+    P.wash(c, rect(bell[0] - 22, bell[1] - 30, 44, 30), gold, 18, 0.3);
+    P.inkRect(c, rect(bell[0] - 26, bell[1], 52, 6), 1, inkC, 23);
+    P.text(c, .micro, "the bell: render", bell[0] - 34, bell[1] + 22, cream);
+    const kr = rect(ctr.x + ctr.w - 170, top_y - 110, 150, 120);
+    P.wash(c, kr, hex("#6b4226"), 8, 0.5);
+    P.inkRect(c, kr, 1.4, inkC, 24);
+    for (0..6) |i| {
+        const ox = kr.x + 28 + fi(i % 3) * 47;
+        const oy = kr.y + 32 + fi(i / 3) * 52;
+        if (i == 4 or i == 5) {
+            var q: f32 = 0;
+            while (q < 1) : (q += 1.0 / 12.0) ink(c, .{ ox + 13 * @cos(q * std.math.tau), oy + 13 * @sin(q * std.math.tau) }, .{ ox + 13 * @cos(q * std.math.tau + 0.25), oy + 13 * @sin(q * std.math.tau + 0.25) }, 1, cream, i);
+        } else P.orb3d(c, ox, oy, 13, .{ .col = branchHue(i * 3 + 1), .level = 0.6, .helix = false, .bubbles = 0 });
+    }
+    P.text(c, .micro, "the rack", kr.x + 4, kr.y - 6, cream);
+    // the moves between wall and counter
+    const take = [2]f32{ x0 + 14, spec_shelf - 30 };
+    var prev = take;
+    for (1..25) |i| {
+        const q = quad(take, .{ take[0] - 40, top_y - 160 }, .{ cx - 60, top_y - 90 }, fi(i) / 24);
+        if (i % 2 == 0) ink(c, prev, q, 2.4, gold, 600 + i);
+        prev = q;
+    }
+    const back = [2]f32{ phx + 20, spec_shelf - 40 };
+    prev = .{ cx + 150, top_y - 80 };
+    for (1..25) |i| {
+        const q = quad(.{ cx + 150, top_y - 80 }, .{ phx + 140, top_y - 160 }, back, fi(i) / 24);
+        if (i % 2 == 0) ink(c, prev, q, 2.4, verdigris, 650 + i);
+        prev = q;
+    }
+    if (pl.step >= 3) P.vial(c, back[0], spec_shelf - (sh - 40), 22, sh - 40, .{ .level = 0.8, .col = verdigris, .kind = .flame, .seed = 5, .sealed = true, .selected = true });
+    // the steps, as notes pinned along the counter front
+    const notes = [_][2][]const u8{
+        .{ "1  Its orb on the shelf", "the sound playing, at the shelf's start" },
+        .{ "2  Take a jar down", "open: the Lab on this device" },
+        .{ "3  Work the counter", "grind, steer, learn, seal genes" },
+        .{ "4  Bottle it", "store a slot (one undo step)" },
+        .{ "5  Put it on a shelf", "at the playhead: a clip plays it" },
+        .{ "6  Or into the rack", "a free place on its own key" },
+    };
+    const nw = (ctr.w - 40) / 6;
+    for (notes, 0..) |n, i| {
+        const nr = rect(ctr.x + 20 + fi(i) * nw, top_y + 14, nw - 10, 52);
+        if (nr.h < 30) break;
+        P.paperTag(c, nr);
+        if (pl.step == i) P.inkRect(c, nr.inset(-3), 2, gold, i + 30);
+        c.e.text(.xs_medium, n[0], nr.x + 8, nr.y + 16, inkC, c.r);
+        c.e.text(.micro, n[1], nr.x + 8, nr.y + 30, sepia, c.r);
     }
 }

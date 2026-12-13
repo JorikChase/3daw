@@ -70,7 +70,7 @@ pub fn screen(c: *const Ctx, k: usize) void {
         2 => network(c),
         3 => learn(c),
         4 => journey(c),
-        else => P.rackScreen(c, .{ .panel = &rackPanel, .cabinet = alpha(hex("#bfefff"), 90), .socket = alpha(deep, 200), .ink = ink, .dim = dim, .on_cab = ink, .accent = lime, .cols = .{ 0, hex("#21b3a8"), leaf, sun, hex("#cfe6ee"), sky, coral, violet, lime } }),
+        else => P.rackScreen(c, .{ .panel = &rackPanel, .cabinet = alpha(hex("#bfefff"), 90), .socket = alpha(deep, 200), .ink = ink, .dim = dim, .on_cab = ink, .on_cab_dim = dim, .accent = lime }),
     }
 }
 

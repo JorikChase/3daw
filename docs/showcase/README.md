@@ -4,6 +4,56 @@ Design renders and screenshots of 3DAW (D161). Every image here is 3DAW's own re
 offscreen and draws with its own WebGPU renderer. There are no reference images, mock-ups from
 other tools, or borrowed art.
 
+## Specimen redesign: phase 1c, the rack and the Athanor journey
+
+Jorik's 1b verdict:
+- **Good:** A1–A5, B1–B5, C2 and C3. These are unchanged.
+- **Needs work:** A6, B6, C5 and C6. These are reworked here.
+- **No comment:** C1 and C4. These are unchanged.
+
+Only the changed screens were re-rendered. As before, every render was taken after real clicks
+through the UI tree.
+
+| Screen | A Observatory | B Greenhouse | C Athanor |
+|---|---|---|---|
+| 6 Rack (reworked) | [A6](specimen-1b/A6-rack.jpg) | [B6](specimen-1b/B6-rack.jpg) | [C6](specimen-1b/C6-rack.jpg) |
+| 5 Journey: two new options | | | [C5 B · one scene](specimen-1b/C5b-scene.jpg) · [C5 C · the shop counter](specimen-1b/C5c-counter.jpg) · ([C5 A · the station strip](specimen-1b/C5-journey.jpg), unchanged) |
+
+**The rack, in all three looks ("more possible rack items").**
+- **More places:** 16 per page, with pages. Page 1 is "Leads & pads", page 2 "Kits & chops",
+  page 3 is empty, and a new page appears when fewer than 4 places are free.
+- **Place types:**
+  - a Specimen orb (a bottle from the Lab, which keeps its genome);
+  - a sample (drawn as an orb with its waveform);
+  - a kit (four pads in one place);
+  - a plug-in slot (a hosted instrument, later);
+  - free.
+- **Per-place actions:** Mute, Solo, Choke group (–/A/B/C), Swap with next, Key range (one to
+  six keys), Open in the Lab, and Remove. Each place shows M/S/choke chips and its keys.
+- **The rack's macros:** Grow, Heat, Tone, Space, Drive, Width, Swing and Mix.
+- **A key map:** a keyboard showing which keys each place plays.
+- **Clicking:** click a free place and the next bottle lands there. Click a page, a place, or an
+  action to use it.
+
+**The Athanor journey: two alternatives to the station strip (pick one, or keep A).** On screen
+5, the three options and Back / Next are clickable.
+- **B · one scene.** One continuous painted scene, followed along a single gold path. The orb
+  breathes on its lane of the bench (the timeline). The path rises into the athanor (open the
+  Lab), runs through the mortar and cauldron (grind and steer), then the still and the bottles
+  (distil and bottle). It splits down onto the Specimen's MIDI clip and across into the rack.
+  Each of the six steps is a numbered marker naming its real function.
+- **C · the shop counter.** Seen from behind the counter. The back wall's shelves are the tracks,
+  the jars on them are the clips in time, and a weighted string is the playhead. The counter is
+  the Lab: the ledger (genome), mortar, cauldron, bottles, a bell (render) and the rack cabinet.
+  You take a jar down to work on it, and put the bottle back on a shelf at the playhead (a clip
+  that plays it) or into the rack. The six steps are notes along the counter's edge.
+
+To reproduce, or render only these screens:
+
+```bash
+python3 -I scripts/specimen_showcase.py --only A6,B6,C5,C6
+```
+
 ## Specimen redesign: phase 1b, all three looks (D164, D165)
 
 All three looks stay in development (D164). Each was reworked from Jorik's feedback on phase 1.
