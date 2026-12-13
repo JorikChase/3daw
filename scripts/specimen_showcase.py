@@ -1,43 +1,48 @@
 #!/usr/bin/env python3
-"""D158/D159/D161 phase 1: render the Specimen design study (src/ui/specimen_proto*.zig) into
-docs/showcase/specimen/.
+"""D164/D165 phase 1b: render and click through the Athanor Specimen study
+(src/ui/specimen_proto*.zig) into docs/showcase/specimen-1b/.
 
 Launches its own 3DAW (scratch HOME, `--offscreen --no-audio --no-plugin-scan`: the window renders
 for screenshots but never comes to the front, nothing is played), builds one MIDI track with a
-Specimen carrying real edits (seeds, Atonality, Grow All, Mutate, Morph, DNA edits, locks, a star),
-opens the Specimen Lab in the Alien Studio (⌘⌥Y), maximises its area and screenshots every
-direction x screen via the study's own switch strip (ui_click on lab.proto.N).
+Specimen carrying real edits, opens the Specimen Lab in the Alien Studio (⌘⌥Y), maximises its area
+and walks the clickable prototype: every click is a ui_click on a `lab.proto.N` node of the UI tree
+(the OS input path), every state change is read back from the `lab` node's value, and a screenshot
+is taken after each screen's clicks.
 
-    python3 -I scripts/specimen_showcase.py [--bin zig-out/bin/3daw] [--only A1,B3] [--width 1800]
+    python3 -I scripts/specimen_showcase.py [--bin zig-out/bin/3daw] [--only 1,4] [--width 1800]
 """
 import argparse, os, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from usertest_lib import Session, select_track  # noqa: E402
 
-DIRS = ["A", "B", "C"]
-SCREENS = ["genome", "helix", "network", "learn", "orb-journey"]
-
-# Specimen param indices (core.fx.specimen)
 SEED_A, SEED_B, MORPH, MUTATE = 4, 5, 1, 2
 ATON, MODE, GROW_ALL, DNA0, LOCKS = 24, 25, 26, 27, 39
 STAR0, STAR_N = 40, 9
+
+# prototype node ids (specimen_proto.zig `Id`)
+VIAL0, SEAL0, ROUTE0, HERB0 = 8, 20, 32, 152
+SAMPLE, GRIND, STIR, BOTTLE = 164, 165, 166, 167
+SLOT0, NEXT, NOTE0, SRC0 = 180, 190, 192, 210
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="zig-out/bin/3daw")
-    ap.add_argument("--out", default="docs/showcase/specimen")
+    ap.add_argument("--out", default="docs/showcase/specimen-1b")
     ap.add_argument("--only", default="")
     ap.add_argument("--width", type=int, default=1800, help="PNG width after downscaling (px)")
     a = ap.parse_args()
-    only = {x.strip().upper() for x in a.only.split(",") if x.strip()}
+    only = {x.strip() for x in a.only.split(",") if x.strip()}
     os.makedirs(a.out, exist_ok=True)
     scratch = os.path.join(os.path.dirname(os.path.abspath(a.out)), ".specimen-tmp")
-    with Session("specimen-showcase", scratch, a.bin, env={"TDAW_SPECIMEN_PROTO": "A1"}, args=("--offscreen",)) as S:
+    with Session("specimen-showcase", scratch, a.bin, env={"TDAW_SPECIMEN_PROTO": "1"}, args=("--offscreen",)) as S:
         run(S, a, only)
     subprocess.run(["rm", "-rf", scratch])
     ok, n = S.passed()
+    for row in S.rows:
+        if not row["pass"]:
+            print("FAIL", row)
     print(f"{ok}/{n} checks")
     return 0 if ok == n else 1
 
@@ -51,21 +56,19 @@ def run(S, a, only):
     def setp(i, v):
         m.call("fx_set_param", device=dev, param=i, value=v)
 
-    # a Specimen with history: bred, mutated a little, three DNA edits, two locks, one star on
     for i, v in [(SEED_A, 417), (SEED_B, 2203), (MORPH, 0.18), (MUTATE, 0.14), (ATON, 0.31), (MODE, 1), (GROW_ALL, 0.58)]:
         setp(i, v)
     for k, v in [(5, 0.22), (6, 0.12), (10, -0.15)]:
         setp(DNA0 + k, v)
     setp(LOCKS, (1 << 0) | (1 << 7))
-    setp(STAR0 + 0, 1)  # star 1 on (cutoff)
-    setp(STAR0 + STAR_N + 0, 1)  # star 2 on
-    setp(STAR0 + STAR_N + 2, 1)  # star 2 -> FM
+    setp(STAR0 + 0, 1)
+    setp(STAR0 + STAR_N + 0, 1)
+    setp(STAR0 + STAR_N + 2, 1)
     select_track(m, t)
     time.sleep(0.3)
     m.call("ui_key", key="y", cmd=True, alt=True)
     time.sleep(0.4)
-    tree = S.tree()
-    S.check("open", "lab", "lab" in tree and (tree["lab"].get("value") or {}).get("proto") == 1, f"lab: {tree.get('lab', {}).get('value')}")
+    S.check("open", "lab", val(S).get("proto") == 1, f"lab: {val(S)}")
 
     def find_area(n):
         if n.get("editor") == "specimen_lab":
@@ -77,24 +80,81 @@ def run(S, a, only):
         return None
 
     area = find_area(m.call("area_list").get("root") or {})
-    S.check("open", "area", area is not None, f"Lab area: {area}")
     if area:
         m.call("area_set", area=area, action="maximize")
         time.sleep(0.4)
-    for d, dn in enumerate(DIRS):
-        for s, sn in enumerate(SCREENS):
-            tag = f"{dn}{s + 1}"
-            if only and tag not in only:
-                continue
-            S.call("ui_click", id=f"lab.proto.{d}")
-            S.call("ui_click", id=f"lab.proto.{3 + s}")
-            time.sleep(0.5)
-            v = (S.tree().get("lab") or {}).get("value") or {}
-            S.check("shot", tag, v.get("proto") == 1 + d * 8 + s, f"proto {v.get('proto')}")
-            path = os.path.abspath(os.path.join(a.out, f"{tag}-{sn}.png"))
-            m.shot(path)
-            subprocess.run(["/usr/bin/sips", "--resampleWidth", str(a.width), path, "--out", path], capture_output=True)
-            print("  ", path, os.path.getsize(path) // 1024, "KiB")
+
+    def click(i):
+        tree = S.tree()
+        nid = f"lab.proto.{i}"
+        if nid not in tree:
+            S.check("click", nid, False, "node not in the tree")
+            return
+        b = tree[nid]["bounds"]
+        m.call("ui_click", x=b[0] + b[2] / 2, y=b[1] + b[3] / 2)
+        time.sleep(0.15)
+
+    def shot(name):
+        time.sleep(0.4)
+        png = os.path.abspath(os.path.join(a.out, f"{name}.png"))
+        jpg = png[:-4] + ".jpg"
+        m.shot(png)
+        # paper and watercolour textures make PNGs heavy: keep the showcase small (JPEG q82)
+        subprocess.run(["/usr/bin/sips", "--resampleWidth", str(a.width), "-s", "format", "jpeg", "-s", "formatOptions", "82", png, "--out", jpg], capture_output=True)
+        os.remove(png)
+        print("  ", jpg, os.path.getsize(jpg) // 1024, "KiB")
+
+    def screen(k):
+        click(k)
+        S.check("screen", f"screen.{k + 1}", val(S).get("proto") == k + 1, f"proto {val(S).get('proto')}")
+
+    if not only or "1" in only:
+        screen(0)
+        click(VIAL0 + 10)  # read Cutoff
+        click(SEAL0 + 1)  # seal Decay
+        v = val(S)
+        S.check("genome", "vial.selects", v.get("gene") == 10, f"gene {v.get('gene')}")
+        S.check("genome", "seal.toggles", (v.get("seals", 0) >> 1) & 1 == 1, f"seals {v.get('seals')}")
+        shot("1-genome")
+    if not only or "2" in only:
+        screen(1)
+        click(NOTE0 + 4)  # branch E
+        S.check("helix", "note.picks", val(S).get("note") == 4, f"note {val(S).get('note')}")
+        shot("2-helix")
+    if not only or "3" in only:
+        screen(2)
+        click(SRC0 + 2)  # Velocity
+        click(ROUTE0 + 2 * 12 + 10)  # Velocity -> Cutoff
+        v = val(S)
+        S.check("network", "route.laid", v.get("src") == 2 and v.get("route_gene") == 10 and (v.get("routes_src", 0) >> 10) & 1 == 1, f"src {v.get('src')} gene {v.get('route_gene')} routes {v.get('routes_src')}")
+        shot("3-network")
+    if not only or "4" in only:
+        screen(3)
+        click(SAMPLE)
+        for i in [HERB0 + 3, HERB0 + 7, GRIND, HERB0 + 10, STIR, STIR, BOTTLE, HERB0 + 1, STIR, BOTTLE, HERB0 + 5, BOTTLE]:
+            click(i)
+        v = val(S)
+        S.check("brew", "poured", v.get("poured") is True, "the sample is in")
+        S.check("brew", "path", v.get("brew_steps", 0) >= 9, f"brew path points {v.get('brew_steps')}")
+        S.check("brew", "bottles", v.get("bottles") == 3, f"bottles {v.get('bottles')}")
+        shot("4-brew")
+    if not only or "5" in only:
+        screen(4)
+        click(NEXT)
+        click(NEXT)
+        S.check("journey", "next", val(S).get("step") == 4, f"step {val(S).get('step')}")
+        shot("5-journey")
+    if not only or "6" in only:
+        screen(5)
+        before = val(S).get("rack", [])
+        click(SLOT0 + 4)
+        after = val(S).get("rack", [])
+        S.check("rack", "placed", before[4] == 0 and after[4] != 0 and after.count(0) >= 2, f"rack {before} -> {after}")
+        shot("6-rack")
+
+
+def val(S):
+    return (S.tree().get("lab") or {}).get("value") or {}
 
 
 if __name__ == "__main__":

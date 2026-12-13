@@ -353,6 +353,249 @@ fn orbFrag(in: VOut) -> vec4f {
   return acc * disc * in.color.a;
 }
 
+
+// ---- D165 Specimen: the 3D orb (OrbLook.sphere, style 3) ------------------------------------
+// A real sphere, not a disc: per pixel the view ray crosses a glass shell (Fresnel reflection of
+// a soft workshop environment, two speculars, rim), then an inner sphere of radius 0.93 holding
+// liquid under a tilted plane seen from a camera pitched 0.38 rad down. The ray's path length in
+// the liquid gives Beer-Lambert absorption and emissive volume glow; where the ray meets the
+// plane first we see the liquid's top surface (its own Fresnel + waves). The interior is looked
+// up through a refraction offset, bubbles drift in the volume, strata follow the liquid height.
+// Below the sphere (inside the glow padding) a contact shadow and a focused caustic.
+// kind bits 12-13: pass (0 whole orb, 1 body only, 2 glass shell only) so a scene can sit inside.
+fn envLight(r: vec3f, tint: vec3f) -> vec3f {
+  // warm ceiling, dark walls, an ember-lit floor, one soft window box up-left
+  let up = clamp(r.y, -1.0, 1.0);
+  var c = mix(vec3f(0.10, 0.07, 0.05), vec3f(0.95, 0.86, 0.70), smoothstep(0.0, 0.9, up));
+  c = mix(c, tint * 0.55 + vec3f(0.12, 0.05, 0.02), smoothstep(0.0, -0.8, up));
+  let wq = (r.xy - vec2f(-0.48, 0.55)) / vec2f(0.22, 0.16);
+  let win = clamp(1.0 - max(abs(wq.x), abs(wq.y)), 0.0, 1.0);
+  c = c + vec3f(1.0, 0.97, 0.9) * smoothstep(0.0, 0.25, win) * 1.6;
+  return c;
+}
+fn sphereFrag(in: VOut) -> vec4f {
+  let glow = f32((in.kind >> 16u) & 255u);
+  let R = max(in.halfsz.x - glow, 1.0);
+  let p = in.local / R;
+  let v = vec2f(p.x, -p.y);
+  let rr = length(v);
+  let opass = (in.kind >> 12u) & 3u;
+  let strata = ((in.kind >> 10u) & 1u) == 1u;
+  let wave = ((in.kind >> 11u) & 1u) == 1u;
+  let level = in.prm.x;
+  let tilt = in.prm.y;
+  let time = in.prm.z;
+  let swirl = in.prm.w;
+  let off = u32(in.radius);
+  let col = in.color.rgb;
+  let white = vec3f(1.0);
+  var core = vec4f(0.0);
+  var col2 = col;
+  var mixv = 0.0;
+  var amp = 0.035;
+  var nw = 0u;
+  var ns = 0u;
+  if (off >= 12u) {
+    core = vec4f(plotd[off], plotd[off + 1u], plotd[off + 2u], plotd[off + 3u]);
+    col2 = vec3f(plotd[off + 4u], plotd[off + 5u], plotd[off + 6u]);
+    mixv = plotd[off + 7u];
+    amp = plotd[off + 8u];
+    nw = u32(plotd[off + 9u]);
+    ns = u32(plotd[off + 10u]);
+  }
+  // ---- outside: contact shadow + caustic on the surface below (body pass only)
+  if (rr > 1.0) {
+    if (opass == 2u || glow <= 0.0) { return vec4f(0.0); }
+    let sq = (v - vec2f(0.0, -1.06)) / vec2f(0.95, 0.16);
+    let sh = exp(-dot(sq, sq) * 1.6) * 0.55;
+    let cq = (v - vec2f(0.10, -1.03)) / vec2f(0.34, 0.06);
+    let ca = exp(-dot(cq, cq) * 2.2) * 0.85;
+    var o = vec4f(0.0, 0.0, 0.0, sh * in.color.a);
+    o = vec4f(o.rgb + mix(col, white, 0.45) * ca * in.color.a, o.a);
+    let halo = glowAdd(col, (rr - 1.0) * R, glow * 0.6, 0.22 * in.color.a);
+    return o + halo;
+  }
+  let disc = clamp((1.0 - rr) * R + 0.5, 0.0, 1.0);
+  let z = sqrt(max(0.0, 1.0 - rr * rr));
+  let N = vec3f(v, z);
+  let V = vec3f(0.0, 0.0, 1.0);
+  let Rv = reflect(-V, N);
+  let fres = 0.04 + 0.96 * pow(1.0 - z, 5.0);
+  let L1 = normalize(vec3f(-0.5, 0.62, 0.62));
+  let L2 = normalize(vec3f(0.75, -0.2, 0.55));
+  let spec = pow(max(dot(Rv, L1), 0.0), 120.0) * 2.2 + pow(max(dot(Rv, L1), 0.0), 12.0) * 0.18 + pow(max(dot(Rv, L2), 0.0), 40.0) * 0.4;
+  // ---- interior (body)
+  var acc = vec4f(0.0);
+  if (opass != 2u) {
+    // the back wall of the glass, seen through: dark, warm, lit at the bottom by the liquid
+    // the far wall: the workshop seen through glass, dim and warm, a soft refracted window
+    let bw = (v - vec2f(0.30, -0.35)) / vec2f(0.34, 0.24);
+    let back = mix(vec3f(0.20, 0.14, 0.10), vec3f(0.06, 0.045, 0.04), rr) + vec3f(0.35, 0.30, 0.24) * clamp(1.0 - length(bw), 0.0, 1.0) * 0.6;
+    acc = vec4f(back * 0.62, 0.62);
+    // refraction: the interior is seen pulled toward the centre near the rim
+    let vi = v * (1.0 - 0.16 * (1.0 - z));
+    let ri = 0.93;
+    let r2 = dot(vi, vi);
+    if (r2 < ri * ri) {
+      let zi = sqrt(ri * ri - r2);
+      let pa = 0.38;
+      let ca2 = cos(pa);
+      let sa2 = sin(pa);
+      // the liquid surface height (world up), with a gentle swell and the live waveform
+      var Lh = (2.0 * clamp(level, 0.0, 1.0) - 1.0) * ri;
+      var wv = amp * sin(vi.x * 6.2832 * 1.1 + time * 2.0) + amp * 0.4 * sin(vi.x * 15.0 - time * 3.1);
+      if (wave && nw >= 2u && off >= 12u) {
+        let fx = clamp((vi.x * 0.5 + 0.5), 0.0, 1.0) * f32(nw - 1u);
+        let i = min(u32(fx), nw - 2u);
+        wv = wv + mix(plotd[off + 12u + i], plotd[off + 13u + i], fx - f32(i)) * amp * 2.2;
+      }
+      Lh = Lh + wv;
+      let tx = tan(clamp(tilt, -1.0, 1.0));
+      // h(z) = vi.y cos a + z sin a - tx x  ; liquid where h < Lh  =>  z < zc
+      let zc = (Lh - vi.y * ca2 + tx * vi.x) / sa2;
+      let zfront = min(zi, zc);
+      let len = max(0.0, zfront + zi);
+      if (len > 0.0) {
+        // liquid colour (A/B marbling, strata by height)
+        var lc = col;
+        if (mixv > 0.0) {
+          let ang = atan2(vi.y + 0.25, vi.x);
+          let mm = sin(ang * 3.0 + length(vi) * 9.0 * (0.3 + swirl) - time * (0.5 + swirl * 2.0)) * 0.5 + 0.5;
+          lc = mix(col, col2, clamp(mixv + (mm - 0.5) * (1.0 - abs(mixv * 2.0 - 1.0)) * 1.4, 0.0, 1.0));
+        }
+        let hEntry = vi.y * ca2 + zfront * sa2 - tx * vi.x;
+        if (strata && off >= 12u && ns > 0u) {
+          let yb = clamp((hEntry + ri) / (2.0 * ri), 0.0, 1.0);
+          var cum = 0.0;
+          let so = off + 12u + nw;
+          for (var k = 0u; k < min(ns, 8u); k = k + 1u) {
+            let fr = plotd[so + k * 4u + 3u];
+            if (yb >= cum) { lc = vec3f(plotd[so + k * 4u], plotd[so + k * 4u + 1u], plotd[so + k * 4u + 2u]); }
+            cum = cum + fr;
+          }
+        }
+        let thick = len / (2.0 * ri);
+        let absorb = 1.0 - exp(-thick * 3.2);
+        // lit from above: brighter just under the surface, deeper = darker and more saturated
+        let under = clamp((Lh - hEntry) / (2.0 * ri), 0.0, 1.0);
+        var body = mix(lc * 1.25 + vec3f(0.06), lc * 0.38, under);
+        // the liquid is a volume: diffuse light on the inner sphere where the ray enters it,
+        // darker toward the silhouette, a warm subsurface glow from below
+        let nIn = normalize(vec3f(vi, max(zfront, 0.0) + 0.05));
+        let dif = 0.45 + 0.75 * max(dot(nIn, L1), 0.0);
+        let sil = pow(clamp(zfront / ri, 0.0, 1.0), 0.6);
+        body = body * dif * (0.45 + 0.65 * sil) * (0.75 + 0.6 * absorb);
+        body = body + lc * 0.35 * smoothstep(0.2, -0.9, vi.y) * (1.0 - sil * 0.5);
+        // swirl streaks and drifting bubbles in the volume
+        let ang2 = atan2(vi.y + 0.35, vi.x * 1.6);
+        body = mix(body, white, smoothstep(0.86, 1.0, sin(ang2 * 2.0 + length(vi) * 10.0 - time * 1.5 * swirl)) * 0.16 * swirl);
+        let dens = in.extra;
+        if (dens > 0.0) {
+          for (var ly = 0u; ly < 2u; ly = ly + 1u) {
+            let cs = 0.20 + 0.08 * f32(ly);
+            let par = 1.0 + 0.15 * f32(ly);
+            let qb = vec2f(vi.x * par, -vi.y * par + time * (0.18 + 0.06 * f32(ly))) / cs;
+            let id = floor(qb) + f32(ly) * 13.0;
+            let f = fract(qb) - 0.5;
+            if (hash21(id) < dens) {
+              let o2 = vec2f(hash21(id + 7.3), hash21(id + 1.9)) - 0.5;
+              let br = 0.08 + 0.14 * hash21(id + 3.1);
+              let q = f - o2 * 0.5;
+              let bd = (length(q) - br) * cs * R;
+              let ring = clamp(1.2 - abs(bd + 0.6), 0.0, 1.0) * 0.6;
+              let hl = exp(-dot(q + vec2f(br * 0.4, br * 0.4), q + vec2f(br * 0.4, br * 0.4)) / (br * br * 0.08)) * 0.8;
+              body = mix(body, white, clamp(max(ring, hl) * select(1.0, 0.6, ly == 1u), 0.0, 1.0));
+            }
+          }
+        }
+        var la = 0.35 + 0.65 * absorb;
+        if (zc < zi) {
+          // we look at the top surface: its own Fresnel reflection of the ceiling
+          let sn = normalize(vec3f(-tx * 0.3, ca2, sa2));
+          let sf = 0.02 + 0.98 * pow(1.0 - max(dot(sn, V), 0.0), 5.0);
+          // the top of the liquid: lighter, a little of the ceiling in it, ripples of light
+          let rip = 0.5 + 0.5 * sin(vi.x * 18.0 + zc * 9.0 + time * 1.3);
+          var top = mix(lc * 1.45 + vec3f(0.12), envLight(reflect(-V, sn), col), 0.22 + sf);
+          top = top * (0.85 + 0.25 * rip);
+          body = top;
+          la = max(la, 0.92);
+          // the meniscus: a bright line where the surface meets the front glass, dark at the back
+          let front = clamp(1.0 - (zi - zc) * R * 0.35, 0.0, 1.0);
+          let back = clamp(1.0 - (zc + zi) * R * 0.35, 0.0, 1.0);
+          body = mix(body, white, front * 0.7);
+          body = mix(body, lc * 0.3, back * 0.6);
+        }
+        // light the glass bottom with the liquid's colour (internal glow)
+        acc = over(acc, body, la);
+      }
+      // core glow (pitch / key)
+      if (core.a > 0.0) {
+        let cd = vi - vec2f(0.0, -0.2);
+        let g = exp(-dot(cd, cd) * 6.0) * core.a;
+        acc = vec4f(acc.rgb + core.rgb * g * 0.9, acc.a);
+      }
+    }
+    // glass thickness at the rim (darker, coloured)
+    acc = over(acc, col * 0.25, smoothstep(0.86, 1.0, rr) * 0.55);
+    if (opass == 1u) { return acc * disc * in.color.a; }
+  }
+  // ---- the glass shell: Fresnel reflection, speculars, rim light, bottom caustic inside
+  let env = envLight(Rv, col);
+  var shell = vec4f(env * fres * 1.15, min(1.0, fres * 1.15));
+  shell = vec4f(shell.rgb + vec3f(1.0, 0.97, 0.92) * spec, min(1.0, shell.a + spec));
+  let rim = smoothstep(0.90, 1.0, rr);
+  shell = vec4f(shell.rgb + mix(col, white, 0.5) * rim * 0.35, min(1.0, shell.a + rim * 0.25));
+  let bq = (v - vec2f(0.05, -0.80)) / vec2f(0.42, 0.10);
+  let bc = clamp(1.0 - length(bq), 0.0, 1.0);
+  shell = vec4f(shell.rgb + mix(col, white, 0.6) * bc * 0.5, min(1.0, shell.a + bc * 0.2));
+  let o = vec4f(acc.rgb * (1.0 - shell.a) + shell.rgb, acc.a + shell.a * (1.0 - acc.a));
+  return o * disc * in.color.a;
+}
+
+// ---- D164 Athanor: hand-painted materials ------------------------------------------------------
+fn vnoise(q: vec2f) -> f32 {
+  let i = floor(q);
+  let f = fract(q);
+  let u2 = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2f(1.0, 0.0)), u2.x), mix(hash21(i + vec2f(0.0, 1.0)), hash21(i + vec2f(1.0, 1.0)), u2.x), u2.y);
+}
+fn fbm2(q: vec2f) -> f32 {
+  return vnoise(q) * 0.5 + vnoise(q * 2.03 + 17.0) * 0.28 + vnoise(q * 4.1 + 3.0) * 0.14 + vnoise(q * 8.3 + 9.0) * 0.08;
+}
+// watercolour (9): a wash with blooms, pigment pooling at the edge, granulation; m = wetness.
+// paper (10): cold-press paper: fibre noise, tooth, a warm vignette; m = tooth strength.
+fn paintMaterial(in: VOut, mat: u32, m: f32, d: f32, hs: vec2f, base: vec3f, alpha0: f32) -> vec4f {
+  let q = in.pos.xy;
+  if (mat == 9u) {
+    let seed = vec2f(f32(in.kind & 0xff00u) * 0.001, base.r * 13.0 + base.g * 7.0);
+    let bloom = fbm2(q / 46.0 + seed);
+    let fine = vnoise(q / 2.2 + seed * 3.0);
+    // wobbly edge: the wash stops short where the noise is low
+    let edge_n = (fbm2(q / 18.0 + seed + 5.0) - 0.5) * 9.0 * (0.5 + m);
+    let dd = d + edge_n;
+    let a = clamp(0.5 - dd, 0.0, 1.0);
+    if (a <= 0.0) { return vec4f(0.0); }
+    let pool = exp(-max(-dd, 0.0) / 3.5) * 0.55;          // dark pigment rim
+    var c = base * (0.78 + 0.45 * bloom) ;
+    c = mix(c, base * 0.55, pool);
+    c = c * (0.94 + 0.12 * fine);
+    var al = alpha0 * a * (0.62 + 0.38 * bloom + pool * 0.6);
+    al = min(al, 1.0);
+    return vec4f(c * al, al);
+  }
+  // paper
+  let a = clamp(0.5 - d, 0.0, 1.0);
+  let fib = fbm2(q / 3.0) * 0.6 + fbm2(vec2f(q.x / 40.0, q.y / 3.0)) * 0.4;
+  let tooth = vnoise(q / 1.6);
+  let vig = clamp(length(in.local / max(hs, vec2f(1.0))), 0.0, 1.5);
+  var c = base * (0.93 + 0.10 * fib - 0.05 * tooth * m);
+  c = c * (1.0 - 0.22 * smoothstep(0.55, 1.4, vig));
+  let blot = smoothstep(0.62, 0.80, fbm2(q / 140.0 + 31.0)) * 0.10;
+  c = c * (1.0 - blot);
+  let al = alpha0 * a;
+  return vec4f(c * al, al);
+}
+
 // ---- D107/D108 3MAGIC: isometric pixel-art prism per tile element ---------------------------
 // uv = (hw px: half width of the top diamond, side px: height of the side faces, art px size,
 // edge mask 0..15); color = body; extra = accent rgb24 (water, copper, light stripe);
@@ -523,6 +766,7 @@ fn shapeFrag(in: VOut) -> vec4f {
   }
   var alpha = in.color.a * a;
   if (mat >= 5u && mat <= 7u) { return aeroMaterial(in, mat, m, d, hs, col, alpha); }
+  if (mat == 9u || mat == 10u) { return paintMaterial(in, mat, m, d, hs, col, in.color.a); }
   var o = vec4f(col * alpha, alpha);
   if (glow > 0.0) { o = o + glowAdd(in.color.rgb, dd, glow, 0.55 * in.color.a * (1.0 - a)); }
   return o;
@@ -800,7 +1044,7 @@ fn glassFrag(in: VOut) -> vec4f {
   if (kd == 9u) { return shapeFrag(in); }
   if (kd == 10u) { return plotFrag(in); }
   if (kd == 11u) { return arcFrag(in); }
-  if (kd == 12u) { return orbFrag(in); }
+  if (kd == 12u) { if (((in.kind >> 8u) & 3u) == 3u) { return sphereFrag(in); } return orbFrag(in); }
   if (kd == 14u) { return glassFrag(in); }
   if (kd == 13u) { return isoFrag(in); }
   if (in.kind == 6u) { // right-pointing triangle filling the rect (play icon)

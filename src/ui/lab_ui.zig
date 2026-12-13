@@ -83,9 +83,11 @@ pub const State = struct {
     /// D158 phase 1 design study (specimen_proto.zig): 0 = off; set from `TDAW_SPECIMEN_PROTO`.
     proto: u8 = 0,
     proto_env: bool = false,
+    /// The prototype's own clickable state (D164).
+    play: proto.Play = .{},
 };
 
-fn protoCode(k: usize) u16 {
+fn protoCode(k: u8) u16 {
     return code(.proto, k);
 }
 
@@ -246,7 +248,7 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
         v.lab.proto_env = true;
         v.lab.proto = proto.fromEnv();
     }
-    if (v.lab.proto != 0) return proto.draw_(v, e, p, d, r, protoCode);
+    if (v.lab.proto != 0) return proto.draw_(v, e, p, d, r, &protoCode);
     const fx = &d.fx;
     // ---- the ring
     const st = L.stage;
@@ -405,7 +407,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
     const i: usize = c & 0xff;
     const h = hitOf(c);
     if (h == .proto) {
-        v.lab.proto = proto.press(v.lab.proto, i);
+        v.lab.proto = proto.press(v, v.lab.proto, @intCast(i), device(v));
         return;
     }
     if (h == .add) {
@@ -549,8 +551,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         return put(w, first, filter, .{ .id = "lab.add", .parent = "lab", .role = "button", .name = "Add a Specimen", .rect = .{ .x = r.x + 12, .y = r.y + 36, .w = 190, .h = 24 }, .visible = true, .actions = "[\"click\"]" });
     };
     if (v.lab.proto != 0) {
-        try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen design study", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"proto\":{d}}}", .{ sp.dev.id, v.lab.proto }) });
-        for (0..proto.n_dir + proto.n_screen) |k| try put(w, first, filter, .{ .id = try F(&idb, "lab.proto.{d}", .{k}), .parent = "lab", .role = "button", .name = if (k < proto.n_dir) proto.directions[k] else proto.screens[k - proto.n_dir], .rect = proto.chipRect(r, k), .visible = true, .actions = "[\"click\"]" });
+        try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen design study", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"proto\":{d},\"gene\":{d},\"seals\":{d},\"src\":{d},\"route_gene\":{d},\"routes_src\":{d},\"brew_steps\":{d},\"poured\":{},\"grind\":{d},\"bottles\":{d},\"pick\":{d},\"rack\":[{d},{d},{d},{d},{d},{d},{d},{d}],\"rack_sel\":{d},\"step\":{d},\"note\":{d}}}", .{ sp.dev.id, v.lab.proto, v.lab.play.gene, v.lab.play.seals, v.lab.play.src, v.lab.play.route_gene, v.lab.play.routes[v.lab.play.src], v.lab.play.n_path, v.lab.play.poured, v.lab.play.grind, v.lab.play.bottles, v.lab.play.pick, v.lab.play.rack[0], v.lab.play.rack[1], v.lab.play.rack[2], v.lab.play.rack[3], v.lab.play.rack[4], v.lab.play.rack[5], v.lab.play.rack[6], v.lab.play.rack[7], v.lab.play.rack_sel, v.lab.play.step, v.lab.play.note }) });
+        const pl = &v.lab.play;
+        for (0..256) |k| if (pl.live[k]) try put(w, first, filter, .{ .id = try F(&idb, "lab.proto.{d}", .{k}), .parent = "lab", .role = "button", .name = proto.nodeName(@intCast(k)), .rect = pl.nodes[k], .visible = true, .actions = "[\"click\"]" });
         return;
     }
     const fx = &sp.dev.fx;

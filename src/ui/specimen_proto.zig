@@ -29,40 +29,71 @@ pub const mix = tk.mix;
 pub const tau = std.math.tau;
 pub const pi = std.math.pi;
 
-pub const directions = [_][]const u8{ "A  Observatory", "B  Greenhouse", "C  Athanor" };
-pub const screens = [_][]const u8{ "1 Genome", "2 Helix", "3 Network", "4 Learn", "5 Orb journey" };
-pub const n_dir = directions.len;
+pub const screens = [_][]const u8{ "1 Genome", "2 Helix", "3 Network", "4 Brew & learn", "5 Orb journey", "6 Rack" };
 pub const n_screen = screens.len;
 
-/// `v.lab.proto`: 0 = off, else 1 + dir * 8 + screen.
-pub fn encode(dir: usize, scr: usize) u8 {
-    return @intCast(1 + dir * 8 + scr);
-}
-pub fn dirOf(p: u8) usize {
-    return (p - 1) / 8;
-}
+/// `v.lab.proto`: 0 = off, else 1 + screen.
 pub fn screenOf(p: u8) usize {
-    return (p - 1) % 8;
+    return @min(n_screen - 1, (p - 1) % 8);
 }
 
-/// Reads `TDAW_SPECIMEN_PROTO` ("A1" … "C5", or "1" = A1) once.
+/// Reads `TDAW_SPECIMEN_PROTO` ("1" … "6"; a leading letter, e.g. "C3", is ignored) once.
 pub fn fromEnv() u8 {
     const raw = std.c.getenv("TDAW_SPECIMEN_PROTO") orelse return 0;
     const s = std.mem.span(raw);
-    if (s.len == 0) return 0;
-    var d: usize = 0;
-    var i: usize = 0;
-    if (s[0] >= 'A' and s[0] <= 'C') {
-        d = s[0] - 'A';
-        i = 1;
-    } else if (s[0] >= 'a' and s[0] <= 'c') {
-        d = s[0] - 'a';
-        i = 1;
-    }
-    var k: usize = 0;
-    if (i < s.len and s[i] >= '1' and s[i] <= '5') k = s[i] - '1';
-    return encode(d, k);
+    for (s) |ch| if (ch >= '1' and ch <= '6') return 1 + (ch - '1');
+    return if (s.len > 0) 1 else 0;
 }
+
+// ------------------------------------------------------------------ prototype play state
+//
+// D164: the workflow is clickable. The prototype keeps its own state (phase 2 moves each piece to
+// device params / project state); every clickable thing is a node `lab.proto.<id>` in the MCP tree.
+
+/// Clickable ids (the low byte of the `.proto` Lab hit code).
+pub const Id = struct {
+    pub const vial0: u8 = 8; // 8..19: select gene k
+    pub const seal0: u8 = 20; // 20..31: toggle the (prototype) seal on gene k
+    pub const route0: u8 = 32; // 32..151: route cell src * 12 + gene
+    pub const herb0: u8 = 152; // 152..163: add branch b's herb to the brew
+    pub const sample: u8 = 164; // pour in the sample (learn)
+    pub const grind: u8 = 165; // grind: cycles 25 / 50 / 75 / 100 %
+    pub const stir: u8 = 166; // stir toward the learned target
+    pub const bottle: u8 = 167; // bottle the brew
+    pub const empty: u8 = 168; // empty the cauldron (back to the seed)
+    pub const bottle0: u8 = 170; // 170..177: pick bottle i
+    pub const slot0: u8 = 180; // 180..187: rack slot i
+    pub const next: u8 = 190; // journey: next step
+    pub const prev: u8 = 191;
+    pub const note0: u8 = 192; // 192..203: a branch / note medallion
+    pub const src0: u8 = 210; // 210..219: select a source row
+};
+pub const n_src = 10;
+pub const src_names = [_][]const u8{ "Star I", "Star II", "Velocity", "Key", "Pressure", "Mod wheel", "Env follow", "Learned", "Per-note dice", "Branch dist" };
+
+pub const Play = struct {
+    gene: u8 = 7,
+    seals: u16 = 0,
+    seals_init: bool = false,
+    /// Routes: bit g of `routes[s]` = source s feeds gene g.
+    routes: [n_src]u16 = .{ 1 << 10, 1 << 7, (1 << 7) | (1 << 1), 1 << 5, 1 << 11, 0, 1 << 8, 1 << 0, 1 << 3, 0 },
+    src: u8 = 2,
+    route_gene: u8 = 7,
+    /// The brew: a path on the map (map units 0..1), the last point is the brew now.
+    path: [24][2]f32 = undefined,
+    n_path: u8 = 0,
+    grind: u8 = 2,
+    poured: bool = false,
+    bottles: u8 = 0,
+    bottle_at: [8][2]f32 = undefined,
+    pick: u8 = 0,
+    rack: [8]u8 = .{ 1, 2, 3, 4, 0, 0, 5, 0 },
+    rack_sel: u8 = 0,
+    step: u8 = 2,
+    note: u8 = 0,
+    nodes: [256]Rect = @splat(.{}),
+    live: [256]bool = @splat(false),
+};
 
 // ------------------------------------------------------------------ the data a screen draws
 
@@ -92,6 +123,7 @@ pub const Ctx = struct {
     seed_b: u32,
     /// Seconds for idle motion (0 where the look has no motion: renders are still).
     t: f32,
+    code: *const fn (u8) u16 = undefined,
 
     pub fn edit(c: *const Ctx, k: usize) f32 {
         return c.fx[S.dna0 + k];
@@ -403,69 +435,466 @@ pub fn rungS(k: usize, n: usize) f32 {
 pub const strip_h: f32 = 28;
 
 pub fn chipRect(r: Rect, k: usize) Rect {
-    // directions first, then screens
-    const x0 = r.x + 150;
-    if (k < n_dir) return .{ .x = x0 + fi(k) * 112, .y = r.y + 5, .w = 106, .h = 18 };
-    const j = k - n_dir;
-    const xs = x0 + fi(n_dir) * 112 + 18;
-    return .{ .x = xs + fi(j) * 96, .y = r.y + 5, .w = 90, .h = 18 };
+    return .{ .x = r.x + 220 + fi(k) * 112, .y = r.y + 5, .w = 106, .h = 18 };
 }
 
-pub fn drawStrip(v: *View, e: *E, r: Rect, cur: u8, code: fn (usize) u16) void {
-    const bg = hex("#07090c");
-    e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, bg, 0, r);
-    e.rect(.{ .x = r.x, .y = r.y + strip_h - 1, .w = r.w, .h = 1 }, hex("#2a3038"), 0, r);
-    e.text(.xs_medium, "SPECIMEN  DESIGN STUDY", r.x + 10, r.y + 18, hex("#e8ecf2"), r);
-    const d = dirOf(cur);
+/// A clickable prototype node (recorded for the MCP tree).
+pub fn hot(c: *const Ctx, id: u8, r: Rect) void {
+    c.v.node(.{ .lab = c.code(id) }, r, c.r);
+    c.v.lab.play.nodes[id] = r;
+    c.v.lab.play.live[id] = true;
+}
+
+fn drawStrip(c: *const Ctx, full: Rect, cur: u8) void {
+    const e = c.e;
+    e.rect(.{ .x = full.x, .y = full.y, .w = full.w, .h = strip_h }, hex("#120c09"), 0, full);
+    e.rect(.{ .x = full.x, .y = full.y + strip_h - 1, .w = full.w, .h = 1 }, hex("#5a3f2a"), 0, full);
+    e.text(.xs_medium, "ATHANOR  ·  SPECIMEN STUDY 1b", full.x + 10, full.y + 18, hex("#f0d9a8"), full);
     const s = screenOf(cur);
-    for (0..n_dir + n_screen) |k| {
-        const cr = chipRect(r, k);
-        const on = if (k < n_dir) k == d else k - n_dir == s;
-        const lab = if (k < n_dir) directions[k] else screens[k - n_dir];
-        const acc = if (k < n_dir) dirAccent(k) else hex("#e8ecf2");
-        e.rect(cr, if (on) alpha(acc, 60) else hex("#12161c"), 9, r);
-        prim.shape(e, cr, alpha(acc, if (on) 230 else 60), .{ .corner = @splat(.round), .size = @splat(9), .stroke = 1 }, r);
-        e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + 12.5, if (on) hex("#ffffff") else hex("#8b95a3"), r);
-        v.node(.{ .lab = code(k) }, cr, r);
+    for (0..n_screen) |k| {
+        const cr = chipRect(full, k);
+        const on = k == s;
+        const acc = hex("#e0b860");
+        e.rect(cr, if (on) alpha(acc, 70) else hex("#1d1510"), 9, full);
+        prim.shape(e, cr, alpha(acc, if (on) 230 else 70), .{ .corner = @splat(.round), .size = @splat(9), .stroke = 1 }, full);
+        e.text(.micro, screens[k], cr.x + (cr.w - e.measure(.micro, screens[k])) / 2, cr.y + 12.5, if (on) hex("#ffffff") else hex("#a8907a"), full);
+        c.v.node(.{ .lab = c.code(@intCast(k)) }, cr, full);
+        c.v.lab.play.nodes[k] = cr;
+        c.v.lab.play.live[k] = true;
     }
-    const note = "prototype  ·  real genome, branches and coupling of this Specimen";
-    e.text(.micro, note, r.x + r.w - e.measure(.micro, note) - 10, r.y + 17, hex("#6b7480"), r);
+    const note = "clickable prototype  ·  real genome, branches and coupling of this Specimen";
+    e.text(.micro, note, full.x + full.w - e.measure(.micro, note) - 10, full.y + 17, hex("#8a7360"), full);
 }
 
-pub fn dirAccent(d: usize) Rgba {
-    return switch (d) {
-        0 => hex("#4fe3ff"),
-        1 => hex("#b4ff39"),
-        else => hex("#ff8a3d"),
+/// A press on prototype node `id`: returns the new `proto` (screen) value.
+pub fn press(v: *View, cur: u8, id: u8, dev: ?*const core.Device) u8 {
+    const pl = &v.lab.play;
+    switch (id) {
+        0...7 => return 1 + @min(id, n_screen - 1),
+        Id.vial0...Id.vial0 + 11 => pl.gene = id - Id.vial0,
+        Id.seal0...Id.seal0 + 11 => pl.seals ^= @as(u16, 1) << @intCast(id - Id.seal0),
+        Id.route0...Id.route0 + n_src * 12 - 1 => {
+            const k = id - Id.route0;
+            const s: usize = k / 12;
+            const g: u4 = @intCast(k % 12);
+            pl.routes[s] ^= @as(u16, 1) << g;
+            pl.src = @intCast(s);
+            pl.route_gene = g;
+        },
+        Id.src0...Id.src0 + n_src - 1 => pl.src = id - Id.src0,
+        Id.herb0...Id.herb0 + 11 => if (dev) |d| brewAdd(pl, d, id - Id.herb0),
+        Id.sample => pl.poured = true,
+        Id.grind => pl.grind = (pl.grind + 1) % 4,
+        Id.stir => if (dev) |d| brewStir(pl, d),
+        Id.bottle => if (pl.n_path > 0 and pl.bottles < 8) {
+            pl.bottle_at[pl.bottles] = pl.path[pl.n_path - 1];
+            pl.bottles += 1;
+            pl.pick = pl.bottles - 1;
+        },
+        Id.empty => {
+            pl.n_path = 0;
+            pl.poured = false;
+        },
+        Id.bottle0...Id.bottle0 + 7 => pl.pick = id - Id.bottle0,
+        Id.slot0...Id.slot0 + 7 => {
+            const i = id - Id.slot0;
+            if (pl.rack[i] == 0) pl.rack[i] = 6 + pl.pick % 3;
+            pl.rack_sel = i;
+        },
+        Id.next => pl.step = @min(5, pl.step + 1),
+        Id.prev => pl.step -|= 1,
+        Id.note0...Id.note0 + 11 => pl.note = id - Id.note0,
+        else => {},
+    }
+    return cur;
+}
+
+// ---- the brew map (D164): genome space seen on two real axes
+//   x: dark -> bright = mean of Tone, Cutoff, FM Index;  y: short -> long = mean of Attack, Decay.
+pub fn mapPos(d: *const G.Dna) [2]f32 {
+    return .{ (d[5] + d[10] + d[7]) / 3, (d[0] + d[1]) / 2 };
+}
+/// Where branch `b`'s herb pushes the brew (its direction projected on the map), per unit grind.
+pub fn herbMove(dirs: *const G.Dirs, b: usize) [2]f32 {
+    const d = dirs[b];
+    return .{ (d[5] + d[10] + d[7]) / 3 * 0.85, (d[0] + d[1]) / 2 * 0.85 };
+}
+/// The herb's name: its note and what its branch does most (the gene it moves furthest, which way).
+pub fn herbName(dirs: *const G.Dirs, b: usize, buf: []u8) []const u8 {
+    var best: usize = 0;
+    for (0..G.n_dna) |k| if (@abs(dirs[b][k]) > @abs(dirs[b][best])) {
+        best = k;
     };
+    const up = dirs[b][best] > 0;
+    const w = switch (best) {
+        0 => if (up) "slow bloom" else "quick bite",
+        1 => if (up) "long tail" else "short tail",
+        2 => if (up) "fast growth" else "slow growth",
+        3 => if (up) "sharp sway" else "soft sway",
+        4 => if (up) "drifting" else "steady",
+        5 => if (up) "bright" else "dark",
+        6 => if (up) "high ratio" else "low ratio",
+        7 => if (up) "more bite" else "less bite",
+        8 => if (up) "breathy" else "clean",
+        9 => if (up) "hiss" else "rumble",
+        10 => if (up) "open" else "closed",
+        else => if (up) "ringing" else "plain",
+    };
+    return fmt(buf, "{s} {s}", .{ note_names[b], w });
+}
+pub fn grindAmount(pl: *const Play) f32 {
+    return 0.25 * fi(pl.grind + 1);
+}
+fn brewStart(pl: *Play, d: *const core.Device) void {
+    if (pl.n_path > 0) return;
+    const g = G.genomeOf(&d.fx, 0);
+    pl.path[0] = mapPos(&G.toDna(&g));
+    pl.n_path = 1;
+}
+pub fn brewAdd(pl: *Play, d: *const core.Device, b: usize) void {
+    brewStart(pl, d);
+    if (pl.n_path >= pl.path.len) return;
+    const dirs = G.branchDirs(@intFromFloat(@round(d.fx[S.seed_a])));
+    const m = herbMove(&dirs, b);
+    const last = pl.path[pl.n_path - 1];
+    const k = grindAmount(pl);
+    pl.path[pl.n_path] = .{ std.math.clamp(last[0] + m[0] * k, 0.02, 0.98), std.math.clamp(last[1] + m[1] * k, 0.02, 0.98) };
+    pl.n_path += 1;
+}
+/// The learned sample's place on the map (stand-in: a bright, short pluck).
+pub const target: [2]f32 = .{ 0.74, 0.26 };
+pub fn brewStir(pl: *Play, d: *const core.Device) void {
+    brewStart(pl, d);
+    if (pl.n_path >= pl.path.len or !pl.poured) return;
+    const last = pl.path[pl.n_path - 1];
+    pl.path[pl.n_path] = .{ last[0] + (target[0] - last[0]) * 0.45, last[1] + (target[1] - last[1]) * 0.45 };
+    pl.n_path += 1;
 }
 
-/// A chip press: returns the new `proto` value.
-pub fn press(cur: u8, k: usize) u8 {
-    if (k < n_dir) return encode(k, screenOf(cur));
-    return encode(dirOf(cur), k - n_dir);
-}
-
-pub fn draw_(v: *View, e: *E, p: *const core.Project, dev: *const core.Device, r: Rect, code: fn (usize) u16) void {
+pub fn draw_(v: *View, e: *E, p: *const core.Project, dev: *const core.Device, r: Rect, code: *const fn (u8) u16) void {
     const cur = v.lab.proto;
     const body: Rect = .{ .x = r.x, .y = r.y + strip_h, .w = r.w, .h = r.h - strip_h };
-    const c = ctxOf(v, e, p, dev, body, 0);
-    switch (dirOf(cur)) {
-        0 => @import("specimen_proto_a.zig").screen(&c, screenOf(cur)),
-        1 => @import("specimen_proto_b.zig").screen(&c, screenOf(cur)),
-        else => @import("specimen_proto_c.zig").screen(&c, screenOf(cur)),
+    v.lab.play.live = @splat(false);
+    var c = ctxOf(v, e, p, dev, body, 0);
+    c.code = code;
+    if (!v.lab.play.seals_init) {
+        v.lab.play.seals_init = true;
+        v.lab.play.seals = @intCast(G.locksOf(&dev.fx));
     }
-    drawStrip(v, e, r, cur, code);
+    @import("specimen_proto_c.zig").screen(&c, screenOf(cur));
+    drawStrip(&c, r, cur);
 }
 
-test "D158 prototype: env codes round-trip" {
-    for (0..n_dir) |d| for (0..n_screen) |s| {
-        const x = encode(d, s);
-        try std.testing.expectEqual(d, dirOf(x));
-        try std.testing.expectEqual(s, screenOf(x));
-        try std.testing.expectEqual(encode(1, s), press(x, 1));
-        try std.testing.expectEqual(encode(d, 2), press(x, n_dir + 2));
+/// The name of prototype node `id`, for the MCP tree.
+pub fn nodeName(id: u8) []const u8 {
+    return switch (id) {
+        0...7 => if (id < n_screen) screens[id] else "screen",
+        Id.vial0...Id.vial0 + 11 => "Gene vial",
+        Id.seal0...Id.seal0 + 11 => "Seal (lock)",
+        Id.route0...Id.route0 + n_src * 12 - 1 => "Route",
+        Id.src0...Id.src0 + n_src - 1 => "Source",
+        Id.herb0...Id.herb0 + 11 => "Herb (branch)",
+        Id.sample => "Pour in the sample",
+        Id.grind => "Grind",
+        Id.stir => "Stir toward the sample",
+        Id.bottle => "Bottle",
+        Id.empty => "Empty the cauldron",
+        Id.bottle0...Id.bottle0 + 7 => "Bottle (pick)",
+        Id.slot0...Id.slot0 + 7 => "Rack slot",
+        Id.next => "Next step",
+        Id.prev => "Previous step",
+        Id.note0...Id.note0 + 11 => "Note medallion",
+        else => "node",
     };
+}
+
+// ------------------------------------------------------------------ hand-drawn toolkit (D164)
+
+pub const ink_c = hex("#2a1b12");
+
+/// A hand-inked line: wobbles a little and breathes in width (deterministic per `seed`).
+pub fn ink(c: *const Ctx, a: [2]f32, b: [2]f32, w: f32, col: Rgba, seed: u64) void {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = @sqrt(dx * dx + dy * dy);
+    if (len < 0.5) return;
+    const n: usize = @intFromFloat(std.math.clamp(len / 14, 2, 40));
+    const nx = -dy / len;
+    const ny = dx / len;
+    var h = hash(seed *% 0x9E37 +% 11);
+    var prev = a;
+    const amp = @min(1.6, len * 0.012);
+    for (1..n + 1) |i| {
+        const t = fi(i) / fi(n);
+        h = hash(h);
+        const o = if (i == n) 0 else (unit(h) - 0.5) * 2 * amp * @sin(t * pi);
+        const q = [2]f32{ a[0] + dx * t + nx * o, a[1] + dy * t + ny * o };
+        const wv = w * (0.75 + 0.45 * unit(hash(h + 5)));
+        c.e.segment(prev[0], prev[1], q[0], q[1], wv, col, c.r);
+        prev = q;
+    }
+}
+/// A hand-drawn circle: slightly elliptical, the stroke overshoots where it closes.
+pub fn inkCircle(c: *const Ctx, cx: f32, cy: f32, r: f32, w: f32, col: Rgba, seed: u64) void {
+    const n: usize = @intFromFloat(std.math.clamp(r * 0.5, 16, 96));
+    const h0 = hash(seed + 3);
+    const ex = 1 + (unit(h0) - 0.5) * 0.05;
+    const a0 = unit(hash(h0)) * tau;
+    var prev: [2]f32 = .{ cx + r * ex * @cos(a0), cy + r * @sin(a0) };
+    var h = h0;
+    for (1..n + 3) |i| {
+        const a = a0 + fi(i) / fi(n) * tau;
+        h = hash(h);
+        const rr = r * (1 + (unit(h) - 0.5) * 0.012) * (1 + 0.012 * fi(i) / fi(n));
+        const q = [2]f32{ cx + rr * ex * @cos(a), cy + rr * @sin(a) };
+        c.e.segment(prev[0], prev[1], q[0], q[1], w * (0.7 + 0.5 * unit(hash(h + 1))), col, c.r);
+        prev = q;
+    }
+}
+pub fn inkRect(c: *const Ctx, r: Rect, w: f32, col: Rgba, seed: u64) void {
+    const o: f32 = 3;
+    ink(c, .{ r.x - o, r.y }, .{ r.x + r.w + o, r.y + 0.5 }, w, col, seed);
+    ink(c, .{ r.x + r.w, r.y - o }, .{ r.x + r.w - 0.5, r.y + r.h + o }, w, col, seed + 1);
+    ink(c, .{ r.x + r.w + o, r.y + r.h }, .{ r.x - o, r.y + r.h - 0.5 }, w, col, seed + 2);
+    ink(c, .{ r.x, r.y + r.h + o }, .{ r.x + 0.5, r.y - o }, w, col, seed + 3);
+}
+/// A watercolour wash over `r` (rounded by `rad`), `wet` 0..1.
+pub fn wash(c: *const Ctx, r: Rect, col: Rgba, rad: f32, wet: f32) void {
+    prim.shape(c.e, r, col, .{ .corner = @splat(.round), .size = @splat(rad), .material = .watercolour, .mat = wet }, c.r);
+}
+pub fn blob(c: *const Ctx, x: f32, y: f32, rad: f32, col: Rgba) void {
+    wash(c, .{ .x = x - rad, .y = y - rad, .w = 2 * rad, .h = 2 * rad }, col, rad, 0.6);
+}
+/// A sheet of cold-press paper.
+pub fn paper(c: *const Ctx, r: Rect, col: Rgba, rad: f32) void {
+    prim.shape(c.e, .{ .x = r.x + 3, .y = r.y + 5, .w = r.w, .h = r.h }, alpha(hex("#000000"), 90), .{ .corner = @splat(.round), .size = @splat(rad), .glow = 10, .material = .shadow }, c.r);
+    prim.shape(c.e, r, col, .{ .corner = @splat(.round), .size = @splat(rad), .material = .paper, .mat = 0.8 }, c.r);
+}
+/// A rune: 3-5 ink strokes on a 3x3 grid, chosen by `seed` (original glyphs, not a script).
+pub fn rune(c: *const Ctx, cx: f32, cy: f32, sz: f32, w: f32, col: Rgba, seed: u64) void {
+    var h = hash(seed *% 0x5851F42D +% 0x7E1);
+    const n = 3 + h % 3;
+    var last: u64 = 4;
+    for (0..n) |i| {
+        h = hash(h + i);
+        const nxt = h % 9;
+        const a = [2]f32{ cx + (fi(last % 3) - 1) * sz * 0.5, cy + (fi(last / 3) - 1) * sz * 0.6 };
+        const b = [2]f32{ cx + (fi(nxt % 3) - 1) * sz * 0.5, cy + (fi(nxt / 3) - 1) * sz * 0.6 };
+        if (nxt != last) ink(c, a, b, w, col, h);
+        last = if (h % 4 == 0) 4 else nxt;
+    }
+    if (h % 3 == 0) dot(c, cx + (unit(h) - 0.5) * sz * 0.6, cy + sz * 0.55, w * 0.9, col);
+}
+
+// ---- cellular automata living in the vials (D105, D164): pure functions of (seed, generations)
+
+pub const ca_w = 10;
+pub const ca_h = 22;
+pub const CaKind = enum { flame, strain, crystal };
+pub const Ca = [ca_h][ca_w]f32;
+
+/// `gens` generations of a small automaton; `power` 0..1 (the gene's value) feeds it.
+pub fn automaton(kind: CaKind, seed: u64, gens: usize, power: f32, out: *Ca) void {
+    out.* = std.mem.zeroes(Ca);
+    var h = hash(seed ^ 0xCA11);
+    switch (kind) {
+        .flame => {
+            var nxt: Ca = undefined;
+            for (0..gens) |g| {
+                // heat enters at the bottom row
+                for (0..ca_w) |x| {
+                    h = hash(h +% x +% g * 31);
+                    out[ca_h - 1][x] = if (unit(h) < 0.35 + 0.6 * power) 0.7 + 0.3 * unit(hash(h)) else 0.1;
+                }
+                for (0..ca_h - 1) |y| for (0..ca_w) |x| {
+                    const l = out[y + 1][if (x == 0) 0 else x - 1];
+                    const m = out[y + 1][x];
+                    const r = out[y + 1][@min(ca_w - 1, x + 1)];
+                    const b2 = if (y + 2 < ca_h) out[y + 2][x] else m;
+                    h = hash(h +% y *% 7 +% x);
+                    nxt[y][x] = (l + m + r + b2) / 4 * (0.86 + 0.1 * power) - 0.012 + (unit(h) - 0.5) * 0.04;
+                };
+                for (0..ca_h - 1) |y| out[y] = nxt[y];
+            }
+        },
+        .strain, .crystal => {
+            // growth from seeds on the floor: a cell joins when a neighbour below / beside holds
+            for (0..ca_w) |x| {
+                h = hash(h + x);
+                if (unit(h) < 0.35) out[ca_h - 1][x] = 1;
+            }
+            var age: f32 = 1;
+            for (0..gens) |g| {
+                age += 1;
+                var nxt = out.*;
+                for (0..ca_h) |y| for (0..ca_w) |x| {
+                    if (out[y][x] > 0) continue;
+                    const below = y + 1 < ca_h and out[y + 1][x] > 0;
+                    const side = (x > 0 and out[y][x - 1] > 0) or (x + 1 < ca_w and out[y][x + 1] > 0);
+                    const diag = y + 1 < ca_h and ((x > 0 and out[y + 1][x - 1] > 0) or (x + 1 < ca_w and out[y + 1][x + 1] > 0));
+                    h = hash(h +% (y * ca_w + x) +% g * 977);
+                    const pr: f32 = if (kind == .strain) (if (below) 0.32 + 0.5 * power else if (side) 0.06 else 0) else (if (diag) 0.25 + 0.4 * power else if (below) 0.05 else 0);
+                    if (unit(h) < pr) nxt[y][x] = age;
+                };
+                out.* = nxt;
+            }
+            // normalise: newer growth brighter
+            for (out) |*row| for (row) |*v| if (v.* > 0) {
+                v.* = 0.35 + 0.65 * v.* / age;
+            };
+        },
+    }
+}
+
+// ---- detailed volumetric vial (D164)
+
+pub const VialStyle = struct {
+    level: f32,
+    col: Rgba,
+    kind: CaKind = .flame,
+    seed: u64 = 1,
+    gens: usize = 26,
+    sealed: bool = false,
+    label: []const u8 = "",
+    selected: bool = false,
+};
+
+/// A hand-drawn glass vial with a cylindrical liquid volume, a meniscus, an automaton living in
+/// the liquid, a cork (or a wax seal), glass highlights and an inked outline. (x, y) = top of the
+/// neck's centre; the body is `w` wide and `h` tall below it.
+pub fn vial(c: *const Ctx, x: f32, y: f32, w: f32, h: f32, st: VialStyle) void {
+    const neck_w = w * 0.46;
+    const neck_h = h * 0.12;
+    const bx = x - w / 2;
+    const by = y + neck_h;
+    const bh = h - neck_h;
+    // shadow on the table
+    prim.shape(c.e, .{ .x = bx - 4, .y = by + bh - 4, .w = w + 8, .h = 10 }, alpha(hex("#000000"), 120), .{ .corner = @splat(.round), .size = @splat(5), .glow = 6, .material = .shadow }, c.r);
+    // back glass (seen through): faint, darker at the sides
+    c.e.rect(.{ .x = bx, .y = by, .w = w, .h = bh }, alpha(hex("#1a120c"), 70), w / 2.2, c.r);
+    // liquid volume: vertical strips shaded like a cylinder (dark sides, lit core)
+    const lv = std.math.clamp(st.level, 0, 1);
+    const inner = 3.0;
+    const lh = (bh - 2 * inner) * lv;
+    const ly = by + bh - inner - lh;
+    if (lh > 1) {
+        const n: usize = 9;
+        const sw = (w - 2 * inner) / fi(n);
+        for (0..n) |i| {
+            const u = (fi(i) + 0.5) / fi(n) * 2 - 1; // -1..1 across
+            const shade = 0.45 + 0.75 * @sqrt(@max(0, 1 - u * u)) - 0.12 * u;
+            const col = if (shade <= 1) tk.mix(hex("#000000"), st.col, @max(0, shade)) else tk.mix(st.col, hex("#ffffff"), @min(0.5, shade - 1));
+            const rb: f32 = if (i == 0 or i == n - 1) sw * 0.9 else 0;
+            c.e.rect(.{ .x = bx + inner + fi(i) * sw - 0.2, .y = ly, .w = sw + 0.4, .h = lh }, alpha(col, 225), rb, c.r);
+        }
+        // rounded bottom of the liquid
+        c.e.rect(.{ .x = bx + inner, .y = by + bh - inner - @min(lh, w * 0.5), .w = w - 2 * inner, .h = @min(lh, w * 0.5) }, alpha(tk.mix(st.col, hex("#000000"), 0.35), 120), (w - 2 * inner) / 2, c.r);
+        // the automaton living in the liquid
+        var ca: Ca = undefined;
+        automaton(st.kind, st.seed, st.gens, lv, &ca);
+        const cw = (w - 2 * inner - 4) / fi(ca_w);
+        const ch = (lh - 4) / fi(ca_h);
+        if (ch > 0.6) for (0..ca_h) |cy| for (0..ca_w) |cx| {
+            const val = ca[cy][cx];
+            if (val < 0.12) continue;
+            const u = (fi(cx) + 0.5) / fi(ca_w) * 2 - 1;
+            if (@abs(u) > 0.92) continue;
+            const hot_c = switch (st.kind) {
+                .flame => tk.mix(hex("#7a1a08"), if (val > 0.6) hex("#ffe9a0") else hex("#ff7a2a"), std.math.clamp(val * 1.3, 0, 1)),
+                .strain => tk.mix(tk.mix(st.col, hex("#ffffff"), 0.35), hex("#fff6d8"), val * 0.6),
+                .crystal => tk.mix(tk.mix(st.col, hex("#ffffff"), 0.5), hex("#ffffff"), val * 0.7),
+            };
+            const a: u8 = @intFromFloat(std.math.clamp(val * 255 * (1 - 0.35 * @abs(u)), 0, 255));
+            c.e.rect(.{ .x = bx + inner + 2 + fi(cx) * cw, .y = ly + 2 + fi(cy) * ch, .w = cw * 0.86, .h = ch * 0.86 }, alpha(hot_c, a), cw * 0.3, c.r);
+        };
+        // meniscus: a lit ellipse on top of the liquid
+        c.e.rect(.{ .x = bx + inner, .y = ly - 2.5, .w = w - 2 * inner, .h = 5 }, alpha(tk.mix(st.col, hex("#ffffff"), 0.55), 220), 2.5, c.r);
+        c.e.rect(.{ .x = bx + inner + 2, .y = ly - 1, .w = w - 2 * inner - 4, .h = 2 }, alpha(tk.mix(st.col, hex("#000000"), 0.3), 160), 1, c.r);
+    }
+    // glass: neck, body tint, highlights
+    c.e.rect(.{ .x = x - neck_w / 2, .y = y, .w = neck_w, .h = neck_h + 2 }, alpha(hex("#f4ead8"), 34), 2, c.r);
+    prim.shape(c.e, .{ .x = bx, .y = by, .w = w, .h = bh }, alpha(hex("#fff6e6"), 26), .{ .corner = .{ .round, .round, .round, .round }, .size = .{ w * 0.3, w * 0.3, w / 2, w / 2 }, .material = .glass, .mat = 0.5 }, c.r);
+    c.e.rect(.{ .x = bx + w * 0.16, .y = by + 6, .w = @max(1.5, w * 0.09), .h = bh * 0.72 }, alpha(hex("#ffffff"), 150), w * 0.05, c.r);
+    c.e.rect(.{ .x = bx + w * 0.74, .y = by + bh * 0.2, .w = @max(1, w * 0.05), .h = bh * 0.45 }, alpha(hex("#ffffff"), 70), w * 0.03, c.r);
+    // inked outline: shoulders, sides, rounded bottom
+    const iw: f32 = @max(1.1, w * 0.035);
+    const sd = st.seed *% 13;
+    ink(c, .{ x - neck_w / 2, y }, .{ x - neck_w / 2, by }, iw, ink_c, sd);
+    ink(c, .{ x + neck_w / 2, y }, .{ x + neck_w / 2, by }, iw, ink_c, sd + 1);
+    ink(c, .{ x - neck_w / 2, by }, .{ bx, by + w * 0.25 }, iw, ink_c, sd + 2);
+    ink(c, .{ x + neck_w / 2, by }, .{ bx + w, by + w * 0.25 }, iw, ink_c, sd + 3);
+    ink(c, .{ bx, by + w * 0.25 }, .{ bx, by + bh - w / 2 }, iw, ink_c, sd + 4);
+    ink(c, .{ bx + w, by + w * 0.25 }, .{ bx + w, by + bh - w / 2 }, iw, ink_c, sd + 5);
+    var prev = [2]f32{ bx, by + bh - w / 2 };
+    for (1..13) |i| {
+        const a = pi - fi(i) / 12 * pi;
+        const q = [2]f32{ x + w / 2 * @cos(a), by + bh - w / 2 + w / 2 * @sin(a) };
+        c.e.segment(prev[0], prev[1], q[0], q[1], iw, ink_c, c.r);
+        prev = q;
+    }
+    // cork, or a wax seal (the lock)
+    if (st.sealed) {
+        blob(c, x, y - 2, neck_w * 0.85, hex("#b0222c"));
+        dot(c, x, y - 2, neck_w * 0.45, alpha(hex("#7a1018"), 200));
+        rune(c, x, y - 2, neck_w * 0.5, 1, alpha(hex("#ffd0c0"), 200), st.seed + 99);
+    } else {
+        wash(c, .{ .x = x - neck_w * 0.6, .y = y - neck_h * 0.9, .w = neck_w * 1.2, .h = neck_h * 1.1 }, hex("#9a6a3e"), 3, 0.4);
+        inkRect(c, .{ .x = x - neck_w * 0.6, .y = y - neck_h * 0.9, .w = neck_w * 1.2, .h = neck_h * 1.1 }, iw * 0.8, ink_c, sd + 9);
+    }
+    if (st.selected) {
+        // a gold underline and brackets: picked
+        inkRect(c, .{ .x = bx - 7, .y = y - neck_h - 4, .w = w + 14, .h = h + neck_h + 10 }, 1.8, hex("#c9963a"), st.seed + 7);
+    }
+    // paper label tied on with string
+    if (st.label.len > 0) {
+        const tw = c.e.measure(.micro, st.label) + 10;
+        const lr: Rect = .{ .x = x - tw / 2, .y = by + bh * 0.62, .w = tw, .h = 14 };
+        ink(c, .{ x - neck_w / 2, by + 2 }, .{ lr.x + 4, lr.y }, 0.8, alpha(ink_c, 180), sd + 20);
+        paperTag(c, lr);
+        c.e.text(.micro, st.label, lr.x + 5, lr.y + 10.5, ink_c, c.r);
+    }
+}
+pub fn paperTag(c: *const Ctx, r: Rect) void {
+    prim.shape(c.e, r, hex("#efe2c4"), .{ .corner = @splat(.chamfer), .size = @splat(3), .material = .paper, .mat = 0.6 }, c.r);
+    inkRect(c, r, 0.8, alpha(ink_c, 200), @intFromFloat(@abs(r.x * 3 + r.y)));
+}
+
+// ---- the 3D orb (D165): body, a 3D helix inside, then the glass shell
+
+pub const OrbOpts = struct {
+    col: Rgba,
+    level: f32 = 0.55,
+    helix: bool = true,
+    bubbles: f32 = 0.35,
+    core: ?Rgba = null,
+    tilt: f32 = 0,
+    strata: []const prim.Stratum = &.{},
+    shadow: bool = true,
+    /// Helix strand colours.
+    sa: Rgba = hex("#ffd9a0"),
+    sb: Rgba = hex("#7fe0c8"),
+};
+pub fn orb3d(c: *const Ctx, x: f32, y: f32, r: f32, o: OrbOpts) void {
+    const pad: f32 = if (o.shadow) r * 0.35 else 0;
+    const st: prim.OrbStyle = .{ .look = .sphere, .level = o.level, .tilt = o.tilt, .time = c.t, .swirl = 0.3, .bubbles = o.bubbles, .core = o.core, .strata = o.strata, .glow = pad, .swell = 0.025, .pass = .body };
+    prim.orb(c.e, x, y, r, o.col, st, c.r);
+    if (o.helix) {
+        // a real 3D helix (tilted toward the viewer), its back half dimmer, inside the glass
+        const h: Helix = .{ .axis = .{ .line = .{ .x0 = x - r * 0.62, .y0 = y + r * 0.08, .x1 = x + r * 0.62, .y1 = y - r * 0.08 } }, .amp = r * 0.3, .turns = 1.6 + 2 * c.aton, .phase = 0.5, .taper = 0.22 };
+        const w = @max(1.2, r / 16);
+        strands(c, h, .{ .col = .{ o.sa, o.sb }, .w = w, .back = 70, .n = 90 }, false);
+        for (0..G.n_dna) |k| {
+            const s = rungS(k, G.n_dna);
+            const a = h.pt(s, 0);
+            const b = h.pt(s, 1);
+            const z = (a.z + b.z) / 2;
+            c.e.segment(a.x, a.y, b.x, b.y, w * 0.7, alpha(tk.mix(o.sa, o.sb, c.dna[k]), @intFromFloat(110 + 110 * (z + 1) / 2)), c.r);
+        }
+        strands(c, h, .{ .col = .{ o.sa, o.sb }, .w = w, .back = 70, .n = 90, .glow = true }, true);
+    }
+    var sh = st;
+    sh.pass = .shell;
+    prim.orb(c.e, x, y, r, o.col, sh, c.r);
 }
 
 // ------------------------------------------------------------------ shared pieces
@@ -534,4 +963,21 @@ pub fn keyMap(c: *const Ctx, r: Rect, lo_key: u8, n_keys: usize, hue: *const fn 
         c.e.rect(kr, if (black) hex("#1a1d22") else hex("#c9cfd8"), 2, c.r);
         if (n > 0) c.e.rect(.{ .x = kr.x + 1, .y = kr.y + kr.h - 7, .w = kr.w - 2, .h = 5 }, hue(out[0]), 2, c.r);
     }
+}
+
+test "D164 prototype: the brew walks the real branch directions and stays on the map" {
+    var pl: Play = .{};
+    var d: core.Device = undefined;
+    d.fx = core.fx.defaults(.specimen);
+    for (0..12) |b| brewAdd(&pl, &d, b);
+    try std.testing.expectEqual(@as(u8, 13), pl.n_path);
+    for (pl.path[0..pl.n_path]) |q| try std.testing.expect(q[0] >= 0 and q[0] <= 1 and q[1] >= 0 and q[1] <= 1);
+    try std.testing.expect(pl.path[1][0] != pl.path[0][0] or pl.path[1][1] != pl.path[0][1]);
+    pl.poured = true;
+    const before = pl.path[pl.n_path - 1];
+    brewStir(&pl, &d);
+    const after = pl.path[pl.n_path - 1];
+    const d0 = @abs(before[0] - target[0]) + @abs(before[1] - target[1]);
+    const d1 = @abs(after[0] - target[0]) + @abs(after[1] - target[1]);
+    try std.testing.expect(d1 < d0);
 }
