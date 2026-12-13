@@ -363,6 +363,8 @@ pub const Target = union(enum) {
     help_backdrop,
     /// D166: the top bar's ? button, a guide card's buttons (guide_ui.Btn) and the card itself.
     help_button,
+    /// D177 J2: the top bar's File menu button.
+    file_button,
     guide_btn: u8,
     guide_card,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
@@ -550,11 +552,11 @@ pub const transport_full_w: f32 = 1180;
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
     if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
-        const x0 = L.top.x + L.lead + 8;
+        const x0 = L.top.x + L.lead + 8 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
         const right = L.top.x + L.top.w;
         return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
     }
-    const x0 = L.top.x + transportEnd(L.top.w) + 140;
+    const x0 = L.top.x + transportEnd(L.top.w) + 140 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
 
@@ -671,6 +673,33 @@ pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: 
 /// Value drags read both axes (UX audit F6): right or up raises the value, left or down lowers
 /// it. The header gain/pan bars looked horizontal but Live's habit (A4) is vertical drag, and
 /// tempo was vertical only; now either gesture works on each.
+/// D177 J4: a "Select a track first"-style hint is a message ending in "first".
+pub fn isHint(msg: []const u8) bool {
+    const m = std.mem.trimEnd(u8, msg, " .!");
+    return m.len >= 5 and std.ascii.eqlIgnoreCase(m[m.len - 5 ..], "first");
+}
+
+/// What a hint can ask for: the selected track / clip, the time selection, the open clips.
+fn selSig(v: *const View) u64 {
+    var h = std.hash.Wyhash.init(0x4a34);
+    const sel = [_]u64{ v.sel_track orelse 0, v.sel_clip orelse 0, @intFromBool(v.arr.on), @bitCast(v.arr.t0), @bitCast(v.arr.t1), v.arr.tr_anchor, v.arr.tr_end, v.pr.clip orelse 0, v.cv.clip orelse 0, v.sel_device orelse 0 };
+    h.update(std.mem.asBytes(&sel));
+    return h.final();
+}
+
+/// D177 J4: hints clear as soon as they stop being true. A message seen for the first time
+/// records the selection; a hint whose selection has changed since is no longer shown (until a
+/// new message, the same hint posted again included).
+fn staleHint(v: *View) void {
+    const key = std.hash.Wyhash.hash(v.status.message_seq, v.status.message);
+    if (key != v.hint_key) {
+        v.hint_key = key;
+        v.hint_sel = selSig(v);
+        v.hint_hidden = false;
+    } else if (!v.hint_hidden and isHint(v.status.message) and selSig(v) != v.hint_sel) v.hint_hidden = true;
+    if (v.hint_hidden) v.status.message = "";
+}
+
 pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
     return (x - x0) + (y0 - y);
 }
@@ -1021,6 +1050,11 @@ pub const View = struct {
     num_edit: ?num_edit.State = null,
     /// D167: the value control being dragged is collapsed to a glyph (horizontal fine, vertical coarse).
     glyph_drag: bool = false,
+    /// D177 J4: the message last seen (text hash ^ seq), the selection when it appeared, and
+    /// whether a "… first" hint has stopped being true (the status line then shows nothing).
+    hint_key: u64 = 0,
+    hint_sel: u64 = 0,
+    hint_hidden: bool = false,
     /// D174: Main's wide meter (hold, over latch, ballistics).
     main_meter: main_meter.State = .{},
     /// D117 Live layout state (live_ui.zig).
@@ -1715,6 +1749,7 @@ pub const View = struct {
         const ml = @min(status.message.len, v.message_buf.len);
         @memcpy(v.message_buf[0..ml], status.message[0..ml]);
         v.status.message = v.message_buf[0..ml];
+        staleHint(v);
         v.param_vals.clearRetainingCapacity();
         v.param_vals.appendSlice(v.gpa, status.param_values) catch {};
         v.status.param_values = v.param_vals.items;
@@ -2193,6 +2228,7 @@ pub const View = struct {
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .help_button => guide_ui.pressButton(v), // D166
+            .file_button => @import("file_menu_ui.zig").press(v), // D177 J2
             .guide_btn => |k| guide_ui.button(v, k),
             .guide_card => {},
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
@@ -2512,6 +2548,7 @@ pub const View = struct {
         // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
         if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
+            .n => if (!mods.shift) return v.req(.{ .file_action = .new }), // D177 J2: Live's New Live Set
             .o => if (!mods.shift) return v.req(.{ .file_action = .open }),
             else => {},
         };
@@ -3559,7 +3596,7 @@ pub const View = struct {
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.gain, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.pan, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.width", .{hid}), .parent = hid, .role = "slider", .name = "Width", .rect = H.width, .visible = rv and row.h >= 54 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.width, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":0,\"max\":2,\"unit\":\"x\"}}", .{tr.width}), .actions = "[\"drag\",\"double_click\"]" });
-            if (live and tr.role == .main) if (main_meter.rect(live_hdr.cols(v, row, L.headers.w).strip, row)) |mr| {
+            if (live and tr.role == .main) if (main_meter.rect(live_hdr.cols(v, row, L.headers.w).meter, row)) |mr| {
                 var mb: [256]u8 = undefined;
                 try put(w, &first, filter, .{ .id = try F(&idb, "{s}.main_meter", .{hid}), .parent = hid, .role = "meter", .name = "Main meter (click: reset the hold)", .rect = mr, .visible = rv and live_hdr.fullVis(mr, hc), .value = main_meter.value(v, &mb), .actions = "[\"click\"]" });
             };

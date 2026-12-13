@@ -12,8 +12,8 @@
         // ---- a beat
         .{
             .target = "arrangement.add_midi_track",
-            .say = "Click + MIDI to add a MIDI track for the beat.",
-            .done = .{ .{ .click = "arrangement.add_midi_track" }, .{ .key = "shift+cmd+t" } },
+            .say = "Click the name of an empty MIDI track for the beat (a new set has two), or click + MIDI to add one.",
+            .done = .{ .{ .click = "arrangement.add_midi_track" }, .{ .key = "shift+cmd+t" }, .{ .click = "arrangement.track.*.header" } },
             .show = .{ .{ .click = "arrangement.add_midi_track" } },
         },
         .{
@@ -159,16 +159,16 @@
             .show = .{ .{ .key = "shift+cmd+r" } },
         },
         .{
-            .target = "dialog.render.range.selection",
-            .say = "Time Selection renders only the selected area.",
-            .done = .{ .{ .click = "dialog.render.range.selection" } },
-            .show = .{ .{ .click = "dialog.render.range.selection" } },
+            .target = "dialog.render.range",
+            .say = "Render Range: Time Selection renders only the selected area (Loop and Whole Song are the other choices).",
+            .done = .{ .{ .has = .{ .id = "dialog.render.range", .text = "Time Selection" } }, .{ .click = "dialog.render.range.*" } },
+            .show = .{ .{ .click = "dialog.render.range" }, .{ .click = "dialog.render.range.selection" } },
         },
         .{
-            .target = "dialog.render.mode.selected",
-            .say = "Selected Tracks Only gives one file per selected track (All Individual Tracks: every track).",
-            .done = .{ .{ .click = "dialog.render.mode.*" } },
-            .show = .{ .{ .click = "dialog.render.mode.selected" } },
+            .target = "dialog.render.mode",
+            .say = "Rendered Track: Selected Tracks Only gives one file per selected track (All Individual Tracks: every track; Main: the mix).",
+            .done = .{ .{ .has = .{ .id = "dialog.render.mode", .text = "Selected Tracks Only" } }, .{ .has = .{ .id = "dialog.render.mode", .text = "All Individual Tracks" } } },
+            .show = .{ .{ .click = "dialog.render.mode" }, .{ .click = "dialog.render.mode.selected" } },
         },
         .{
             .target = "dialog.render.export",

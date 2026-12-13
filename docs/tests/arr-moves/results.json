@@ -230,7 +230,7 @@
    "step": "persist",
    "id": "reopen.same_project",
    "pass": true,
-   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-2026nl48/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
+   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-v97x1k_0/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
   },
   {
    "step": "persist",
@@ -254,7 +254,7 @@
    "step": "persist",
    "id": "crash.offer",
    "pass": true,
-   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797164504110, \"undo_steps\": 17, \"undo_dropped\": 0}"
+   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797172981864, \"undo_steps\": 17, \"undo_dropped\": 0}"
   },
   {
    "step": "persist",
@@ -305,10 +305,10 @@
    "detail": "⌘Z: the new track and the move undone together"
   },
   {
-   "step": "D154 gestures",
-   "id": "dblclick.midi_clip_one_grid_step",
+   "step": "D177 J8",
+   "id": "dblclick.empty_midi_lane_does_nothing",
    "pass": true,
-   "detail": "Keys clips (start, length in beats): [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0), (18.0, 1.0)]; grid 1 beat"
+   "detail": "Keys clips before 3, after the double-click 3"
   },
   {
    "step": "D154 gestures",
@@ -442,7 +442,7 @@
   "**Fixed (D153):** a range moved by the arrows or by a drag cleared its whole destination on every track, also where the range was empty, so a partly empty range erased clips it only passed over with empty space. Now only what the moved clip parts cover is replaced (core `moveRange`), and the same for ⌥-drag copies of a range (`copyRangeTo`).",
   "**Fixed (D151):** automation inside a moved range moved as bare points: the envelope was not cut at the range edges, so the outside parts changed shape (a ramp through an edge was bent), the moved part lost the values at its edges, and what it landed on lost its own points over a wider span. Now every envelope is cut exactly at the range edges and where it lands (new `core/arrange_auto.zig`): breakpoints with the envelope's own values, re-tensioned curves; the moved part equals the original part, shifted, and the outside reads exactly as before (renders identical to the sample). ↑/↓ used to leave the automation behind; it now goes to the same parameter on the target track (Notes).",
   "**Fixed (D152):** a plain clip drag (audio or MIDI) left the clip overlapping the one it was dropped on. Now the dropped clip wins on release: the covered part goes, the uncovered sides stay as separate clips with their own audio; moving it away does not bring it back; ⌘Z does. The drop, the cut, the automation Follow (D31) and a Shuffle butt are one undo step (Follow and the butt used to be extra steps). Arrow moves and ⌥-drag copies already replaced what they covered.",
-  "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways; double-clicking an empty MIDI lane makes a clip of one grid step. MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
+  "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways. (Double-clicking an empty MIDI lane made a one-grid-step clip until D177 J8 removed it, as Live does nothing there.) MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
   "**Fixed (D162):** ⌘L with a time selection set the brace and then toggled the switch (two requests), did nothing useful with ⌘-clicked clips (it only toggled the switch), and none of it could be undone: the loop brace and switch lived only in the transport, not in the song. They are song state now (`Project.loop_start/loop_end/loop_on`, one `set_loop` command): saved with the project, shared with peers, undone like any edit. ⌘L sets the brace to exactly the time selection, or to the selected clips' joint span, and switches the loop on in one undo step; a brace drag is one step too. The engine follows the project's loop after every edit, undo, redo or peer change.",
   "**Added (D163):** the Export Audio sheet gets a Render Range row (Time Selection / Loop / Whole Song; the loop brace counts when it exists, on or off). Rendered Track defaults to Main; before, a selection over two or more tracks preselected Selected Tracks Only. Selected Tracks Only means the selection's tracks, or else the selected track. Checked offline: the export is exactly the selection's length, and with All Individual Tracks the track files sum to the Main file to −147 dBFS (32-bit float rounding).",
   "**D168 (Export Audio dialog, Live's layout tidied):** the sheet now follows the groups of Live's Export Audio/Video dialog in Live's order (from the Live 12 manual, `docs/research/R10-formats.md` §2.1): **Selection** (Rendered Track, Render Start, Render Length), **Rendering Options** (Include Return and Main Effects, Render as Loop, Convert to Mono, Normalize, Create Analysis File, Sample Rate), **Encode PCM** (Encode PCM, File Type, Bit Depth, Dither Options), **Encode MP3**, **Video** (Create Video, shown greyed: 3DAW has no video clips). The many-option settings are pop-up choosers like Live's instead of rows of chips. 3DAW's additions sit where Live would put them: Render Range (D163) between Rendered Track and Render Start, MP3 bitrate under Encode MP3. Two columns (Selection + Rendering Options | Encode PCM + MP3 + Video) whenever the sheet is ≥ 620 pt wide (every supported window, 800 pt and up), one column below that; the sheet never runs past the window (max height = window − 56 pt, it clips). Before / after: `d168/before-1440x900.png`, `d168/after-*.png`. The headless responsive test opens it with a chooser at all 7 ladder sizes: nothing outside, nothing tiny, no overlaps. Not verified against Live itself (no Live in this thread): Live's exact column split and heading names may differ; the groups and their order are the manual's.",
@@ -564,7 +564,7 @@
    "height_before": 99.0,
    "height_after": 99.0
   },
-  "wall_seconds": 48.7,
-  "app_log_tail": "; pid 55218\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-55218/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61541/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --offscreen --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-g8154uuv/prefs --size 1024x640\ninfo: 3DAW e10b1ad-20261213 starting; macOS 26.6.2; pid 55244\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.682 (build 682); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-55244/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61563/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 44.1,
+  "app_log_tail": "2; pid 84880\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.707 (build 707); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-84880/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n\n----- launch --offscreen --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-04ou960f/prefs --size 1024x640\ninfo: 3DAW 2225414-20261213 starting; macOS 26.6.2; pid 84883\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.707 (build 707); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-84883/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61593/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

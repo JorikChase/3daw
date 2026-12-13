@@ -1897,6 +1897,7 @@ pub const App = struct {
         return .{
             .peers = app.ui_peers.items,
             .sharing = true,
+            .guest = s.joined, // D177 J3: "Leave" for a guest, "Stop sharing" for the host
             .ticket = app.ticket,
             .link = switch (lk.state) {
                 .none => .none,
@@ -2298,6 +2299,9 @@ pub const App = struct {
                     .save => .save,
                     .save_as => .save_as,
                     .open => .open_path,
+                    .new => .new_project, // D177 J2: the File menu
+                    .save_copy => .save_copy,
+                    .export_als => .export_als,
                 };
                 try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
             },
@@ -2558,6 +2562,7 @@ pub const App = struct {
     fn uiStatus(app: *App) ui.Status {
         const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
         var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+        s.message_seq = if (shared) 0 else @truncate(@as(u96, @bitCast(app.msg_ns)));
         settings_ctl.fillStatus(app, &s);
         update_ctl.fillStatus(app, &s);
         link_ctl.fillStatus(app, &s);

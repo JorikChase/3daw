@@ -211,6 +211,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     for (0..4) |q| e.rect(.{ .x = lr.x + 8 + @as(f32, @floatFromInt(q % 2)) * 8, .y = lr.y + 5 + @as(f32, @floatFromInt(q / 2)) * 8, .w = 6, .h = 6 }, lc, 1, full);
     v.node(.layouts_button, lr, full);
     @import("guide_ui.zig").emitButton(v, e, L); // D166: ? (Report a problem, guides)
+    @import("file_menu_ui.zig").emitButton(v, e, L); // D177 J2: File
     for (v.presence.peers, 0..) |*pr, k| {
         if (k >= 8) break;
         const r = avatarRect(L, k);
@@ -319,6 +320,7 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
         .settings_button => "Settings: audio, record, MIDI",
         .layouts_button => "Workspaces and looks (⌘⌥W): switch, save, rename, reset · window, tools",
         .help_button => "Help: report a problem, workflow guides, shortcuts",
+        .file_button => "File: New ⌘N, Open ⌘O, Save ⌘S, Save As ⇧⌘S, Save a Copy, Export Audio ⇧⌘R, Export .als",
         // area editor chips: the hints that used to sit in the header (D96)
         .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
             .browser => "Browser: ⌘K searches the same sources. Click to change this area",
@@ -452,7 +454,8 @@ pub fn emitDialog(v: *View, e: *draw.Emitter, L: Layout) void {
             k.end();
             k.leaf(.{ .w = .grow });
             wg.button(k, t, vw.LK.Opts{ .id = "dialog.collab.chat", .tag = .chat_button, .role = "button", .name = "Chat", .actions = "[\"click\"]", .w = .fixed, .wv = 64, .h = .fixed, .hv = 26 }, "Chat", false, t.accent);
-            btn(k, t, "dialog.share.stop", .dialog_stop, "Leave", "", false);
+            // D177 J3: the host stops sharing; a guest leaves the host's session
+            btn(k, t, "dialog.share.stop", .dialog_stop, if (v.presence.guest) "Leave" else "Stop sharing", "", false);
             btn(k, t, "dialog.share.copy", .dialog_copy, "Copy code", "", false);
         } else {
             heading(k, t, "Share this project");
@@ -556,6 +559,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Workspaces and looks", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.help", .parent = "transport", .role = "button", .name = "Help: report a problem, workflow guides", .rect = @import("guide_ui.zig").helpRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\",\"guide_active\":{}", .{ v.ctx.open and v.ctx.panel == .help, v.guide.active }), .actions = "[\"click\"]" });
+    // D177 J2: the File menu
+    try put(w, first, filter, .{ .id = "transport.file", .parent = "transport", .role = "button", .name = "File", .rect = @import("file_menu_ui.zig").rect(L), .visible = L.top.h >= 20, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .file}), .actions = "[\"click\"]" });
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {

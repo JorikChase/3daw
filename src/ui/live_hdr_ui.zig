@@ -326,17 +326,17 @@ pub fn parts(v: *const View, row: Rect, hw: f32, role: M.TrackRole) vw.HeaderPar
     const main = role == .main;
     return .{
         .row = row,
-        // D174: Main's name leaves room for its wide meter at the strip's right end
-        .name = .{ .x = c.strip.x + 20, .y = row.y + 3, .w = @max(0, c.strip.w - 24 - (if (role == .normal) @as(f32, 34) else 18) - (if (main) vw.main_meter.nameCut(c.strip, row) else 0)), .h = 16 },
+        .name = .{ .x = c.strip.x + 20, .y = row.y + 3, .w = @max(0, c.strip.w - 24 - (if (role == .normal) @as(f32, 34) else 18)), .h = 16 },
         .right = true,
         .strip_end = c.strip.x + c.strip.w,
         .mute = .{ .x = m.x + 3, .y = row.y + 4, .w = 36, .h = 14 },
         .solo = .{ .x = m.x + 41, .y = row.y + 4, .w = 17, .h = 14 },
         .arm = .{ .x = m.x + 60, .y = row.y + 4, .w = 17, .h = 14 },
         .gain = if (main) .{ .x = m.x + 3, .y = row.y + 4, .w = 36, .h = 14 } else .{ .x = m.x + 3, .y = row.y + 21, .w = 36, .h = 14 },
-        .pan = .{ .x = m.x + 41, .y = row.y + 21, .w = 36, .h = 14 },
+        // D174: Main stacks volume, pan and width on the left: its wide meter takes the right
+        .pan = if (main) .{ .x = m.x + 3, .y = row.y + 21, .w = 36, .h = 14 } else .{ .x = m.x + 41, .y = row.y + 21, .w = 36, .h = 14 },
         // D155: Width in the empty slot right under Pan (third line, right column)
-        .width = .{ .x = m.x + 41, .y = row.y + 38, .w = 36, .h = 14 },
+        .width = if (main) .{ .x = m.x + 3, .y = row.y + 38, .w = 36, .h = 14 } else .{ .x = m.x + 41, .y = row.y + 38, .w = 36, .h = 14 },
         .meter = .{ .x = c.meter.x + 3, .y = row.y + 3, .w = 4, .h = @max(4, row.h - 6) },
     };
 }
@@ -477,11 +477,14 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
             v.node(.{ .send = .{ .track = tr.id, .ret = rt.id } }, r, clip);
         }
     }
-    // D174: Main's wide meter (peak / RMS, hold, over, the gain reduction of its dynamics)
-    if (tr.role == .main) {
-        vw.main_meter.update(v, p);
-        if (vw.main_meter.rect(c.strip, row)) |mr| vw.main_meter.emit(v, e, mr, tr.id, clip);
-    }
+    // D174: Main's wide meter in the meter column, widened on its row (peak / RMS, hold, over,
+    // the gain reduction of its dynamics); every other row keeps the slim strip
+    if (tr.role == .main) vw.main_meter.update(v, p);
+    if (tr.role == .main) if (vw.main_meter.rect(c.meter, row)) |mr| {
+        e.rect(.{ .x = mr.x - 3, .y = row.y, .w = 1, .h = c.strip.h }, t.line_divider, 0, clip);
+        vw.main_meter.emit(v, e, mr, tr.id, clip);
+        return;
+    };
     // meter, far right
     const m: T.Meter = if (i < v.status.meters.len) v.status.meters[i] else .{};
     e.rect(.{ .x = c.meter.x, .y = row.y, .w = 1, .h = c.strip.h }, t.line_divider, 0, clip);
