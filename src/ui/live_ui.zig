@@ -979,7 +979,7 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
         },
         .loop_start, .loop_len => { // Live's fields: drag up / right by bars (⇧: beats)
             const unit: Tick = if (mods.shift) tpq else bar;
-            const steps: Tick = @intFromFloat(@round(vw.dragDelta(d.x0, d.y0, x, y) / 6));
+            const steps: Tick = @intFromFloat(@round(v.valueDelta(d.x0, d.y0, x, y) / 6));
             if (d.kind == .loop_start) {
                 const len = d.t1 - d.t0;
                 const s = @max(0, d.t0 + steps * unit);

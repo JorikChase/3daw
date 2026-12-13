@@ -41,6 +41,8 @@ pub const State = struct {
     /// D163: the ranges the Render Range row offers (null = not available): time selection,
     /// loop brace (on or off), whole song (to the end marker).
     ranges: [3]?RO.Range = .{ null, null, null },
+    /// D168: the chooser whose options are open (null: none).
+    menu: ?Menu = null,
 
     pub fn selTracks(st: *const State) []const Id {
         return st.tracks[0..st.n_tracks];
@@ -48,7 +50,10 @@ pub const State = struct {
 };
 
 /// Dialog controls (`Target.render_ctl.ctl`).
-pub const Ctl = enum(u8) { mode, start, len, include_fx, loop, mono, normalize, analysis, rate, pcm, file_type, depth, dither, mp3, export_, cancel, mp3_kbps, range };
+pub const Ctl = enum(u8) { mode, start, len, include_fx, loop, mono, normalize, analysis, rate, pcm, file_type, depth, dither, mp3, export_, cancel, mp3_kbps, range, menu };
+
+/// D168: the dialog's choosers (Live's pop-up menus).
+pub const Menu = enum(u8) { mode, range, rate, file_type, depth, dither, mp3_kbps };
 
 fn songEnd(p: *const core.Project) Tick {
     var e: Tick = 0;
@@ -95,6 +100,7 @@ pub fn open(v: *View, p: *const core.Project) void {
         st.n_tracks = 1;
     };
     applyMode(st);
+    st.menu = null;
     v.dialog = .render;
     v.req(.{ .render_dialog = .load }); // the project's saved settings (render.json)
 }
@@ -150,7 +156,15 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
     const bpb: Tick = if (v.project) |p| p.beats_per_bar else 4;
     const ctl: Ctl = @enumFromInt(c.ctl);
     if (st.rendering and ctl != .cancel) return;
+    // a choice (or any other control) closes the open chooser; its own button toggles it
+    defer if (ctl != .menu) {
+        st.menu = null;
+    };
     switch (ctl) {
+        .menu => {
+            const m: Menu = @enumFromInt(c.val);
+            st.menu = if (st.menu != null and st.menu.? == m) null else m;
+        },
         .mode => {
             const m: RO.Mode = @enumFromInt(c.val);
             if (m == .selected and st.n_tracks == 0) return;
@@ -183,7 +197,9 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
 
 pub fn key(v: *View, k: T.Key) void {
     switch (k) {
-        .escape => if (v.render.rendering) v.req(.{ .render_dialog = .cancel }) else {
+        .escape => if (v.render.menu != null) {
+            v.render.menu = null; // Esc closes an open chooser first
+        } else if (v.render.rendering) v.req(.{ .render_dialog = .cancel }) else {
             v.dialog = .none;
         },
         .enter => go(v),
@@ -207,10 +223,21 @@ fn drawBar(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
 }
 
 const row_h = 20;
+/// Label column of a row (the controls take the rest of the column).
+const label_w = 168;
+/// Two columns from this dialog width (Live's dialog is two columns wide); narrower: one.
+const two_col_w = 620;
 
 fn label(k: *vw.LK, t: *const tk.Tokens, text: []const u8) void {
-    k.box(.{ .w = .fixed, .wv = 168, .h = .grow, .cross = .center });
+    k.box(.{ .w = .fixed, .wv = label_w, .h = .grow, .cross = .center, .clip = true });
     k.text(text, .{ .face = .xs_medium, .color = t.text_secondary });
+    k.end();
+}
+
+/// A section heading (Live's dialog groups its options under headings).
+fn heading(k: *vw.LK, t: *const tk.Tokens, text: []const u8) void {
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .cross = .end, .pad = .{ .b = 2 } });
+    k.text(text, .{ .face = .micro, .color = t.text_dim });
     k.end();
 }
 
@@ -243,16 +270,78 @@ fn toggleRow(v: *View, id: []const u8, ctl: Ctl, text: []const u8, on: bool, ena
 fn stepper(v: *View, id: []const u8, ctl: Ctl, text: []const u8, value: []const u8) void {
     const k = &v.lk;
     const t = &v.tok;
-    k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
+    k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 3 });
     label(k, t, text);
     const names = [_][]const u8{ "-bar", "-beat", "+beat", "+bar" };
     const glyph = [_][]const u8{ "<<", "<", ">", ">>" };
-    for (0..2) |i| chip(v, k.fmt("{s}.{s}", .{ id, names[i] }), ctl, @intCast(i), glyph[i], false, true, 24);
-    k.box(.{ .id = k.fmt("dialog.render.{s}", .{id}), .role = "text", .name = text, .value = k.fmt("\"{s}\"", .{value}), .w = .fixed, .wv = 72, .h = .grow, .main = .center, .cross = .center });
+    for (0..2) |i| chip(v, k.fmt("{s}.{s}", .{ id, names[i] }), ctl, @intCast(i), glyph[i], false, true, 22);
+    k.box(.{ .id = k.fmt("dialog.render.{s}", .{id}), .role = "text", .name = text, .value = k.fmt("\"{s}\"", .{value}), .w = .fixed, .wv = 62, .h = .grow, .main = .center, .cross = .center });
     k.text(value, .{ .face = .xs_medium, .color = t.text_primary });
     k.end();
-    for (2..4) |i| chip(v, k.fmt("{s}.{s}", .{ id, names[i] }), ctl, @intCast(i), glyph[i], false, true, 24);
+    for (2..4) |i| chip(v, k.fmt("{s}.{s}", .{ id, names[i] }), ctl, @intCast(i), glyph[i], false, true, 22);
     k.end();
+}
+
+/// One option of a chooser: its tree id suffix, its text, whether it can be chosen.
+const Opt = struct { id: []const u8, text: []const u8, ok: bool = true };
+
+/// D168: a Live-style chooser: the current value in a pop-up button; a click opens its options
+/// under it (ids `dialog.render.<id>.<option>`, the controls the earlier rows of chips had).
+fn chooser(v: *View, comptime menu: Menu, text: []const u8, ctl: Ctl, opts: []const Opt, cur: usize, enabled: bool) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    const st = &v.render;
+    const open_ = enabled and st.menu != null and st.menu.? == menu;
+    k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 6 });
+    label(k, t, text);
+    const shown = if (cur < opts.len) opts[cur].text else "Custom";
+    wg.button(k, t, vw.LK.Opts{
+        .id = k.fmt("dialog.render.{s}", .{menuId(menu)}),
+        .tag = .{ .render_ctl = .{ .ctl = @intFromEnum(Ctl.menu), .val = @intFromEnum(menu) } },
+        .role = "combobox",
+        .name = text,
+        .value = k.fmt("\"{s}\"", .{shown}),
+        .states = k.fmt(",\"expanded\":{},\"disabled\":{}", .{ open_, !enabled }),
+        .actions = "[\"click\"]",
+        .w = .grow,
+        .max_w = 190,
+        .h = .fixed,
+        .hv = 18,
+    }, shown, open_, if (enabled) t.accent else t.text_dim);
+    if (open_) {
+        // the options, under the button and above everything else in the sheet
+        k.box(.{
+            .dir = .column,
+            .gap = 2,
+            .pad = .{ .l = 4, .r = 4, .t = 4, .b = 4 },
+            .w = .fixed,
+            .wv = 190,
+            .floating = .{ .parent_anchor = .{ 0, 1 }, .self_anchor = .{ 0, 0 }, .offset = .{ label_w + 6, 2 }, .z = 30, .capture = true },
+            .custom = drawFill,
+            .custom_ctx = k.keep(Fill, .{ .color = t.surface_inset }),
+        });
+        for (opts, 0..) |o, i| chip(v, k.fmt("{s}.{s}", .{ menuId(menu), o.id }), ctl, @intCast(i), o.text, i == cur, o.ok, 182);
+        k.end();
+    }
+    k.end();
+}
+
+fn menuId(m: Menu) []const u8 {
+    return switch (m) {
+        .mode => "mode",
+        .range => "range",
+        .rate => "rate",
+        .file_type => "type",
+        .depth => "depth",
+        .dither => "dither",
+        .mp3_kbps => "mp3_kbps",
+    };
+}
+
+/// The range row's current option (a custom start / length matches none: shown as such).
+fn rangeIndex(st: *const State) ?usize {
+    for (st.ranges, 0..) |r_, i| if (r_) |rg| if (rg.start == st.start and rg.end == st.start + st.len) return i;
+    return null;
 }
 
 pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -264,6 +353,10 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     const bpb: u8 = if (v.project) |p| p.beats_per_bar else 4;
     const full = Rect{ .w = L.w, .h = L.h };
     const job = v.status.job;
+    // D168: Live's Export Audio/Video sections in Live's order, two columns when there is room
+    const dw = std.math.clamp(L.w - 40, 380, 760);
+    const two = dw >= two_col_w;
+    const col_w = if (two) (dw - 36 - 24) / 2 else dw - 36;
     _ = k.begin(full, full);
     {
         k.box(.{ .tag = .overlay_backdrop, .w = .grow, .h = .grow });
@@ -273,14 +366,13 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .tag = .dialog,
             .role = "dialog",
             .name = "Export Audio",
-            .states = k.fmt(",\"rendering\":{},\"from\":\"{t}\",\"mode\":\"{t}\",\"tracks\":{d},\"start_tick\":{d},\"length_tick\":{d}", .{ st.rendering, st.from, s.mode, st.n_tracks, st.start, st.len }),
+            .states = k.fmt(",\"rendering\":{},\"from\":\"{t}\",\"mode\":\"{t}\",\"tracks\":{d},\"start_tick\":{d},\"length_tick\":{d},\"columns\":{d}", .{ st.rendering, st.from, s.mode, st.n_tracks, st.start, st.len, @as(u8, if (two) 2 else 1) }),
             .dir = .column,
-            .pad = .{ .l = 18, .r = 18, .t = 12, .b = 12 },
-            .gap = 3,
+            .pad = .{ .l = 18, .r = 18, .t = 12, .b = 14 },
+            .gap = 4,
             .w = .fixed,
-            .wv = 540,
-            .h = .fixed,
-            .hv = 517,
+            .wv = dw,
+            .max_h = L.h - 56,
             .clip = true,
             // a sheet hanging from the top bar (no separate window)
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 44 }, .z = 20, .capture = true },
@@ -298,81 +390,76 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .song => "the whole song",
         }, .{ .face = .micro, .color = t.text_dim });
         k.end();
-        // Rendered Track
+        k.box(.{ .w = .grow, .dir = if (two) .row else .column, .gap = 24 });
         {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
-            label(k, t, "Rendered Track");
-            chip(v, "mode.main", .mode, 0, "Main", s.mode == .main, true, 56);
-            chip(v, "mode.all", .mode, 1, "All Individual Tracks", s.mode == .all, true, 128);
-            chip(v, "mode.selected", .mode, 2, if (st.n_tracks > 0) k.fmt("Selected Tracks Only ({d})", .{st.n_tracks}) else "Selected Tracks Only", s.mode == .selected, st.n_tracks > 0, 150);
-            k.end();
-        }
-        // D163 Render Range: the time selection, the loop brace or the whole song
-        {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
-            label(k, t, "Render Range");
-            const is = struct {
-                fn f(x: *const State, i: usize) bool {
-                    const rg = x.ranges[i] orelse return false;
-                    return rg.start == x.start and rg.end == x.start + x.len;
-                }
-            }.f;
-            chip(v, "range.selection", .range, 0, "Time Selection", is(st, 0), st.ranges[0] != null, 104);
-            chip(v, "range.loop", .range, 1, "Loop", is(st, 1) and !is(st, 0), st.ranges[1] != null, 56);
-            chip(v, "range.song", .range, 2, "Whole Song", is(st, 2) and !is(st, 0) and !is(st, 1), st.ranges[2] != null, 88);
-            k.end();
-        }
-        var b1: [32]u8 = undefined;
-        var b2: [32]u8 = undefined;
-        stepper(v, "start", .start, "Render Start", RO.fmtPos(&b1, st.start, bpb));
-        stepper(v, "length", .len, "Render Length", RO.fmtLen(&b2, st.len, bpb));
-        toggleRow(v, "include_fx", .include_fx, "Include Return and Main Effects", s.include_fx, s.mode != .main);
-        toggleRow(v, "loop", .loop, "Render as Loop", s.loop, true);
-        toggleRow(v, "mono", .mono, "Convert to Mono", s.mono, true);
-        toggleRow(v, "normalize", .normalize, "Normalize", s.normalize, true);
-        toggleRow(v, "analysis", .analysis, "Create Analysis File", s.analysis, true);
-        {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 3 });
-            label(k, t, "Sample Rate");
-            const names = [_][]const u8{ "Project", "44.1", "48", "88.2", "96", "176.4", "192" };
-            for (names, 0..) |n, i| chip(v, k.fmt("rate.{d}", .{RO.rates[i]}), .rate, @intCast(i), n, s.sample_rate == RO.rates[i], true, if (i == 0) 50 else 38);
-            k.end();
-        }
-        k.leaf(.{ .w = .grow, .h = .fixed, .hv = 4 });
-        toggleRow(v, "pcm", .pcm, "Encode PCM", s.pcm, true);
-        {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
-            label(k, t, "File Type");
-            for ([_]RO.FileType{ .wav, .aiff, .flac }) |f| chip(v, k.fmt("type.{t}", .{f}), .file_type, @intFromEnum(f), f.label(), s.file_type == f, s.pcm, 50);
+            // ---- left: Selection, Rendering Options
+            k.box(.{ .w = .fixed, .wv = col_w, .dir = .column, .gap = 3 });
+            heading(k, t, "Selection");
+            const mode_opts = [_]Opt{
+                .{ .id = "main", .text = "Main" },
+                .{ .id = "all", .text = "All Individual Tracks" },
+                .{ .id = "selected", .text = if (st.n_tracks > 0) k.fmt("Selected Tracks Only ({d})", .{st.n_tracks}) else "Selected Tracks Only", .ok = st.n_tracks > 0 },
+            };
+            chooser(v, .mode, "Rendered Track", .mode, &mode_opts, @intFromEnum(s.mode), true);
+            // 3DAW (D163): which span, where Live sets Render Start / Length
+            const range_opts = [_]Opt{
+                .{ .id = "selection", .text = "Time Selection", .ok = st.ranges[0] != null },
+                .{ .id = "loop", .text = "Loop", .ok = st.ranges[1] != null },
+                .{ .id = "song", .text = "Whole Song", .ok = st.ranges[2] != null },
+            };
+            const ri = rangeIndex(st);
+            chooser(v, .range, "Render Range", .range, &range_opts, ri orelse 3, true);
+            var b1: [32]u8 = undefined;
+            var b2: [32]u8 = undefined;
+            stepper(v, "start", .start, "Render Start", RO.fmtPos(&b1, st.start, bpb));
+            stepper(v, "length", .len, "Render Length", RO.fmtLen(&b2, st.len, bpb));
+            heading(k, t, "Rendering Options");
+            toggleRow(v, "include_fx", .include_fx, "Include Return and Main Effects", s.include_fx, s.mode != .main);
+            toggleRow(v, "loop", .loop, "Render as Loop", s.loop, true);
+            toggleRow(v, "mono", .mono, "Convert to Mono", s.mono, true);
+            toggleRow(v, "normalize", .normalize, "Normalize", s.normalize, true);
+            toggleRow(v, "analysis", .analysis, "Create Analysis File", s.analysis, true);
+            var rate_opts: [RO.rates.len]Opt = undefined;
+            var rate_cur: usize = 0;
+            for (RO.rates, 0..) |r_, i| {
+                rate_opts[i] = .{ .id = k.fmt("{d}", .{r_}), .text = if (r_ == 0) "Project" else k.fmt("{d} Hz", .{r_}) };
+                if (s.sample_rate == r_) rate_cur = i;
+            }
+            chooser(v, .rate, "Sample Rate", .rate, &rate_opts, rate_cur, true);
             k.end();
         }
         {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
-            label(k, t, "Bit Depth");
-            for ([_]RO.Depth{ .b16, .b24, .f32 }) |d| chip(v, k.fmt("depth.{t}", .{d}), .depth, @intFromEnum(d), d.label(), s.effectiveDepth() == d, s.pcm and !(s.file_type == .flac and d == .f32), if (d == .f32) 64 else 40);
-            k.end();
-        }
-        {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
-            label(k, t, "Dither Options");
+            // ---- right: Encode PCM, Encode MP3, Video
+            k.box(.{ .w = .fixed, .wv = col_w, .dir = .column, .gap = 3 });
+            heading(k, t, "Encode PCM");
+            toggleRow(v, "pcm", .pcm, "Encode PCM", s.pcm, true);
+            const type_opts = [_]Opt{ .{ .id = "wav", .text = "WAV" }, .{ .id = "aiff", .text = "AIFF" }, .{ .id = "flac", .text = "FLAC" } };
+            chooser(v, .file_type, "File Type", .file_type, &type_opts, @intFromEnum(s.file_type), s.pcm);
+            const depth_opts = [_]Opt{ .{ .id = "b16", .text = "16" }, .{ .id = "b24", .text = "24" }, .{ .id = "f32", .text = "32 float", .ok = s.file_type != .flac } };
+            chooser(v, .depth, "Bit Depth", .depth, &depth_opts, @intFromEnum(s.effectiveDepth()), s.pcm);
             const int = s.effectiveDepth() != .f32;
-            for ([_]RO.Dither{ .none, .rectangular, .triangular, .shaped }) |d| chip(v, k.fmt("dither.{t}", .{d}), .dither, @intFromEnum(d), d.label(), s.dither == d and int, s.pcm and int, 80);
-            k.end();
-        }
-        k.leaf(.{ .w = .grow, .h = .fixed, .hv = 4 });
-        {
+            const dither_opts = [_]Opt{ .{ .id = "none", .text = "No Dither" }, .{ .id = "rectangular", .text = "Rectangular" }, .{ .id = "triangular", .text = "Triangular" }, .{ .id = "shaped", .text = "Noise Shaped" } };
+            chooser(v, .dither, "Dither Options", .dither, &dither_opts, @intFromEnum(s.dither), s.pcm and int);
+            heading(k, t, "Encode MP3");
+            toggleRow(v, "mp3", .mp3, "Encode MP3", s.mp3, true);
+            var kbps_opts: [RO.mp3_bitrates.len]Opt = undefined;
+            var kbps_cur: usize = 0;
+            for (RO.mp3_bitrates, 0..) |b, i| {
+                kbps_opts[i] = .{ .id = k.fmt("{d}", .{b}), .text = k.fmt("{d} kbps CBR", .{b}) };
+                if (s.mp3Kbps() == b) kbps_cur = i;
+            }
+            chooser(v, .mp3_kbps, "MP3 Bitrate", .mp3_kbps, &kbps_opts, kbps_cur, s.mp3);
+            heading(k, t, "Video");
             k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 6 });
-            label(k, t, "Encode MP3");
-            chip(v, "mp3", .mp3, 0, if (s.mp3) "On" else "Off", s.mp3, true, 44);
+            label(k, t, "Create Video");
+            k.box(.{ .w = .grow, .h = .grow, .cross = .center, .clip = true });
+            k.text("no video clips in 3DAW", .{ .face = .micro, .color = t.text_dim });
+            k.end();
+            k.end();
             k.end();
         }
-        {
-            k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .cross = .center, .gap = 4 });
-            label(k, t, "MP3 Bitrate (CBR kbps)");
-            for (RO.mp3_bitrates, 0..) |b, i| chip(v, k.fmt("mp3_kbps.{d}", .{b}), .mp3_kbps, @intCast(i), k.fmt("{d}", .{b}), s.mp3 and s.mp3Kbps() == b, s.mp3, 38);
-            k.end();
-        }
-        k.leaf(.{ .h = .grow });
+        k.end();
+        k.leaf(.{ .w = .grow, .h = .fixed, .hv = 6 });
         // progress + buttons
         k.box(.{ .w = .grow, .h = .fixed, .hv = 26, .gap = 8, .cross = .center });
         if (st.rendering) {

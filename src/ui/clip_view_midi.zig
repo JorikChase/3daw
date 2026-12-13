@@ -998,7 +998,7 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
         .vel, .vel_range, .chance, .release => {
             const fine: f64 = if (mods.shift) 0.1 else 1;
             const lo: f64 = if (d.part == .vel_range) -1 else 0;
-            const val = std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 127 * fine, lo, 1);
+            const val = std.math.clamp(d.v0 + v.valueDelta(d.x0, d.y0, x, y) / 127 * fine, lo, 1);
             const q: i64 = @intFromFloat(@round(val * 1000));
             if (q == d.last) return;
             d.last = q;

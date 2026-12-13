@@ -198,8 +198,8 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         st = dlg["states"]
         check("dialog.prefill.start", 1, t["dialog.render.start"]["value"] == "2.1.1" and st["start_tick"] == 4 * Q, f"Render Start {t['dialog.render.start']['value']}")
         check("dialog.prefill.length", 1, t["dialog.render.length"]["value"] == "1.0.0" and st["length_tick"] == 4 * Q, f"Render Length {t['dialog.render.length']['value']}")
-        check("dialog.prefill.mode", 1, st["mode"] == "selected" and st["tracks"] == 2, f"mode {st['mode']}, {st['tracks']} tracks, from {st['from']}")
-        check("dialog.default.f32", 1, t["dialog.render.depth.f32"]["states"].get("checked") is True and t["dialog.render.type.wav"]["states"].get("checked") is True, "WAV 32-bit float preselected (D112)")
+        check("dialog.prefill.mode", 1, st["mode"] == "main" and st["tracks"] == 2, f"(D163: Main by default) mode {st['mode']}, {st['tracks']} tracks, from {st['from']}")
+        check("dialog.default.f32", 1, t["dialog.render.depth"].get("value") == "32 float" and t["dialog.render.type"].get("value") == "WAV", "WAV 32-bit float preselected (D112)")
         check("dialog.mp3.available", 1, t["dialog.render.mp3"]["states"].get("disabled") is False and t["dialog.render.mp3"]["states"].get("checked") is False, "Encode MP3 offered, off by default (scripts/usertest_mp3-export.py tests it)")
         shot("dialog-open-on-selection")
 
@@ -211,6 +211,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
                 m.call("ui_key", key="r", cmd=True, shift=True)
                 steps.append("⌘R")
             if mode_btn:
+                m.call("ui_click", id="dialog.render.mode")  # D168: the Rendered Track chooser
                 m.call("ui_click", id=mode_btn)
                 steps.append("click " + mode_btn.split(".")[-1])
             shot(f"{label}-options")
@@ -257,7 +258,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
 
         # ---- Selected Tracks Only (the sheet preselects it again from the selection)
         steps_sel = []
-        s, dt_sel = export("selected", None, os.path.join(exp, "sel"), steps_sel)
+        s, dt_sel = export("selected", "dialog.render.mode.selected", os.path.join(exp, "sel"), steps_sel)
         sel_files = sorted(f for f in os.listdir(os.path.join(exp, "sel")) if not f.startswith("."))
         check("selected.files", 2, sel_files == ["UT Bass.wav", "UT Drums.wav"], f"{sel_files}")
         _, dr = read_wav(os.path.join(exp, "sel", "UT Drums.wav"))
@@ -286,6 +287,10 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         t0 = time.time()
         m.call("ui_key", key="r", cmd=True, shift=True)
         steps_b2.append("⌘R")
+        # the sheet remembers the last Rendered Track (render.json): choose Main (D168 chooser)
+        m.call("ui_click", id="dialog.render.mode")
+        m.call("ui_click", id="dialog.render.mode.main")
+        steps_b2.append("Rendered Track: Main")
         t = tree()
         st = t["dialog.render"]["states"]
         check("ab.dialog_whole_song", 3, st["from"] == "song" and st["start_tick"] == 0 and st["length_tick"] == 16 * Q and st["mode"] == "main", f"no selection: from {st['from']}, length {t['dialog.render.length']['value']}, mode {st['mode']}")

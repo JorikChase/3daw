@@ -296,7 +296,7 @@ pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, shift: bool
     };
     const dev = devOf(p, d.dev) orelse return;
     const k: f32 = if (shift) 0.1 else 1;
-    setNorm(v, dev, d.param, std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / d.w * k, 0, 1), d.key);
+    setNorm(v, dev, d.param, std.math.clamp(d.v0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * k, 0, 1), d.key);
 }
 
 pub fn wheel(v: *View, p: *const core.Project, fp: anytype, dy: f32, shift: bool) void {

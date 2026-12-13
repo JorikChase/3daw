@@ -119,6 +119,9 @@ pub const Report = struct {
     tiny: usize = 0,
     under24: usize = 0,
     overlap: usize = 0,
+    /// D167: value controls drawn as a glyph (too narrow for their value); each still a ≥ 12 pt
+    /// target (`tiny` counts the ones that are not).
+    collapsed: usize = 0,
     first: [4][160]u8 = undefined,
     first_len: [4]usize = .{ 0, 0, 0, 0 },
 
@@ -148,6 +151,9 @@ pub fn check(gpa: std.mem.Allocator, tree_json: []const u8) !Report {
         const st = n.get("states") orelse continue;
         const vis = st.object.get("visible") orelse continue;
         if (vis != .bool or !vis.bool) continue;
+        if (st.object.get("glyph")) |cv| if (cv == .bool and cv.bool) {
+            r.collapsed += 1;
+        };
         const id = n.get("id").?.string;
         const b = n.get("bounds").?.array.items;
         const x = num(b[0]);
@@ -263,7 +269,7 @@ test "D96 every shipped preset at every ladder size: nothing outside, nothing of
             const tr = try f.tree();
             defer testing.allocator.free(tr);
             const r = try check(testing.allocator, tr);
-            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} {s} {s} {s} {s}\n", .{ pname, s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} glyphs {d} {s} {s} {s} {s}\n", .{ pname, s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.collapsed, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
             if (r.zero + r.outside + r.tiny + r.overlap > 0) fails += 1;
             if (gdir) |gd| if (std.mem.indexOfScalar(usize, &golden_sizes, si) != null) {
                 const sum = try summary(testing.allocator, tr);
@@ -395,7 +401,7 @@ test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Setti
             const tr = try f.tree();
             defer testing.allocator.free(tr);
             const r = try check(testing.allocator, tr);
-            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} {s} {s} {s} {s}\n", .{ @tagName(st), s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} glyphs {d} {s} {s} {s} {s}\n", .{ @tagName(st), s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.collapsed, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
             if (r.zero + r.outside + r.tiny + r.overlap > 0) fails += 1;
         }
     }
@@ -440,4 +446,27 @@ test "D96 dwell tooltip: a still pointer shows the control's name (MCP node \"to
     defer testing.allocator.free(tr);
     try testing.expect(std.mem.indexOf(u8, tr, "\"role\":\"tooltip\"") != null);
     try testing.expect(std.mem.indexOf(u8, tr, "\"keyboard\":true") != null);
+}
+
+test "D168 the Export Audio dialog at every ladder size (one chooser open): inside the window, no tiny or overlapping controls; two columns from 660 pt" {
+    const render = @import("render_ui.zig");
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.frame();
+    var fails: usize = 0;
+    for (ladder) |s| {
+        f.v.resize(s.w, s.h, 2);
+        try f.settle();
+        render.open(&f.v, &f.p);
+        f.v.render.menu = .rate; // the tallest pop-up
+        try f.settle();
+        const tr = try f.tree();
+        defer testing.allocator.free(tr);
+        const r = try check(testing.allocator, tr);
+        const two = std.mem.indexOf(u8, tr, "\"columns\":2") != null;
+        std.debug.print("[responsive] export-dialog          {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} overlap {d} columns {d} {s} {s} {s} {s}\n", .{ s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.overlap, @as(u8, if (two) 2 else 1), r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+        if (r.zero + r.outside + r.tiny + r.overlap > 0 or two != (s.w - 40 >= 620)) fails += 1;
+        f.v.dialog = .none;
+    }
+    try testing.expectEqual(@as(usize, 0), fails);
 }
