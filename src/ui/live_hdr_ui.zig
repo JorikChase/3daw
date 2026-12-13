@@ -326,7 +326,8 @@ pub fn parts(v: *const View, row: Rect, hw: f32, role: M.TrackRole) vw.HeaderPar
     const main = role == .main;
     return .{
         .row = row,
-        .name = .{ .x = c.strip.x + 20, .y = row.y + 3, .w = @max(0, c.strip.w - 24 - (if (role == .normal) @as(f32, 34) else 18)), .h = 16 },
+        // D174: Main's name leaves room for its wide meter at the strip's right end
+        .name = .{ .x = c.strip.x + 20, .y = row.y + 3, .w = @max(0, c.strip.w - 24 - (if (role == .normal) @as(f32, 34) else 18) - (if (main) vw.main_meter.nameCut(c.strip, row) else 0)), .h = 16 },
         .right = true,
         .strip_end = c.strip.x + c.strip.w,
         .mute = .{ .x = m.x + 3, .y = row.y + 4, .w = 36, .h = 14 },
@@ -475,6 +476,11 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
             e.text(.micro, st, r.x + (r.w - sw) / 2, r.y + 10.5, if (sd_db != null) t.text_primary else t.text_dim, r.intersect(clip));
             v.node(.{ .send = .{ .track = tr.id, .ret = rt.id } }, r, clip);
         }
+    }
+    // D174: Main's wide meter (peak / RMS, hold, over, the gain reduction of its dynamics)
+    if (tr.role == .main) {
+        vw.main_meter.update(v, p);
+        if (vw.main_meter.rect(c.strip, row)) |mr| vw.main_meter.emit(v, e, mr, tr.id, clip);
     }
     // meter, far right
     const m: T.Meter = if (i < v.status.meters.len) v.status.meters[i] else .{};

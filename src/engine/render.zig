@@ -209,6 +209,9 @@ pub const Renderer = struct {
     /// Bpm of the last graph seen, to keep the musical position across tempo changes.
     last_bpm: f64 = 0,
     master_peak: [2]f32 = .{ 0, 0 },
+    /// D174: Main's sum of squares and frame count since the last meter message (its RMS).
+    master_ss: [2]f32 = .{ 0, 0 },
+    master_n: u32 = 0,
     /// Live's O: the click (only the live engine turns it on; exports never click).
     metro: @import("metronome.zig").Metronome = .{},
     /// EQ glide / crossfade length in samples (~20 ms, a multiple of `eq_sub`).
@@ -280,6 +283,8 @@ pub const Renderer = struct {
         r.record_lock = false;
         r.last_bpm = 0;
         r.master_peak = .{ 0, 0 };
+        r.master_ss = .{ 0, 0 };
+        r.master_n = 0;
         r.eq_ramp = @max(eq_sub, @as(u32, @intFromFloat(@round(0.02 * sample_rate / eq_sub))) * eq_sub);
         r.mods = .{};
         r.mods_graph = null;
@@ -634,12 +639,26 @@ pub const Renderer = struct {
             @memset(b[1][0..n], 0);
         }
         if (r.par) |pp| if (pp.segment(r, g, out_l, out_r)) {
-            r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
+            r.meterMain(out_l, out_r);
             return;
         };
         const nt: usize = if (g.order.len > 0) g.order.len else g.tracks.len;
         for (0..nt) |oi| r.renderTrack(&r.sc, g, &g.tracks[if (g.order.len > 0) g.order[oi] else oi], n, out_l, out_r, null);
+        r.meterMain(out_l, out_r);
+    }
+
+    /// Main's meter: peak, and (D174) the sum of squares for its RMS. Audio thread, no allocation.
+    fn meterMain(r: *Renderer, out_l: []const f32, out_r: []const f32) void {
         r.master_peak = .{ @max(r.master_peak[0], dsp.meter.peak(out_l)), @max(r.master_peak[1], dsp.meter.peak(out_r)) };
+        var sl: f32 = 0;
+        var sr: f32 = 0;
+        for (out_l, out_r) |a, b| {
+            sl += a * a;
+            sr += b * b;
+        }
+        r.master_ss[0] += sl;
+        r.master_ss[1] += sr;
+        r.master_n +|= @intCast(out_l.len);
     }
 
     /// This track's capture slices at `point` for the current segment, if captured there.

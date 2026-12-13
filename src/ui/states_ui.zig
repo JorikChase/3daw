@@ -222,6 +222,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .pan => |id| F(buf, "arrangement.track.{d}.header.pan", .{id}) catch "",
         .width => |id| F(buf, "arrangement.track.{d}.header.width", .{id}) catch "",
         .track_meter => |id| F(buf, "arrangement.track.{d}.header.meter", .{id}) catch "",
+        .main_meter => |id| F(buf, "arrangement.track.{d}.header.main_meter", .{id}) catch "",
         .auto_toggle => |id| F(buf, "arrangement.track.{d}.header.automation", .{id}) catch "",
         .track_resize => |id| F(buf, "arrangement.track.{d}.header.resize", .{id}) catch "",
         .lane_fold => |id| F(buf, "arrangement.track.{d}.header.fold", .{id}) catch "",

@@ -573,3 +573,45 @@ test "D156 browser: plug-ins grouped by format, maker or type (subcategories); t
     lb.choose(&f.v, .br_group, 1);
     try testing.expectEqual(lb.PlugGroup.maker, f.v.lv_br.plug_group);
 }
+
+test "D174 Main's wide header meter: L/R peak + RMS, a hold readout that latches an over, its limiter's gain reduction; a click resets the hold" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    var main: Id = 0;
+    for (f.p.tracks.items) |t| if (t.role == .main) {
+        main = t.id;
+    };
+    if (main == 0) {
+        main = (try f.p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Main") } })).created;
+        _ = try f.p.apply(gpa, .{ .set_track_role = .{ .track = main, .role = .main } });
+    }
+    const lim = (try f.p.apply(gpa, .{ .add_device = .{ .track = main, .kind = .limiter } })).created;
+    const gr = [_]T.FxGr{.{ .dev = lim, .gr = .{ -4.5, 0, 0 } }};
+    f.st.master = .{ .peak = .{ 1.2, 0.5 }, .rms = .{ 0.4, 0.2 } };
+    f.st.fx_gr = &gr;
+    for (0..30) |_| try f.frame(); // RMS / GR ballistics settle
+    const node = f.v.findNode(.{ .main_meter = main }) orelse return error.TestUnexpectedResult;
+    try testing.expect(node.rect.w >= 34); // clearly wider than the 4 pt slim meter
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    var ib: [96]u8 = undefined;
+    const id = try std.fmt.bufPrint(&ib, "\"arrangement.track.{d}.header.main_meter\"", .{main});
+    const at = std.mem.indexOf(u8, aw.written(), id) orelse return error.TestUnexpectedResult;
+    const val = aw.written()[at..][0 .. std.mem.indexOf(u8, aw.written()[at..], "\"actions\"").?];
+    try testing.expect(std.mem.indexOf(u8, val, "\"over\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, val, "\"hold_db\":1.58") != null); // 20·log10(1.2)
+    try testing.expect(std.mem.indexOf(u8, val, "\"gr_db\":-4.50") != null);
+    try testing.expect(std.mem.indexOf(u8, val, "\"rms_db\":[-8.") != null); // 0.4 → −7.96 dB, settled to within a fraction
+    // the hold and the over stay after the signal drops; a click resets them
+    f.st.master = .{ .peak = .{ 0.1, 0.1 }, .rms = .{ 0.05, 0.05 } };
+    try f.frame();
+    try testing.expect(f.v.main_meter.over and f.v.main_meter.hold >= 1.2);
+    const c = [2]f32{ node.rect.x + node.rect.w / 2, node.rect.y + node.rect.h / 2 };
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+    try f.frame();
+    try testing.expect(!f.v.main_meter.over);
+    try testing.expect(f.v.main_meter.hold < 0.2);
+}
