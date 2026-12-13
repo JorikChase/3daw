@@ -1,8 +1,8 @@
 {
  "part": "arr-moves",
  "date": "2026-12-13",
- "passed": 56,
- "total": 56,
+ "passed": 67,
+ "total": 67,
  "checks": [
   {
    "step": "setup",
@@ -230,7 +230,7 @@
    "step": "persist",
    "id": "reopen.same_project",
    "pass": true,
-   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-nl_fosqv/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
+   "detail": "diff []; reopened /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/Moves.3daw: 5 tracks, Drums [(0.0, 5.0), (8.0, 2.0), (10.0, 6.0)]"
   },
   {
    "step": "persist",
@@ -254,7 +254,7 @@
    "step": "persist",
    "id": "crash.offer",
    "pass": true,
-   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797117593931, \"undo_steps\": 17, \"undo_dropped\": 0}"
+   "detail": "recovery offer: {\"name\": \"Moves\", \"saved_ms\": 1797123229045, \"undo_steps\": 17, \"undo_dropped\": 0}"
   },
   {
    "step": "persist",
@@ -335,6 +335,72 @@
    "detail": "pinch out: 0.70× the width; beat 12 moved -0.10 pt"
   },
   {
+   "step": "D162 ⌘L",
+   "id": "range.loops_exactly",
+   "pass": true,
+   "detail": "⌘L on the time selection 2..6: loop 2..6 beats, on True (before: (0.0, 0.0, False))"
+  },
+  {
+   "step": "D162 ⌘L",
+   "id": "range.one_undo_step",
+   "pass": true,
+   "detail": "one ⌘Z: loop back to (0.0, 0.0, False)"
+  },
+  {
+   "step": "D162 ⌘L",
+   "id": "clip.loops_its_span",
+   "pass": true,
+   "detail": "⌘L on the selected Perc clip 8..16: loop 8..16, on True"
+  },
+  {
+   "step": "D163 export",
+   "id": "dialog.defaults",
+   "pass": true,
+   "detail": "opens on the selection 2..6 (selection, start 2, length 4 beats), Rendered Track main; range chips [('selection', True), ('loop', False), ('song', False)]"
+  },
+  {
+   "step": "D163 export",
+   "id": "dialog.range_choice",
+   "pass": true,
+   "detail": "Loop → 8..16 (True); Whole Song → 0..16 (True)"
+  },
+  {
+   "step": "D163 export",
+   "id": "main.length_equals_selection",
+   "pass": true,
+   "detail": "['UT.wav']: 96000 frames = 4 beats (the selection is 4 beats)"
+  },
+  {
+   "step": "D163 export",
+   "id": "all.files",
+   "pass": true,
+   "detail": "['UT Bass.wav', 'UT Drums.wav', 'UT Keys.wav', 'UT Main.wav', 'UT Perc.wav']"
+  },
+  {
+   "step": "D163 export",
+   "id": "all.tracks_sum_to_main",
+   "pass": true,
+   "detail": "|Σ track files − Main| peak -147.2 dBFS; every file {96000} frames"
+  },
+  {
+   "step": "D163 export",
+   "id": "all.main_equals_main_render",
+   "pass": true,
+   "detail": "UT Main.wav vs the Main export: -inf dBFS"
+  },
+  {
+   "step": "D163 export",
+   "id": "selected.files",
+   "pass": true,
+   "detail": "Selected Tracks Only (the selection's tracks): ['UT Bass.wav', 'UT Drums.wav']"
+  },
+  {
+   "step": "D163 export",
+   "id": "song.length",
+   "pass": true,
+   "detail": "Whole Song: 16 beats"
+  },
+  {
    "step": "harness",
    "id": "no.crash_report",
    "pass": true,
@@ -347,6 +413,8 @@
   "**Fixed (D151):** automation inside a moved range moved as bare points: the envelope was not cut at the range edges, so the outside parts changed shape (a ramp through an edge was bent), the moved part lost the values at its edges, and what it landed on lost its own points over a wider span. Now every envelope is cut exactly at the range edges and where it lands (new `core/arrange_auto.zig`): breakpoints with the envelope's own values, re-tensioned curves; the moved part equals the original part, shifted, and the outside reads exactly as before (renders identical to the sample). ↑/↓ used to leave the automation behind; it now goes to the same parameter on the target track (Notes).",
   "**Fixed (D152):** a plain clip drag (audio or MIDI) left the clip overlapping the one it was dropped on. Now the dropped clip wins on release: the covered part goes, the uncovered sides stay as separate clips with their own audio; moving it away does not bring it back; ⌘Z does. The drop, the cut, the automation Follow (D31) and a Shuffle butt are one undo step (Follow and the butt used to be extra steps). Arrow moves and ⌥-drag copies already replaced what they covered.",
   "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways; double-clicking an empty MIDI lane makes a clip of one grid step. MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
+  "**Fixed (D162):** ⌘L with a time selection set the brace and then toggled the switch (two requests), did nothing useful with ⌘-clicked clips (it only toggled the switch), and none of it could be undone: the loop brace and switch lived only in the transport, not in the song. They are song state now (`Project.loop_start/loop_end/loop_on`, one `set_loop` command): saved with the project, shared with peers, undone like any edit. ⌘L sets the brace to exactly the time selection, or to the selected clips' joint span, and switches the loop on in one undo step; a brace drag is one step too. The engine follows the project's loop after every edit, undo, redo or peer change.",
+  "**Added (D163):** the Export Audio sheet gets a Render Range row (Time Selection / Loop / Whole Song; the loop brace counts when it exists, on or off). Rendered Track defaults to Main; before, a selection over two or more tracks preselected Selected Tracks Only. Selected Tracks Only means the selection's tracks, or else the selected track. Checked offline: the export is exactly the selection's length, and with All Individual Tracks the track files sum to the Main file to −147 dBFS (32-bit float rounding).",
   "Engine tests: core `arrange_auto` (envelope cut and move exact to 1e-4 incl. curves and steps, one undo step; ↑/↓ lanes onto the target's volume, a missing device parameter stays), core `arrange` (D118 move and ⌥-copy tests updated to the cut envelopes); UI `live_workflow_test` (→×3 over audio/MIDI/automation sticking out both sides with undo/redo fingerprints, ↓ with automation, drag/arrow/⌥-drag overlaps partly/inside/covering, partly empty ranges by keys and by drag, drop below the last track, wheel/Shift/⌘/pinch, trim vs ⌘ vs Shift-stretch)."
  ],
  "shots": [
@@ -361,7 +429,11 @@
   "09-empty-space-moved.png",
   "10-gesture-shift-stretch.png",
   "11-gesture-drop-below.png",
-  "12-gesture-cmd-wheel-zoom.png"
+  "12-gesture-cmd-wheel-zoom.png",
+  "13-cmd-l-range.png",
+  "14-cmd-l-clip.png",
+  "15-export-dialog.png",
+  "16-export-done.png"
  ],
  "data": {
   "geo": {
@@ -456,7 +528,7 @@
    "height_before": 99.0,
    "height_after": 99.0
   },
-  "wall_seconds": 35.0,
-  "app_log_tail": "t /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-nl_fosqv/Moves.3daw\n3DAW: MCP server at http://127.0.0.1:58840/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered 05-reopened.wav\n\n----- launch --offscreen --prefs /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-n1gnn8tp/prefs\ninfo: 3DAW 29224c3-20261213 starting; macOS 26.6.2; pid 64005\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.655 (build 655); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Moves\" from 2026-12-13 00:19 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-n1gnn8tp/prefs/recovery/63998, 17 undo steps)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-64005/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:58881/mcp  (Ctrl-C to quit)\ninfo: recovery: recovered \"Moves\" from 2026-12-13 00:19 into /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-nl_fosqv/Moves.3daw: 17 undo step(s), 0 media missing\ninfo: Recovered Moves (unsaved, from 2026-12-13 00:19). Save to keep it.\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 40.2,
+  "app_log_tail": "e.app/Contents/MacOS/claude\ninfo: recovery: unsaved work of \"Moves\" from 2026-12-13 01:53 can be recovered (/var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-prefs-n_szm1cw/prefs/recovery/77619, 17 undo steps)\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-77624/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:64860/mcp  (Ctrl-C to quit)\ninfo: recovery: recovered \"Moves\" from 2026-12-13 01:53 into /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/Moves.3daw: 17 undo step(s), 0 media missing\ninfo: Recovered Moves (unsaved, from 2026-12-13 01:53). Save to keep it.\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/main (291.1x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 5 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/all (126.8x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 2 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/selected (211.6x real time)\ninfo: job render_export started\ninfo: render_export…\ninfo: Exported 1 file(s) to /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw-ut-arr-moves-csj4e8v1/export/song (456.4x real time)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

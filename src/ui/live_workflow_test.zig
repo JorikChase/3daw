@@ -406,8 +406,10 @@ test "D111/D115 ⇧⌘R: the render dialog opens on the time selection over two 
     try testing.expect(asked);
     try testing.expectEqual(@as(Tick, 4 * tpq), f.v.render.start);
     try testing.expectEqual(@as(Tick, 8 * tpq), f.v.render.len);
-    try testing.expectEqual(core.render_opts.Mode.selected, f.v.render.s.mode);
+    try testing.expectEqual(core.render_opts.Mode.main, f.v.render.s.mode); // D163: Main by default
     try testing.expectEqual(@as(usize, 2), f.v.render.n_tracks);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.mode), .val = 2 } });
+    try testing.expectEqual(core.render_opts.Mode.selected, f.v.render.s.mode);
     try testing.expectEqual(f.p.tracks.items[0].id, f.v.render.tracks[0]);
     try testing.expectEqual(f.p.tracks.items[1].id, f.v.render.tracks[1]);
     // the sheet is in the tree with the prefilled values
@@ -1661,4 +1663,54 @@ test "D162 ⌘L loops the time selection or the selected clips' span and switche
     try testing.expect(try f.h.undo(gpa, &f.p));
     try testing.expectEqual(@as(Tick, 0), f.p.loop_start); // back to the two-clip span
     try testing.expectEqual(@as(Tick, 16 * tpq), f.p.loop_end);
+}
+
+test "D163 Export Audio: Render Range picks the time selection, the loop or the whole song; Rendered Track Main / all / selected" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const render = @import("render_ui.zig");
+    const RO = core.render_opts;
+    try f.frame();
+    // a loop brace 12..20 (switched off) and a time selection 2..6 over T1 and T2
+    f.status.loop_start = 12 * tpq;
+    f.status.loop_end = 20 * tpq;
+    try f.dragSel(1, 2 * tpq, 2, 6 * tpq, .{});
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
+    const st = &f.v.render;
+    try testing.expectEqual(RO.Mode.main, st.s.mode);
+    try testing.expectEqual(@as(Tick, 2 * tpq), st.start); // opens on the selection
+    try testing.expectEqual(@as(Tick, 4 * tpq), st.len);
+    try testing.expectEqual(@as(usize, 2), st.n_tracks);
+    try f.frame();
+    for (0..3) |i| try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = @intCast(i) } }) != null);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 1 } });
+    try testing.expectEqual(@as(Tick, 12 * tpq), st.start);
+    try testing.expectEqual(@as(Tick, 8 * tpq), st.len);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 2 } });
+    try testing.expectEqual(@as(Tick, 0), st.start);
+    try testing.expectEqual(@as(Tick, 16 * tpq), st.len); // the song's last clip ends at 16
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 0 } });
+    try testing.expectEqual(@as(Tick, 2 * tpq), st.start);
+    // what: all tracks / the selected ones, each to its own file
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.mode), .val = 1 } });
+    try testing.expectEqual(RO.Mode.all, st.s.mode);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.mode), .val = 2 } });
+    const go = try keyReqs(&f, .enter, .{});
+    var got: ?RO.Request = null;
+    for (go) |r| if (r == .render_dialog and r.render_dialog == .go) {
+        got = r.render_dialog.go;
+    };
+    try testing.expectEqual(RO.Mode.selected, got.?.settings.mode);
+    try testing.expectEqual(@as(Tick, 2 * tpq), got.?.start);
+    try testing.expectEqual(@as(Tick, 6 * tpq), got.?.end);
+    try testing.expectEqual(f.p.tracks.items[1].id, got.?.tracks[0]);
+    render.finished(&f.v, true);
+    // no time selection: the selected track alone is "Selected Tracks Only"; the range row has no selection
+    f.v.arr.on = false;
+    f.v.sel_track = f.p.tracks.items[0].id;
+    _ = try keyReqs(&f, .r, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(@as(usize, 1), f.v.render.n_tracks);
+    try testing.expect(f.v.render.ranges[0] == null);
 }
