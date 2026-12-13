@@ -119,6 +119,9 @@ pub const Report = struct {
     tiny: usize = 0,
     under24: usize = 0,
     overlap: usize = 0,
+    /// D167: value controls drawn as a glyph (too narrow for their value); each still a ≥ 12 pt
+    /// target (`tiny` counts the ones that are not).
+    collapsed: usize = 0,
     first: [4][160]u8 = undefined,
     first_len: [4]usize = .{ 0, 0, 0, 0 },
 
@@ -148,6 +151,9 @@ pub fn check(gpa: std.mem.Allocator, tree_json: []const u8) !Report {
         const st = n.get("states") orelse continue;
         const vis = st.object.get("visible") orelse continue;
         if (vis != .bool or !vis.bool) continue;
+        if (st.object.get("glyph")) |cv| if (cv == .bool and cv.bool) {
+            r.collapsed += 1;
+        };
         const id = n.get("id").?.string;
         const b = n.get("bounds").?.array.items;
         const x = num(b[0]);
@@ -263,7 +269,7 @@ test "D96 every shipped preset at every ladder size: nothing outside, nothing of
             const tr = try f.tree();
             defer testing.allocator.free(tr);
             const r = try check(testing.allocator, tr);
-            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} {s} {s} {s} {s}\n", .{ pname, s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} glyphs {d} {s} {s} {s} {s}\n", .{ pname, s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.collapsed, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
             if (r.zero + r.outside + r.tiny + r.overlap > 0) fails += 1;
             if (gdir) |gd| if (std.mem.indexOfScalar(usize, &golden_sizes, si) != null) {
                 const sum = try summary(testing.allocator, tr);
@@ -395,7 +401,7 @@ test "D96 panels and tools at every ladder size: piano roll, ⌘K, Collab, Setti
             const tr = try f.tree();
             defer testing.allocator.free(tr);
             const r = try check(testing.allocator, tr);
-            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} {s} {s} {s} {s}\n", .{ @tagName(st), s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+            std.debug.print("[responsive] {s:<22} {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} (<24 pt {d}) overlap {d} glyphs {d} {s} {s} {s} {s}\n", .{ @tagName(st), s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.under24, r.overlap, r.collapsed, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
             if (r.zero + r.outside + r.tiny + r.overlap > 0) fails += 1;
         }
     }

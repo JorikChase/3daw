@@ -36,6 +36,7 @@ const trackorg = @import("trackorg_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
 pub const num_edit = @import("num_edit_ui.zig");
+pub const wg = @import("layout/widgets.zig");
 pub const clip_view_midi = @import("clip_view_midi.zig");
 pub const piano = @import("piano_ui.zig");
 /// D94 genre pattern library (the list beside the step sequencer).
@@ -1010,6 +1011,8 @@ pub const View = struct {
     lh: live_hdr.State = .{},
     /// D154 H.52: a track volume / pan field being typed into.
     num_edit: ?num_edit.State = null,
+    /// D167: the value control being dragged is collapsed to a glyph (horizontal fine, vertical coarse).
+    glyph_drag: bool = false,
     /// D117 Live layout state (live_ui.zig).
     lv: live_ui.State = .{},
     lv_br: @import("live_browser_ui.zig").State = .{},
@@ -1655,6 +1658,13 @@ pub const View = struct {
         return model;
     }
 
+    /// The value change of a drag on a value control: `dragDelta` (right and up raise it), or
+    /// for a control collapsed to a glyph (D167) horizontal = fine, vertical = coarse.
+    pub fn valueDelta(v: *const View, x0: f32, y0: f32, x: f32, y: f32) f32 {
+        if (v.glyph_drag) return (x - x0) * wg.glyph_fine + (y0 - y) * wg.glyph_coarse;
+        return dragDelta(x0, y0, x, y);
+    }
+
     pub fn dragKey(v: *const View, tag: u64, id: Id) u64 {
         return ((@as(u64, v.drag_serial) << 40) ^ (id *% 0x9E3779B97F4A7C15) ^ (tag << 8)) | 1;
     }
@@ -1883,6 +1893,11 @@ pub const View = struct {
         arrsel.focusAt(v, x, y); // Live: a click focuses its panel, its selection stays
         const target = v.hitTest(x, y);
         v.drag = .none;
+        // D167: a value control drawn as a glyph (too narrow for its value) drags fine / coarse
+        v.glyph_drag = false;
+        if (states.kind(target) == .value) if (v.findNode(target)) |n| {
+            v.glyph_drag = wg.collapsed(n.rect);
+        };
         // D81: right-click on an empty part of a panel opens its context menu
         if (v.right_down and !mods.ctrl) switch (target) {
             // D117 browser: a Place's menu (Remove from Sidebar)
@@ -2044,7 +2059,7 @@ pub const View = struct {
                     num_edit.begin(v, id, .gain); // A4 / D154 H.52: double-click types a value (Delete: 0 dB)
                 } else {
                     const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).gain;
-                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = if (L.hdr_right) 132 else r.w } }; // D117 number fields drag slower
+                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = if (L.hdr_right) 132 else @max(r.w, 80) } }; // D167 floor: a glyph keeps the normal speed; D117 number fields drag slower
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_gain }, pui.fromReal(.gain_db, p.tracks.items[i].gain_db));
                 }
             },
@@ -2054,7 +2069,7 @@ pub const View = struct {
                     num_edit.begin(v, id, .pan); // A4 / D154 H.52: double-click types a value (Delete: centre)
                 } else {
                     const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).pan;
-                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = if (L.hdr_right) 100 else r.w } };
+                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = if (L.hdr_right) 100 else @max(r.w, 80) } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_pan }, pui.fromReal(.pan, p.tracks.items[i].pan));
                 }
             },
@@ -2247,7 +2262,7 @@ pub const View = struct {
             .comp => takes.pointerDrag(v, L, x, mods),
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
-                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, dragDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
+                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, v.valueDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
                 if (bpm != d.last) {
                     d.last = bpm;
                     v.edit(.{ .set_tempo = .{ .bpm = bpm } }, v.dragKey(1, 0));
@@ -2255,20 +2270,20 @@ pub const View = struct {
             },
             .gain => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const db = std.math.clamp(d.db0 + dragDelta(d.x0, d.y0, x, y) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
+                const db = std.math.clamp(d.db0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
                 v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
                 v.gestureChange(pui.fromReal(.gain_db, @round(db * 10) / 10));
             },
             .send => |d| mixer.dragSend(v, d, x, mods),
             .pan => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const pan = std.math.clamp(d.p0 + dragDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);
+                const pan = std.math.clamp(d.p0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);
                 v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
             .width => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const w = @round(std.math.clamp(d.w0 + dragDelta(d.x0, d.y0, x, y) / d.w * 2 * k, 0, 2) * 100) / 100;
+                const w = @round(std.math.clamp(d.w0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * 2 * k, 0, 2) * 100) / 100;
                 v.edit(.{ .set_track_width = .{ .track = d.track, .width = w } }, v.dragKey(79, d.track));
                 v.gestureChange(pui.fromReal(.width, w));
             },
@@ -3052,7 +3067,7 @@ pub const View = struct {
             var buf: [24]u8 = undefined;
             var nb: [24]u8 = undefined;
             const gs = num_edit.label(v, tr.id, .gain, &nb) orelse (std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "");
-            if (glass_slider.enabled(t)) glass_slider.slider(e, t, H.gain, gu, .{ .label = gs }, clip) else { // D123
+            if (wg.collapsed(H.gain) and v.num_edit == null) wg.drawGlyph(e, t, H.gain, gu, "V", tk.withAlpha(t.text_dim, 200), clip) else if (glass_slider.enabled(t)) glass_slider.slider(e, t, H.gain, gu, .{ .label = gs }, clip) else { // D167 glyph; D123
                 e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
                 const fill = tk.withAlpha(t.text_dim, 200);
                 e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, fill, t.radius_sm, clip);
@@ -3063,6 +3078,9 @@ pub const View = struct {
             }
             v.node(.{ .gain = tr.id }, H.gain, clip);
             // pan
+            if (wg.collapsed(H.pan) and v.num_edit == null) {
+                wg.drawGlyph(e, t, H.pan, (tr.pan + 1) / 2, "P", tk.withAlpha(t.accent, 170), clip); // D167
+            } else {
             e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
             const cx = H.pan.x + H.pan.w / 2;
             const px = cx + tr.pan * H.pan.w / 2;
@@ -3070,6 +3088,7 @@ pub const View = struct {
             e.rect(.{ .x = cx, .y = H.pan.y, .w = 1, .h = H.pan.h }, t.text_dim, 0, clip);
             const ps = num_edit.label(v, tr.id, .pan, &nb) orelse if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
             e.text(.micro, ps, H.pan.x + 3, H.pan.y + 10.5, t.text_secondary, H.pan.intersect(clip));
+            }
             v.node(.{ .pan = tr.id }, H.pan, clip);
             // D155: Width, right under Pan
             if (row.h >= 54) emitWidthBox(v, e, H.width, tr.id, tr.width, t.surface_inset, t.accent, t.text_secondary, false, clip);
@@ -3386,7 +3405,9 @@ pub const View = struct {
         try w.print(",\"role\":\"{s}\",\"name\":", .{n.role});
         try jsonStr(w, n.name);
         var sb: [64]u8 = undefined;
-        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra, states.extra(f, n.id, &sb) });
+        // D167: a value control too narrow for its value is drawn as a glyph
+        const glyph = std.mem.eql(u8, n.role, "slider") and wg.collapsed(n.rect);
+        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}{s}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra, states.extra(f, n.id, &sb), if (glyph) ",\"glyph\":true" else "" });
         if (n.value.len > 0) try w.print(",\"value\":{s}", .{n.value});
         try w.print(",\"actions\":{s}}}", .{n.actions});
     }

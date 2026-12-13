@@ -1333,7 +1333,7 @@ pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mod
     switch (d.part) {
         .seg_bpm => {
             const old = segBpm(p, m) orelse return;
-            const bpm = std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) * 0.1 * fine, 20, 999);
+            const bpm = std.math.clamp(d.v0 + v.valueDelta(d.x0, d.y0, x, y) * 0.1 * fine, 20, 999);
             const want: i64 = @intFromFloat(@round(bpm * 100));
             if (want == d.last) return;
             d.last = want;
@@ -1346,19 +1346,19 @@ pub fn pointerDrag(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mod
             }
         },
         .transpose => {
-            const st: i64 = @intFromFloat(@round(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 4 * fine));
+            const st: i64 = @intFromFloat(@round(d.v0 + v.valueDelta(d.x0, d.y0, x, y) / 4 * fine));
             if (st == d.last) return;
             d.last = st;
             _ = setPitch(v, c, @intCast(std.math.clamp(st, -48, 48)), c.warp.detune, d.key);
         },
         .tenv => {
-            const e: i64 = @intFromFloat(@round(std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 2 * fine, 0, 100)));
+            const e: i64 = @intFromFloat(@round(std.math.clamp(d.v0 + v.valueDelta(d.x0, d.y0, x, y) / 2 * fine, 0, 100)));
             if (e == d.last) return;
             d.last = e;
             _ = setEnv(v, c, @floatFromInt(e), d.key);
         },
         .detune => {
-            const ct: i64 = @intFromFloat(@round(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 2 * fine));
+            const ct: i64 = @intFromFloat(@round(d.v0 + v.valueDelta(d.x0, d.y0, x, y) / 2 * fine));
             if (ct == d.last) return;
             d.last = ct;
             _ = setPitch(v, c, c.warp.transpose, @floatFromInt(std.math.clamp(ct, -50, 50)), d.key);

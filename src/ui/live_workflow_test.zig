@@ -1764,3 +1764,51 @@ test "D154 H.52 track volume / pan: a click types a value (Return), a double-cli
     try testing.expect(f.v.num_edit == null);
     try testing.expect(f.p.tracks.items[1].gain_db != 0);
 }
+
+test "D167 a value field too narrow for its value collapses to a glyph: drag ↔ fine, ↕ coarse; click types; Delete resets; the tree and hint say so" {
+    const gpa = testing.allocator;
+    const wg = @import("layout/widgets.zig");
+    var f = try F.init(gpa);
+    defer f.deinit();
+    f.v.header_w = 100; // a narrow header: Pan gets 13 pt, Volume 39 pt
+    try f.frame();
+    try f.frame();
+    const tid = f.p.tracks.items[1].id;
+    const pn = f.v.findNode(.{ .pan = tid }) orelse return error.SkipZigTest;
+    const gn = f.v.findNode(.{ .gain = tid }).?;
+    try testing.expect(wg.collapsed(pn.rect));
+    try testing.expect(!wg.collapsed(gn.rect));
+    // the tree marks it
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try f.v.writeTree(&aw.writer, &f.p, .{});
+    var idb: [96]u8 = undefined;
+    const pid = try std.fmt.bufPrint(&idb, "\"arrangement.track.{d}.header.pan\"", .{tid});
+    const at = std.mem.indexOf(u8, aw.written(), pid).?;
+    const end = std.mem.indexOfPos(u8, aw.written(), at, "\"actions\"").?;
+    try testing.expect(std.mem.indexOf(u8, aw.written()[at..end], "\"glyph\":true") != null);
+    const c = [2]f32{ pn.rect.x + pn.rect.w / 2, pn.rect.y + pn.rect.h / 2 };
+    // 10 pt to the right: fine (a fifth of a normal drag)
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_move = .{ .x = c[0] + 10, .y = c[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0] + 10, .y = c[1] } });
+    try f.frame();
+    const fine = f.p.tracks.items[1].pan;
+    try testing.expect(fine > 0);
+    _ = try f.p.apply(gpa, .{ .set_track_pan = .{ .track = tid, .pan = 0 } });
+    try f.frame();
+    // 10 pt up: coarse
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_move = .{ .x = c[0], .y = c[1] - 10 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] - 10 } });
+    try f.frame();
+    const coarse = f.p.tracks.items[1].pan;
+    try testing.expect(@abs(coarse / fine - wg.glyph_coarse / wg.glyph_fine) < 0.6); // 5× (pan rounds to 0.01)
+    // a click types, Delete resets
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
+    try f.frame();
+    try testing.expect(f.v.num_edit != null);
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(f32, 0), f.p.tracks.items[1].pan);
+}
