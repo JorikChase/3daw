@@ -252,7 +252,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         .loop_body, .loop_l, .loop_r => true, // the loop brace: arrows edit it now
         else => false,
     };
-    if (clicks >= 2) return false; // double-clicks keep their meaning (new MIDI clip, open clip)
+    if (clicks >= 2) return false; // double-clicks keep their meaning (open clip; on an empty MIDI lane nothing, D177 J8)
     switch (target) {
         .lane => |tid| {
             if (x < L.lanes.x or x >= L.lanes.x + L.lanes.w) return false; // D117: headers may be on the right

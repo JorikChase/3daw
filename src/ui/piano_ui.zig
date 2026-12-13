@@ -2,7 +2,7 @@
 //!
 //! - Arrangement: MIDI clips draw as a colour strip + mini note bars; drag moves (also to another
 //!   track), edges trim (left trim keeps the notes in place: offset follows), double-click opens
-//!   the clip in the piano roll, double-click on an empty MIDI-track lane adds a clip of one grid step (D154).
+//!   the clip in the piano roll, double-click on an empty MIDI-track lane does nothing (D177 J8, as in Live; ⇧⌘M inserts a clip).
 //!   "+ MIDI" next to "+ Track" adds a MIDI track.
 //! - The bottom area picks its editor (D27): Devices or Piano roll (chips in the area header).
 //!   Until areas split/join (A17), the piano roll lives there and takes ~45 % of the window.
@@ -1182,19 +1182,12 @@ pub fn intercept(v: *View, L: Layout, p: *const core.Project, target: vw.Target,
         .arrangement, .clip, .clip_l, .clip_r => v.pr.sel_clip = null,
         else => {},
     }
-    switch (target) {
-        // double-click an empty lane of a MIDI track: an empty clip of one grid step there, on
-        // the grid cell under the pointer (D154 / draft H.53, as in Live)
-        .lane => |id| if (clicks >= 2) if (p.trackIndex(id)) |ti| {
-            if (p.tracks.items[ti].kind != .midi) return false;
-            const g = @max(1, @import("arrsel_ui.zig").gridTicks(v, p.beats_per_bar));
-            const at = @max(0, @divFloor(v.xToTick(L, x), g) * g);
-            v.edit(.{ .add_midi_clip = .{ .track = id, .start = at, .length = g } }, 0);
-            v.sel_track = id;
-            return true;
-        },
-        else => {},
-    }
+    // D177 J8: a double-click on an empty MIDI lane does nothing, as in Live's Arrangement (an
+    // empty clip comes from ⇧⌘M on a time selection)
+    _ = p;
+    _ = L;
+    _ = x;
+    _ = clicks;
     _ = y;
     _ = mods;
     return false;
