@@ -447,3 +447,26 @@ test "D96 dwell tooltip: a still pointer shows the control's name (MCP node \"to
     try testing.expect(std.mem.indexOf(u8, tr, "\"role\":\"tooltip\"") != null);
     try testing.expect(std.mem.indexOf(u8, tr, "\"keyboard\":true") != null);
 }
+
+test "D168 the Export Audio dialog at every ladder size (one chooser open): inside the window, no tiny or overlapping controls; two columns from 660 pt" {
+    const render = @import("render_ui.zig");
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.frame();
+    var fails: usize = 0;
+    for (ladder) |s| {
+        f.v.resize(s.w, s.h, 2);
+        try f.settle();
+        render.open(&f.v, &f.p);
+        f.v.render.menu = .rate; // the tallest pop-up
+        try f.settle();
+        const tr = try f.tree();
+        defer testing.allocator.free(tr);
+        const r = try check(testing.allocator, tr);
+        const two = std.mem.indexOf(u8, tr, "\"columns\":2") != null;
+        std.debug.print("[responsive] export-dialog          {s:<8} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} overlap {d} columns {d} {s} {s} {s} {s}\n", .{ s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.overlap, @as(u8, if (two) 2 else 1), r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+        if (r.zero + r.outside + r.tiny + r.overlap > 0 or two != (s.w - 40 >= 620)) fails += 1;
+        f.v.dialog = .none;
+    }
+    try testing.expectEqual(@as(usize, 0), fails);
+}

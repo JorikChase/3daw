@@ -199,7 +199,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
         check("dialog.prefill.start", 1, t["dialog.render.start"]["value"] == "2.1.1" and st["start_tick"] == 4 * Q, f"Render Start {t['dialog.render.start']['value']}")
         check("dialog.prefill.length", 1, t["dialog.render.length"]["value"] == "1.0.0" and st["length_tick"] == 4 * Q, f"Render Length {t['dialog.render.length']['value']}")
         check("dialog.prefill.mode", 1, st["mode"] == "selected" and st["tracks"] == 2, f"mode {st['mode']}, {st['tracks']} tracks, from {st['from']}")
-        check("dialog.default.f32", 1, t["dialog.render.depth.f32"]["states"].get("checked") is True and t["dialog.render.type.wav"]["states"].get("checked") is True, "WAV 32-bit float preselected (D112)")
+        check("dialog.default.f32", 1, t["dialog.render.depth"].get("value") == "32 float" and t["dialog.render.type"].get("value") == "WAV", "WAV 32-bit float preselected (D112)")
         check("dialog.mp3.available", 1, t["dialog.render.mp3"]["states"].get("disabled") is False and t["dialog.render.mp3"]["states"].get("checked") is False, "Encode MP3 offered, off by default (scripts/usertest_mp3-export.py tests it)")
         shot("dialog-open-on-selection")
 
@@ -211,6 +211,7 @@ def run(a, m, proc, project_folder, scratch, shots, audio_out):
                 m.call("ui_key", key="r", cmd=True, shift=True)
                 steps.append("⌘R")
             if mode_btn:
+                m.call("ui_click", id="dialog.render.mode")  # D168: the Rendered Track chooser
                 m.call("ui_click", id=mode_btn)
                 steps.append("click " + mode_btn.split(".")[-1])
             shot(f"{label}-options")

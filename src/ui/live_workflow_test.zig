@@ -1684,6 +1684,10 @@ test "D163 Export Audio: Render Range picks the time selection, the loop or the 
     try testing.expectEqual(@as(Tick, 4 * tpq), st.len);
     try testing.expectEqual(@as(usize, 2), st.n_tracks);
     try f.frame();
+    // D168: the range options sit in the Render Range chooser
+    try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 0 } }) == null);
+    render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.menu), .val = @intFromEnum(render.Menu.range) } });
+    try f.frame();
     for (0..3) |i| try testing.expect(f.v.findNode(.{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = @intCast(i) } }) != null);
     render.pointerDown(&f.v, .{ .render_ctl = .{ .ctl = @intFromEnum(render.Ctl.range), .val = 1 } });
     try testing.expectEqual(@as(Tick, 12 * tpq), st.start);
