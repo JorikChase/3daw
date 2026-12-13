@@ -37,6 +37,7 @@ const trackorg = @import("trackorg_ui.zig");
 pub const clip_view = @import("clip_view_ui.zig");
 pub const num_edit = @import("num_edit_ui.zig");
 pub const wg = @import("layout/widgets.zig");
+pub const main_meter = @import("main_meter_ui.zig");
 pub const clip_view_midi = @import("clip_view_midi.zig");
 pub const piano = @import("piano_ui.zig");
 /// D94 genre pattern library (the list beside the step sequencer).
@@ -139,6 +140,8 @@ pub const Target = union(enum) {
     /// D155: the stereo Width box under Pan.
     width: Id,
     track_meter: Id,
+    /// D174: Main's wide header meter (a click resets the hold and the over latch).
+    main_meter: Id,
     // M4 mixer (mixer_ui.zig)
     fold: Id, // group track
     send: SendRef,
@@ -1013,6 +1016,8 @@ pub const View = struct {
     num_edit: ?num_edit.State = null,
     /// D167: the value control being dragged is collapsed to a glyph (horizontal fine, vertical coarse).
     glyph_drag: bool = false,
+    /// D174: Main's wide meter (hold, over latch, ballistics).
+    main_meter: main_meter.State = .{},
     /// D117 Live layout state (live_ui.zig).
     lv: live_ui.State = .{},
     lv_br: @import("live_browser_ui.zig").State = .{},
@@ -2046,6 +2051,7 @@ pub const View = struct {
             .loop_l => v.drag = .{ .loop = .{ .part = .l, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_r => v.drag = .{ .loop = .{ .part = .r, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .add_track => v.addAudioTrack(p),
+            .main_meter => main_meter.reset(v),
             .track_header, .lane, .track_meter => |id| {
                 v.sel_track = id;
                 v.sel_clip = null;
@@ -3508,6 +3514,10 @@ pub const View = struct {
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.gain, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.pan, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.width", .{hid}), .parent = hid, .role = "slider", .name = "Width", .rect = H.width, .visible = rv and row.h >= 54 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.width, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":0,\"max\":2,\"unit\":\"x\"}}", .{tr.width}), .actions = "[\"drag\",\"double_click\"]" });
+            if (live and tr.role == .main) if (main_meter.rect(live_hdr.cols(v, row, L.headers.w).strip, row)) |mr| {
+                var mb: [256]u8 = undefined;
+                try put(w, &first, filter, .{ .id = try F(&idb, "{s}.main_meter", .{hid}), .parent = hid, .role = "meter", .name = "Main meter (click: reset the hold)", .rect = mr, .visible = rv and live_hdr.fullVis(mr, hc), .value = main_meter.value(v, &mb), .actions = "[\"click\"]" });
+            };
             const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv and live_hdr.fullVis(H.meter, hc), .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
             for (tr.clips.items) |*c| {

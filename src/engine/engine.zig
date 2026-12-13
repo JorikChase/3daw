@@ -119,6 +119,8 @@ pub const Status = struct {
     tracks: [max_tracks]TrackMeter = undefined,
     /// Peak since the previous snapshot (linear).
     master_peak: [2]f32 = .{ 0, 0 },
+    /// D174: RMS since the previous snapshot (linear; 0 when no audio was processed).
+    master_rms: [2]f32 = .{ 0, 0 },
     xruns: u64 = 0,
     rec_dropped_frames: u64 = 0,
     rec_errors: u64 = 0,
@@ -154,6 +156,9 @@ const MeterMsg = struct {
     ids: [max_tracks]core.Id = undefined,
     peaks: [max_tracks][2]f32 = undefined,
     master: [2]f32 = .{ 0, 0 },
+    /// D174: Main's sum of squares over `master_n` frames (its RMS).
+    master_ss: [2]f32 = .{ 0, 0 },
+    master_n: u32 = 0,
     n_mods: u16 = 0,
     mods: [max_mod_meters]ModMeter = undefined,
 };
@@ -536,6 +541,8 @@ pub const Engine = struct {
             var merged = m;
             for (0..m.n) |i| if (i < acc.n and acc.ids[i] == m.ids[i]) m_max(&merged.peaks[i], acc.peaks[i]);
             m_max(&merged.master, acc.master);
+            merged.master_ss = .{ merged.master_ss[0] + acc.master_ss[0], merged.master_ss[1] + acc.master_ss[1] };
+            merged.master_n +|= acc.master_n;
             // modulator values: the newest message already holds the latest ones
             acc = merged;
         }
@@ -544,6 +551,8 @@ pub const Engine = struct {
             acc = e.last_meter;
             for (acc.peaks[0..acc.n]) |*p| p.* = .{ 0, 0 };
             acc.master = .{ 0, 0 };
+            acc.master_ss = .{ 0, 0 };
+            acc.master_n = 0;
         }
         e.last_meter = acc;
         s.n_tracks = acc.n;
@@ -561,6 +570,10 @@ pub const Engine = struct {
             };
         }
         s.master_peak = acc.master;
+        if (acc.master_n > 0) {
+            const nf: f32 = @floatFromInt(acc.master_n);
+            s.master_rms = .{ @sqrt(acc.master_ss[0] / nf), @sqrt(acc.master_ss[1] / nf) };
+        }
         e.hold.apply(e.rt.frames.load(.monotonic), @intFromFloat(e.sample_rate * peak_hold_s), &s);
         s.n_mods = acc.n_mods; // values persist across snapshots (latest message wins)
         @memcpy(s.mods[0..acc.n_mods], acc.mods[0..acc.n_mods]);
@@ -1207,6 +1220,10 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         }
         m.master = r.master_peak;
         r.master_peak = .{ 0, 0 };
+        m.master_ss = r.master_ss;
+        m.master_n = r.master_n;
+        r.master_ss = .{ 0, 0 };
+        r.master_n = 0;
         const nm = @min(g.mods.len, max_mod_meters);
         m.n_mods = @intCast(nm);
         for (g.mods[0..nm], 0..) |c, k| m.mods[k] = .{ .id = c.id, .value = r.mod_now[k] };

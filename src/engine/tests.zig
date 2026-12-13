@@ -451,6 +451,8 @@ test "meters: per-track and master peaks reach snapshot" {
     try testing.expect(s.tracks[0].peak[0] > s.tracks[0].peak[1]); // panned left
     try testing.expect(s.tracks[1].peak[1] > s.tracks[1].peak[0]); // panned right
     try testing.expect(s.master_peak[0] > 0.05);
+    // D174: Main's RMS travels with the peak (0 < RMS ≤ peak for real audio)
+    try testing.expect(s.master_rms[0] > 0 and s.master_rms[0] <= s.master_peak[0]);
     const s2 = e.snapshot(); // a second reader inside the hold window sees the same peaks
     try testing.expectEqual(@as(usize, 2), s2.n_tracks);
     try testing.expectEqual(s.master_peak, s2.master_peak);
@@ -459,6 +461,7 @@ test "meters: per-track and master peaks reach snapshot" {
     const s3 = e.snapshot(); // nothing processed since: peaks reset, list kept
     try testing.expectEqual(@as(usize, 2), s3.n_tracks);
     try testing.expectEqual(@as(f32, 0), s3.master_peak[0]);
+    try testing.expectEqual(@as(f32, 0), s3.master_rms[0]);
 }
 
 /// One mono media (`x`, 48 kHz) on one track (no devices), 120 BPM.

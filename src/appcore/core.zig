@@ -1096,7 +1096,7 @@ pub const Core = struct {
             .loop_start = c.loop.start,
             .loop_end = c.loop.end,
             .meters = c.ui_meters.items,
-            .master = .{ .peak = s.master_peak },
+            .master = .{ .peak = s.master_peak, .rms = s.master_rms },
             .param_values = c.liveParams(),
             .mod_values = c.liveMods(),
             .fx_gr = c.fxGr(),
