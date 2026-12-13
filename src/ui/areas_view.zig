@@ -1218,9 +1218,7 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
 /// D122: open the top bar's workspace menu under its button (also ⌘⌥W), the shown workspace hot.
 pub fn openWorkspaceMenu(v: *View) void {
     const presence = @import("presence_ui.zig");
-    const cm = @import("ctx_menu.zig");
-    const r = presence.layoutsRect(v.layout());
-    cm.open(v, .layouts, @import("settings_menu.zig").layoutArea(v), presence.dropX(v, r), r.y + r.h + 2);
+    presence.openDrop(v, .layouts, @import("settings_menu.zig").layoutArea(v), presence.layoutsRect(v.layout()));
     var eb: [64]Entry = undefined;
     for (entries(v, &eb), 0..) |e, k| if (e.active and k < v.ctx.n) {
         v.ctx.hot = @intCast(k); // the entries are the menu's first items, in order
