@@ -12,8 +12,8 @@
         // ---- a beat
         .{
             .target = "arrangement.add_midi_track",
-            .say = "Click + MIDI to add a MIDI track for the beat.",
-            .done = .{ .{ .click = "arrangement.add_midi_track" }, .{ .key = "shift+cmd+t" } },
+            .say = "Click the name of an empty MIDI track for the beat (a new set has two), or click + MIDI to add one.",
+            .done = .{ .{ .click = "arrangement.add_midi_track" }, .{ .key = "shift+cmd+t" }, .{ .has = .{ .id = "arrangement.track.{sel}.kind", .text = "\"kind\":\"midi\",\"mpe\":false,\"instrument\":false" } } },
             .show = .{ .{ .click = "arrangement.add_midi_track" } },
         },
         .{
