@@ -556,7 +556,8 @@ pub fn statusRect(L: Layout) Rect {
         const right = L.top.x + L.top.w;
         return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
     }
-    const x0 = L.top.x + transportEnd(L.top.w) + 140 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
+    const fr = @import("file_menu_ui.zig").rect(L);
+    const x0 = @max(L.top.x + transportEnd(L.top.w) + 140, fr.x + fr.w + 6); // after File (D177 J2)
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
 

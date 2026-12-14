@@ -10,7 +10,7 @@
 //    and no audio: web_init, frames, ⌘K → "Look: Field" → Return, a workspace switch.
 //    Checks: no panic, frames draw instances, the theme/preset .index files are found (all
 //    workspaces as tabs), the look and workspace switches take effect, the tree stays valid JSON.
-// 3. Today's paths (docs/tests/web-catchup): D116 starter tracks, D115 keys (F1, ⇧⌘R), the
+// 3. Today's paths (docs/tests/web-catchup): D178 starter tracks, D115 keys (F1, ⇧⌘R), the
 //    render dialog's downloads (WAV, all tracks as a zip, MP3), R / D118 reverse, the history
 //    kept with the autosave and continued after a reopen (R27 / D119 / D129), D120 missing
 //    media found again in the page's files.
@@ -170,12 +170,12 @@ const download = () => {
 const until = (f, max = 2000) => { for (let k = 0; k < max; k++) { ex.web_frame(); const v = f(); if (v) return v; } return null; };
 const tracks = () => nodes().filter((x) => x.role === 'track');
 
-// D116: a new file has one MIDI and one audio track
+// D178 (was D116): a new file has Live's default lanes: two MIDI and two audio tracks, empty
 {
   const ts = tracks();
   const kinds = ts.map((t) => node(t.id + '.kind')?.value?.kind);
-  if (ts.length !== 2 || kinds[0] !== 'midi' || kinds[1] !== 'audio') fail(`D116 starter tracks: ${ts.length} track(s), kinds ${kinds}`);
-  ok('D116: starts with a MIDI and an audio track');
+  if (ts.length !== 4 || kinds.join() !== 'midi,midi,audio,audio') fail(`D178 starter tracks: ${ts.length} track(s), kinds ${kinds}`);
+  ok('D178: starts with two MIDI and two audio tracks');
 }
 
 // D115: F1 toggles track 1's activator; ⇧⌘R opens the render dialog
@@ -204,7 +204,7 @@ const tone = (() => {
 fsPut('uploads/900/Tone.wav', tone);
 withS('uploads/900/Tone.wav', (p, n) => ex.web_import(p, n));
 frames(3);
-if (tracks().length !== 3) fail(`import: ${tracks().length} tracks`);
+if (tracks().length !== 5) fail(`import: ${tracks().length} tracks`); // the 4 starter tracks (D178) + the import
 
 // D111 / D115 render dialog: Main → a WAV download; All Individual Tracks → a zip; + MP3
 {
