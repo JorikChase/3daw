@@ -103,6 +103,27 @@ fingerprint test in `src/dsp/inst.zig` pins this).
 - **Stars.** Two signal generators (Sine, Ticks, Gate, Ramp, Chaos, Euclid) on the branch ring,
   each modulating Cutoff, FM or Growth. Their output is a function of song time. A star reaches
   only the branches inside its range ring; drag the R handle to resize the ring.
+- **Routes (D164 phase 2).** 16 slots of (source, gene, depth), params 58–105 (devices hold 128
+  params; projects and slots saved with 64 load unchanged). Sources: Star I, Star II, Velocity,
+  Key, Pressure, Mod wheel (CC 1), Note dice (seeded per note, D125) and Branch growth. Each note
+  gets its own genome on the 16-sample control grid: a route adds depth × source to its gene;
+  locked genes hold. With no slot set (source Off or depth 0) routing is skipped, so older
+  Specimens render bit-identically (fingerprint test in `inst.zig`).
+- **The three looks (D164).** The Lab's look chips open Observatory, Greenhouse or Athanor
+  (`src/ui/specimen_proto*.zig`); "< Classic" returns. Each look has six screens: genome, helix,
+  network, learn, journey and rack. These edit the device, one undo step per click, each with a
+  History name:
+  - locks (`add_route` / `remove_route` for routes);
+  - Learn: Drop learns the selected audio clip, else the project's first. It is a deterministic
+    fit of the 12 genes from the sample's summary analysis, `learn_specimen`. Athanor pours it in
+    and Stir steps 45 % toward it, `brew_stir`;
+  - Athanor's herbs push the genome along a branch direction by the Grind amount, `brew_herb`;
+  - Empty clears the DNA edits, `brew_empty`;
+  - Bottle stores the first free snapshot slot.
+
+  Still view state for now: the rack, the brew map's path and the journey steps.
+- **Add a Specimen (D177 J5).** With no MIDI track selected, the Lab's "Add a Specimen" makes a
+  MIDI track with the Specimen on it, in one undo step.
 - **Snapshot slots.** Six per device (`Device.slots`, the `specimen_slot` command), stored in the
   project. A recall is one undo step.
 - **Breed.** Parents: the sounding Specimen × Seed B. Per band, the child takes one parent or

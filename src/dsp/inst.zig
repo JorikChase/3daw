@@ -1004,6 +1004,8 @@ const SynVoice = struct {
     swoop: f32 = 0,
     /// Layered branches share the note's level.
     gain: f32 = 1,
+    /// D164 routes: the note's own seeded dice (0..1).
+    dice: f32 = 0,
 };
 
 /// Live values the orbs read (the engine copies them into the device box after each chunk).
@@ -1027,6 +1029,8 @@ pub const Specimen = struct {
     /// D142: the branch directions of `dirs_seed` (Seed A), cached.
     dirs: core.genome.Dirs = undefined,
     dirs_seed: ?u32 = null,
+    /// D164 routes: the mod wheel (CC 1), 0..1.
+    mod: f32 = 0,
 
     const Cell = struct {
         g: Genome,
@@ -1040,6 +1044,8 @@ pub const Specimen = struct {
         stars: bool = false,
         grow_all: f32 = 0,
         locks: u32 = 0,
+        /// D164: any route set (else routing is skipped: old Specimens render as before)
+        routes: bool = false,
     };
 
     pub fn init(fs: f64) Specimen {
@@ -1095,7 +1101,7 @@ pub const Specimen = struct {
         const k: f32 = @floatFromInt(e.key);
         const from = if (p[F.specimen.glide] > 0) (s.last_pitch orelse k) else k;
         const h = if (layer == 0) noteSeed(s.dev, e, x) else hash(noteSeed(s.dev, e, x) +% layer);
-        v.* = .{ .on = true, .gate = true, .key = e.key, .note_id = e.note_id, .vel = e.value, .pitch = from, .target = k, .age = s.clock, .noise = h | 1, .branch = branch, .gain = gain };
+        v.* = .{ .on = true, .gate = true, .key = e.key, .note_id = e.note_id, .vel = e.value, .pitch = from, .target = k, .age = s.clock, .noise = h | 1, .branch = branch, .gain = gain, .dice = unit(hash(h ^ 0xD1CE)) };
         // Atonality: each note's own detune and swoop, seeded like everything else (D125)
         const aton = std.math.clamp(p[F.specimen.atonality], 0, 1);
         if (aton > 0) {
@@ -1156,9 +1162,13 @@ pub const Specimen = struct {
                 .pan => v.pan = e.value * 2 - 1,
                 .other => {},
             },
-            .cc => if (e.cc == 123) for (&s.voices) |*v| {
-                v.gate = false;
-                v.amp.off();
+            .cc => if (e.cc == 123) {
+                for (&s.voices) |*v| {
+                    v.gate = false;
+                    v.amp.off();
+                }
+            } else if (e.cc == 1) {
+                s.mod = std.math.clamp(e.value, 0, 1);
             },
         }
     }
@@ -1183,6 +1193,7 @@ pub const Specimen = struct {
                 .stars = core.genome.anyStar(p),
                 .grow_all = std.math.clamp(p[F.specimen.branch_grow], 0, 1),
                 .locks = core.genome.locksOf(p),
+                .routes = core.genome.anyRoute(p),
                 .g = gr,
                 .wave = std.math.clamp(p[F.specimen.wave] + (if (tgt == 0) lfo_v * 0.5 else 0), 0, 1),
                 .fm_amt = std.math.clamp(p[F.specimen.fm] + (if (tgt == 1) lfo_v * 0.5 else 0), 0, 1) * 2,
@@ -1225,6 +1236,15 @@ pub const Specimen = struct {
                     const off = core.genome.branchOffset(s.dirsFor(p), b, bdist + sm.grow, cell.locks);
                     v.g = gc.*;
                     core.genome.applyOffset(&v.g, &off);
+                    v.g.fm_ratio = core.genome.ratioAt(v.g.fm_ratio, cell.aton);
+                    v.ac = Adsr.coef(p[F.specimen.amp_a] * v.g.att_mul, p[F.specimen.amp_d] * v.g.dec_mul, p[F.specimen.amp_s], p[F.specimen.amp_r], fs);
+                    v.own = true;
+                }
+                // D164 routes: this note's sources move its genes (on top of its branch)
+                if (cell.routes) {
+                    const ro = core.genome.routeOffset(p, .{ .vel = v.vel, .key = @as(f32, @floatFromInt(v.key)) / 127, .press = v.press, .mod = s.mod, .dice = v.dice, .branch = bdist, .t = t_song }, cell.locks);
+                    if (!v.own) v.g = gc.*;
+                    core.genome.applyOffset(&v.g, &ro);
                     v.g.fm_ratio = core.genome.ratioAt(v.g.fm_ratio, cell.aton);
                     v.ac = Adsr.coef(p[F.specimen.amp_a] * v.g.att_mul, p[F.specimen.amp_d] * v.g.dec_mul, p[F.specimen.amp_s], p[F.specimen.amp_r], fs);
                     v.own = true;
@@ -1929,6 +1949,51 @@ test "D142: branches, Atonality, stars and DNA change the sound, deterministical
         outs[oi] = bl;
     }
     try testing.expectEqualSlices(f32, &outs[0], &outs[1]);
+}
+
+test "D164 routes: off = bit-identical; a velocity route changes the sound, deterministically, at any block size" {
+    const S = F.specimen;
+    var p = defaultsOf(.specimen);
+    // slots with a source but no depth, or a depth but no source, do nothing
+    p[S.route(0, S.route_src)] = 3;
+    p[S.route(1, S.route_depth)] = 0.7;
+    try testing.expectEqual(@as(u64, 0x774f109c5da24d45), specimenPrint(&p));
+    p[S.route(0, S.route_gene)] = 10; // Velocity -> Cutoff
+    p[S.route(0, S.route_depth)] = 0.8;
+    const routed = specimenPrint(&p);
+    try testing.expect(routed != 0x774f109c5da24d45);
+    try testing.expectEqual(routed, specimenPrint(&p));
+    // the mod wheel source follows CC 1
+    var q = defaultsOf(.specimen);
+    q[S.route(2, S.route_src)] = 6;
+    q[S.route(2, S.route_gene)] = 7;
+    q[S.route(2, S.route_depth)] = 1;
+    var outs: [2][4096]f32 = undefined;
+    for ([_]f32{ 0, 1 }, 0..) |mw, oi| {
+        var sp = Specimen.init(48_000);
+        var l: [4096]f32 = @splat(0);
+        var r: [4096]f32 = @splat(0);
+        const ev = [_]Ev{ .{ .offset = 0, .kind = .cc, .cc = 1, .value = mw }, .{ .offset = 0, .kind = .on, .key = 60, .value = 0.8, .note_id = 1 } };
+        sp.process(&q, &ev, 0, &l, &r);
+        outs[oi] = l;
+    }
+    try testing.expect(!std.mem.eql(f32, &outs[0], &outs[1]));
+    // block size does not matter with routes on
+    var blk: [2][9000]f32 = undefined;
+    for ([_]usize{ 128, 333 }, 0..) |bs, oi| {
+        var sp = Specimen.init(48_000);
+        var bl: [9000]f32 = @splat(0);
+        var br: [9000]f32 = @splat(0);
+        var x: usize = 0;
+        while (x < bl.len) {
+            const n = @min(bs, bl.len - x);
+            const ev = [_]Ev{.{ .offset = 0, .kind = .on, .key = 62, .value = 0.9, .note_id = 3 }};
+            sp.process(&p, if (x == 0) &ev else &.{}, @intCast(x), bl[x..][0..n], br[x..][0..n]);
+            x += n;
+        }
+        blk[oi] = bl;
+    }
+    try testing.expectEqualSlices(f32, &blk[0], &blk[1]);
 }
 
 test "D100 round 6: Live Simpler resonance law (Q at Res 0, 0.3, 0.9; 24 dB stages)" {

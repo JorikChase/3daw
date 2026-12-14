@@ -7,7 +7,9 @@ const std = @import("std");
 
 /// D100 live-devices: 64 (was 32) for the FM synth (Live Operator imports); the project file
 /// stores each kind's own count, so older files load unchanged.
-pub const max_params = 64;
+/// Per-device params (D164 phase 2: 128, room for the Specimen's 16 routes). Saved as one key per
+/// index, so projects saved with 64 load unchanged (the new params read as their 0 = inert).
+pub const max_params = 128;
 
 pub const Scale = enum { lin, log, choice, toggle };
 
@@ -604,7 +606,31 @@ pub const specimen = struct {
     pub fn star(k: usize, field: usize) usize {
         return star0 + k * star_n + field;
     }
+    // ---- D164 phase 2: routes v2, 16 slots of (source, gene, depth) after the stars. A slot
+    // with source Off or depth 0 does nothing; a Specimen saved before them has every slot off.
+    pub const route0 = star0 + n_stars * star_n;
+    pub const route_n = 3;
+    pub const route_src = 0;
+    pub const route_gene = 1;
+    pub const route_depth = 2;
+    pub const n_routes = 16;
+    pub fn route(k: usize, field: usize) usize {
+        return route0 + k * route_n + field;
+    }
 };
+/// Route sources (D164): each a per-note or per-song value 0..1.
+pub const route_sources = [_][]const u8{ "Off", "Star I", "Star II", "Velocity", "Key", "Pressure", "Mod wheel", "Note dice", "Branch growth" };
+pub const route_genes = [_][]const u8{ "Attack", "Decay", "Growth Rate", "LFO Shape", "Drift", "Tone", "FM Ratio", "FM Index", "Noise", "Noise Colour", "Cutoff", "Resonance" };
+fn routeSpecs() [specimen.n_routes * specimen.route_n]Spec {
+    var o: [specimen.n_routes * specimen.route_n]Spec = undefined;
+    for (0..specimen.n_routes) |k| {
+        const n = std.fmt.comptimePrint("{d}", .{k + 1});
+        o[k * 3 + 0] = .{ .name = "Route " ++ n ++ " Source", .min = 0, .max = route_sources.len - 1, .def = 0, .scale = .choice, .choices = &route_sources };
+        o[k * 3 + 1] = .{ .name = "Route " ++ n ++ " Gene", .min = 0, .max = route_genes.len - 1, .def = 0, .scale = .choice, .choices = &route_genes };
+        o[k * 3 + 2] = .{ .name = "Route " ++ n ++ " Depth", .unit = "%", .min = -1, .max = 1, .def = 0 };
+    }
+    return o;
+}
 pub const branch_modes = [_][]const u8{ "Off", "Key", "Velocity", "Key range", "Layered" };
 pub const star_shapes = [_][]const u8{ "Sine", "Ticks", "Gate", "Ramp", "Chaos", "Euclid" };
 pub const star_targets = [_][]const u8{ "Cutoff", "FM", "Growth" };
@@ -668,7 +694,7 @@ const specimen_specs = [_]Spec{
     dnaSpec("Cutoff"),
     dnaSpec("Resonance"),
     .{ .name = "Gene Locks", .min = 0, .max = 4095, .def = 0, .automatable = false },
-} ++ starSpecs("1", 150, 0) ++ starSpecs("2", 330, 5);
+} ++ starSpecs("1", 150, 0) ++ starSpecs("2", 330, 5) ++ routeSpecs();
 
 // ---- D100 live-devices: FM synth (dsp/fm.zig). Per operator (A–D) 12 params from `fm.op(i, …)`,
 // then the globals. Ratios are frequency multiples, levels linear, times in ms.

@@ -23,6 +23,7 @@ const draw = @import("draw.zig");
 const prim = @import("prim.zig");
 const vw = @import("view.zig");
 const lk = @import("look.zig");
+const proto = @import("specimen_proto.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;
@@ -32,7 +33,7 @@ const G = core.genome;
 const S = core.fx.specimen;
 const hex = tk.parseHex;
 
-pub const Hit = enum(u8) { star, ring, branch, band, gene, lock, macro, mode, slot, slot_clear, act, star_on, add };
+pub const Hit = enum(u8) { star, ring, branch, band, gene, lock, macro, mode, slot, slot_clear, act, star_on, add, proto };
 pub fn code(h: Hit, i: usize) u16 {
     return (@as(u16, @intFromEnum(h)) << 8) | @as(u16, @intCast(i));
 }
@@ -79,7 +80,20 @@ pub const State = struct {
     track: Id = 0,
     msg: [80]u8 = undefined,
     msg_len: u8 = 0,
+    /// D158 phase 1 design study (specimen_proto.zig): 0 = off; set from `TDAW_SPECIMEN_PROTO`.
+    proto: u8 = 0,
+    proto_env: bool = false,
+    /// The prototype's own clickable state (D164).
+    play: proto.Play = .{},
+    /// D177 J5: the undo key of a MIDI track just added for a Specimen (0 = none), and how many
+    /// tracks there were before it.
+    pending_add: u64 = 0,
+    pending_tracks: u32 = 0,
 };
+
+fn protoCode(k: u8) u16 {
+    return code(.proto, k);
+}
 
 fn say(v: *View, comptime f: []const u8, a: anytype) void {
     const s = std.fmt.bufPrint(&v.lab.msg, f, a) catch v.lab.msg[0..0];
@@ -224,6 +238,21 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
     var L = layout(r);
     layoutBands(&L, v.lab.open_band);
     v.lab.L = L;
+    if (v.lab.pending_add != 0) {
+        // the track added last frame gets its Specimen (same undo step) and the selection
+        if (p.tracks.items.len > v.lab.pending_tracks) {
+            // the new track is the MIDI track with the highest id (it may sit before Main)
+            var newest: ?*const core.Track = null;
+            for (p.tracks.items) |*tr| if (tr.kind == .midi and (newest == null or tr.id > newest.?.id)) {
+                newest = tr;
+            };
+            if (newest) |tr| {
+                v.edit(.{ .set_instrument = .{ .track = tr.id, .kind = .specimen } }, v.lab.pending_add);
+                v.sel_track = tr.id;
+            }
+            v.lab.pending_add = 0;
+        }
+    }
     const sp = specimenOf(v, p) orelse {
         v.lab.dev = 0;
         e.text(.sm, "Specimen Lab: no Specimen in the project yet.", r.x + 12, r.y + 24, ink, r);
@@ -234,6 +263,11 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
     const d = sp.dev;
     v.lab.dev = d.id;
     v.lab.track = sp.track;
+    if (!v.lab.proto_env) {
+        v.lab.proto_env = true;
+        v.lab.proto = proto.fromEnv();
+    }
+    if (v.lab.proto != 0) return proto.draw_(v, e, p, d, r, &protoCode);
     const fx = &d.fx;
     // ---- the ring
     const st = L.stage;
@@ -356,6 +390,17 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
         btn(v, e, a, acts[k], on, if (k == 3) hex("#ff4f4f") else acc, pc, .{ .lab = code(.act, k) });
     }
     if (v.lab.msg_len > 0) e.text(.micro, v.lab.msg[0..v.lab.msg_len], pc.x, L.msg_y, dim, pc);
+    // D164 phase 2: the three looks of the Specimen (Observatory, Greenhouse, Athanor)
+    for (0..proto.n_look) |k| {
+        const lr = lookChip(&L, k);
+        btn(v, e, lr, proto.looks[k], false, proto.lookAccent(k), pc, .{ .lab = code(.proto, proto.Id.look0 + k) });
+    }
+}
+
+/// The classic Lab's look chips (bottom of the panel).
+pub fn lookChip(L: *const Layout, k: usize) Rect {
+    const w = (L.panel.w - 8) / 3;
+    return .{ .x = L.panel.x + @as(f32, @floatFromInt(k)) * (w + 4), .y = L.panel.y + L.panel.h - 26, .w = w, .h = 22 };
 }
 
 // ------------------------------------------------------------------ input
@@ -391,8 +436,37 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
     const c = target.lab;
     const i: usize = c & 0xff;
     const h = hitOf(c);
+    if (h == .proto) {
+        const key = nextKey(v);
+        v.lab.key = key;
+        v.lab.proto = proto.press(v, v.lab.proto, @intCast(i), device(v), key);
+        // a note medallion / branch row plays its branch while held (as the classic Lab's branches)
+        if (i >= proto.Id.note0 and i < proto.Id.note0 + 12) if (device(v)) |d| {
+            const mode: G.BranchMode = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(d.fx[S.branch_mode]), 0, 4))));
+            const a = auditionOf(if (mode == .off) .key else mode, @intCast(i - proto.Id.note0));
+            v.req(.{ .audition = .{ .track = v.lab.track, .key = a.key, .velocity = a.vel, .on = true } });
+            v.lab.held = .{ .track = v.lab.track, .key = a.key };
+            v.lab.drag = c;
+            v.drag = .lab_drag;
+        };
+        return;
+    }
     if (h == .add) {
-        if (v.sel_track) |tid| v.edit(.{ .set_instrument = .{ .track = tid, .kind = .specimen } }, 0) else say(v, "Select a MIDI track first", .{});
+        const midi_sel = if (v.sel_track) |tid| blk: {
+            const p = v.project orelse break :blk false;
+            const ti = p.trackIndex(tid) orelse break :blk false;
+            break :blk p.tracks.items[ti].kind == .midi;
+        } else false;
+        if (midi_sel) {
+            v.edit(.{ .set_instrument = .{ .track = v.sel_track.?, .kind = .specimen } }, 0);
+        } else {
+            // D177 J5: no MIDI track selected: make one and put the Specimen on it (one undo step;
+            // the instrument lands on the next frame, under the same key)
+            const key = nextKey(v);
+            v.edit(.{ .add_track = .{ .name = core.Name.from("Specimen"), .color = 0xb5642e, .kind = .midi } }, key);
+            v.lab.pending_add = key;
+            v.lab.pending_tracks = if (v.project) |p| @intCast(p.tracks.items.len) else 0;
+        }
         return;
     }
     const d = device(v) orelse return;
@@ -444,7 +518,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
             4 => v.req(.{ .render_dialog = .load }),
             else => {},
         },
-        .add => {},
+        .add, .proto => {},
     }
 }
 
@@ -523,7 +597,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const put = View.put;
     const F = std.fmt.bufPrint;
     var idb: [48]u8 = undefined;
-    var vb: [512]u8 = undefined;
+    var vb: [768]u8 = undefined;
     var L = layout(r);
     layoutBands(&L, v.lab.open_band);
     const p = v.project orelse return;
@@ -531,6 +605,20 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen Lab", .rect = r, .visible = true, .value = "{\"device\":0}" });
         return put(w, first, filter, .{ .id = "lab.add", .parent = "lab", .role = "button", .name = "Add a Specimen", .rect = .{ .x = r.x + 12, .y = r.y + 36, .w = 190, .h = 24 }, .visible = true, .actions = "[\"click\"]" });
     };
+    if (v.lab.proto != 0) {
+        const pr: [16]u8 = if (v.lab.play.page == 1) v.lab.play.rack2 else if (v.lab.play.page == 0) v.lab.play.rack else @splat(0);
+        var rbuf: [80]u8 = undefined;
+        var rn: usize = 0;
+        for (pr, 0..) |x, i| {
+            const part = std.fmt.bufPrint(rbuf[rn..], "{s}{d}", .{ if (i == 0) "" else ",", x }) catch break;
+            rn += part.len;
+        }
+        const rack_s = rbuf[0..rn];
+        try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen design study", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"proto\":{d},\"gene\":{d},\"seals\":{d},\"src\":{d},\"route_gene\":{d},\"routes_src\":{d},\"brew_steps\":{d},\"poured\":{},\"grind\":{d},\"bottles\":{d},\"pick\":{d},\"rack\":[{s}],\"page\":{d},\"mute\":{d},\"solo\":{d},\"choke_sel\":{d},\"span_sel\":{d},\"jalt\":{d},\"rack_sel\":{d},\"step\":{d},\"note\":{d}}}", .{ sp.dev.id, v.lab.proto, v.lab.play.gene, v.lab.play.seals, v.lab.play.src, v.lab.play.route_gene, v.lab.play.routes[v.lab.play.src], v.lab.play.n_path, v.lab.play.poured, v.lab.play.grind, v.lab.play.bottles, v.lab.play.pick, rack_s, v.lab.play.page, v.lab.play.mute, v.lab.play.solo, v.lab.play.choke[v.lab.play.rack_sel], v.lab.play.span[v.lab.play.rack_sel], v.lab.play.jalt, v.lab.play.rack_sel, v.lab.play.step, v.lab.play.note }) });
+        const pl = &v.lab.play;
+        for (0..256) |k| if (pl.live[k]) try put(w, first, filter, .{ .id = try F(&idb, "lab.proto.{d}", .{k}), .parent = "lab", .role = "button", .name = proto.nodeName(@intCast(k)), .rect = pl.nodes[k], .visible = true, .actions = "[\"click\"]" });
+        return;
+    }
     const fx = &sp.dev.fx;
     var used: u8 = 0;
     for (sp.dev.slots, 0..) |s, k| if (s.used) {
@@ -560,6 +648,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = try F(&idb, "lab.slot.{d}", .{k}), .parent = "lab", .role = "button", .name = "Snapshot slot", .rect = s, .visible = true, .value = if (sp.dev.slots[k].used) "{\"used\":true}" else "{\"used\":false}", .actions = "[\"click\",\"shift_click\"]" });
         if (sp.dev.slots[k].used) try put(w, first, filter, .{ .id = try F(&idb, "lab.slot.{d}.clear", .{k}), .parent = "lab", .role = "button", .name = "Clear slot", .rect = L.clears[k], .visible = true, .actions = "[\"click\"]" });
     }
+    for (0..proto.n_look) |k| try put(w, first, filter, .{ .id = try F(&idb, "lab.look.{d}", .{k}), .parent = "lab", .role = "button", .name = proto.looks[k], .rect = lookChip(&L, k), .visible = true, .actions = "[\"click\"]" });
     const act_ids = [_][]const u8{ "breed", "export", "import", "rec", "render" };
     for (L.acts, 0..) |a, k| try put(w, first, filter, .{ .id = try F(&idb, "lab.act.{s}", .{act_ids[k]}), .parent = "lab", .role = "button", .name = acts[k], .rect = a, .visible = true, .actions = "[\"click\"]" });
 }

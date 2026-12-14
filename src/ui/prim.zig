@@ -39,6 +39,10 @@ pub const Material = enum(u4) {
     bubble = 7,
     /// D78 soft drop shadow over the glow radius (no fill rim).
     shadow = 8,
+    /// D164 watercolour wash: blooms, wobbly edge, pigment pooling at the rim (mat = wetness).
+    watercolour = 9,
+    /// D164 cold-press paper: fibres, tooth, a warm vignette (mat = tooth).
+    paper = 10,
 };
 
 pub const ShapeStyle = struct {
@@ -500,7 +504,11 @@ test "arc packs angles, thickness and tick step" {
 
 // ------------------------------------------------------------------ D78 orb
 
-pub const OrbLook = enum(u2) { aero = 0, alien = 1, flat = 2 };
+/// `sphere` (D165): a ray-traced glass sphere with a liquid volume, contact shadow and caustic.
+pub const OrbLook = enum(u2) { aero = 0, alien = 1, flat = 2, sphere = 3 };
+/// What of a `sphere` orb to draw: all, the body only, or the glass shell only (draw something
+/// between body and shell to put it inside the orb).
+pub const OrbPass = enum(u2) { all = 0, body = 1, shell = 2 };
 
 pub const OrbStyle = struct {
     look: OrbLook = .aero,
@@ -525,8 +533,9 @@ pub const OrbStyle = struct {
     wave: []const f32 = &.{},
     /// Spectral strata bottom-up: colour + fraction of the height (up to 8).
     strata: []const Stratum = &.{},
-    /// Outer glow (alien rim), points.
+    /// Outer glow (alien rim), points. For `sphere`: the padding for the shadow and caustic.
     glow: f32 = 0,
+    pass: OrbPass = .all,
 };
 pub const Stratum = struct { color: tk.Rgba, frac: f32 };
 
@@ -582,7 +591,7 @@ pub fn orb(e: *Emitter, cx: f32, cy: f32, r: f32, color: tk.Rgba, st: OrbStyle, 
         }
         off = @floatFromInt(a.off);
     };
-    const flags: u32 = @as(u32, @intFromEnum(st.look)) << 8 | @as(u32, @intFromBool(ns > 0)) << 10 | @as(u32, @intFromBool(nw > 1)) << 11 | g << 16;
+    const flags: u32 = @as(u32, @intFromEnum(st.look)) << 8 | @as(u32, @intFromBool(ns > 0)) << 10 | @as(u32, @intFromBool(nw > 1)) << 11 | @as(u32, @intFromEnum(st.pass)) << 12 | g << 16;
     const gp = @as(f32, @floatFromInt(g)) / e.s;
     e.push(.{
         .rect = .{ (cx - r - gp) * e.s, (cy - r - gp) * e.s, 2 * (r + gp) * e.s, 2 * (r + gp) * e.s },

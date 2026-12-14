@@ -1,0 +1,130 @@
+{
+ "part": "specimen-phase2",
+ "date": "2026-12-14",
+ "passed": 16,
+ "total": 16,
+ "checks": [
+  {
+   "step": "j5",
+   "id": "add.shown",
+   "pass": true,
+   "detail": "the Lab offers 'Add a Specimen'"
+  },
+  {
+   "step": "j5",
+   "id": "midi_track_made",
+   "pass": true,
+   "detail": "Specimen on track Specimen (midi)"
+  },
+  {
+   "step": "j5",
+   "id": "one_step",
+   "pass": true,
+   "detail": "undo steps 2 -> 3"
+  },
+  {
+   "step": "looks",
+   "id": "observatory.open",
+   "pass": true,
+   "detail": "proto 1"
+  },
+  {
+   "step": "seal",
+   "id": "locks_param",
+   "pass": true,
+   "detail": "Gene Locks = 2"
+  },
+  {
+   "step": "seal",
+   "id": "one_step",
+   "pass": true,
+   "detail": "undo steps 3 -> 4"
+  },
+  {
+   "step": "seal",
+   "id": "undo",
+   "pass": true,
+   "detail": "after undo Gene Locks = 0"
+  },
+  {
+   "step": "route",
+   "id": "laid",
+   "pass": true,
+   "detail": "route slot 0 = Velocity -> Cutoff"
+  },
+  {
+   "step": "route",
+   "id": "one_step",
+   "pass": true,
+   "detail": "undo steps 3 -> 4, History 'add_route'"
+  },
+  {
+   "step": "route",
+   "id": "removed",
+   "pass": true,
+   "detail": "a second click removes it"
+  },
+  {
+   "step": "learn",
+   "id": "dna_changed",
+   "pass": true,
+   "detail": "DNA edits ['0.00', '0.00', '0.00', '0.00', '0.00', '0.00', '0.00', '0.00', '0.00', '0.00', '0.00', '0.00'] -> ['0.02', '-0.13', '-0.21', '-0.34', '-0.10', '0.00', '-0.10', '0.01', '-0.14', '0.04', '-0.45', '-0.39']"
+  },
+  {
+   "step": "learn",
+   "id": "one_step",
+   "pass": true,
+   "detail": "undo steps 6 -> 7, History 'learn_specimen'"
+  },
+  {
+   "step": "brew",
+   "id": "herb_moves_genome",
+   "pass": true,
+   "detail": "undo steps 7 -> 8, History 'brew_herb'"
+  },
+  {
+   "step": "brew",
+   "id": "bottle_stores_slot",
+   "pass": true,
+   "detail": "slots used 0 -> 1, undo steps 9"
+  },
+  {
+   "step": "looks",
+   "id": "classic_back",
+   "pass": true,
+   "detail": "lab value ['device', 'track', 'seed_a', 'seed_b']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Locks, routes, learning, herbs, stirring, emptying and bottling now edit the Specimen itself (device params and snapshot slots): each click is one undo step with its own History name, saved with the project and synced like any device edit.",
+  "Routes v2 are 16 slots of (source, gene, depth) after the stars (params 58-105; devices now hold 128 params, projects saved with 64 load unchanged). The DSP applies them per note on the 16-sample control grid; a Specimen without a route skips routing and renders bit-identically (fingerprint test).",
+  "Learning reads the sample's summary analysis (level, crest, transients, length, spectral centroid, 8 bands) and fits the 12 genes with a deterministic heuristic; Observatory and Greenhouse apply the fit in one go, Athanor pours it in and lets you stir toward it.",
+  "The classic Lab stays the default; its look chips open Observatory, Greenhouse or Athanor, and the study strip's '< Classic' goes back. Which look is the default is Jorik's pick.",
+  "Still prototype state (not yet device or project state): the rack screen, the brew map's path drawing and the journey steps."
+ ],
+ "shots": [
+  "01-j5-specimen-added.png",
+  "02-observatory-genome-in-place.png",
+  "03-observatory-genome.png",
+  "04-observatory-network-route.png",
+  "05-observatory-learn.png",
+  "06-athanor-brew.png",
+  "07-athanor-genome.png",
+  "08-athanor-helix.png",
+  "09-athanor-network.png",
+  "10-greenhouse-genome.png",
+  "11-greenhouse-helix.png",
+  "12-greenhouse-network.png"
+ ],
+ "data": {
+  "wall_seconds": 26.2,
+  "app_log_tail": "info: 3DAW 5bca65d-20261214 starting; macOS 27.2.1; pid 6680\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.733 (build 733); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic not_asked, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-6680/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:56803/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

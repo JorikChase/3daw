@@ -423,6 +423,54 @@ pub fn anyStar(p: *const [F.max_params]f32) bool {
     return false;
 }
 
+// ---- routes v2 (D164 phase 2): any source to any gene
+pub const RouteSrc = enum(u8) { off, star1, star2, velocity, key, pressure, modwheel, dice, branch };
+/// What a note offers the routes, each 0..1 (`t` = song seconds for the stars).
+pub const NoteSrc = struct { vel: f32 = 0, key: f32 = 0, press: f32 = 0, mod: f32 = 0, dice: f32 = 0, branch: f32 = 0, t: f64 = 0 };
+pub const Route = struct { src: RouteSrc, gene: u8, depth: f32 };
+pub fn routeOf(p: *const [F.max_params]f32, k: usize) Route {
+    const S = F.specimen;
+    return .{
+        .src = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[S.route(k, S.route_src)]), 0, 8)))),
+        .gene = @intFromFloat(std.math.clamp(@round(p[S.route(k, S.route_gene)]), 0, @as(f32, n_dna - 1))),
+        .depth = std.math.clamp(p[S.route(k, S.route_depth)], -1, 1),
+    };
+}
+/// Any route that does something (a source and a depth): without one the synth skips routing
+/// entirely, so a Specimen without routes renders exactly as before.
+pub fn anyRoute(p: *const [F.max_params]f32) bool {
+    for (0..F.specimen.n_routes) |k| {
+        const r = routeOf(p, k);
+        if (r.src != .off and r.depth != 0) return true;
+    }
+    return false;
+}
+/// The DNA offset the routes give one note (locked genes never move).
+pub fn routeOffset(p: *const [F.max_params]f32, ns: NoteSrc, locks: u32) Dna {
+    var o: Dna = @splat(0);
+    for (0..F.specimen.n_routes) |k| {
+        const r = routeOf(p, k);
+        if (r.src == .off or r.depth == 0 or locked(locks, r.gene)) continue;
+        const v: f32 = switch (r.src) {
+            .off => 0,
+            .star1, .star2 => blk: {
+                const si: usize = if (r.src == .star1) 0 else 1;
+                const st = Star.of(p, si);
+                break :blk if (st.on) st.out(si, ns.t) else 0;
+            },
+            .velocity => ns.vel,
+            .key => ns.key,
+            .pressure => ns.press,
+            .modwheel => ns.mod,
+            .dice => ns.dice,
+            .branch => ns.branch,
+        };
+        o[r.gene] += r.depth * std.math.clamp(v, 0, 1);
+    }
+    for (&o) |*x| x.* = std.math.clamp(x.*, -1, 1);
+    return o;
+}
+
 // ---- breeding
 
 /// A child of parents `a` and `b` (normalised genes): per band, one draw picks a (42 %), b (42 %)
@@ -454,6 +502,23 @@ pub fn seedHash(x: u64) u64 {
     return hash(x);
 }
 
+test "D164 routes: off by default, a velocity route moves its gene with velocity, locks hold" {
+    var p = F.defaults(.specimen);
+    try std.testing.expect(!anyRoute(&p));
+    const S = F.specimen;
+    p[S.route(3, S.route_src)] = @intFromEnum(RouteSrc.velocity);
+    p[S.route(3, S.route_gene)] = 10;
+    try std.testing.expect(!anyRoute(&p)); // depth 0 still does nothing
+    p[S.route(3, S.route_depth)] = 0.5;
+    try std.testing.expect(anyRoute(&p));
+    const soft = routeOffset(&p, .{ .vel = 0.2 }, 0);
+    const hard = routeOffset(&p, .{ .vel = 1 }, 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), soft[10], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), hard[10], 1e-6);
+    for (0..n_dna) |k| if (k != 10) try std.testing.expectEqual(@as(f32, 0), hard[k]);
+    const held = routeOffset(&p, .{ .vel = 1 }, @as(u32, 1) << 10);
+    try std.testing.expectEqual(@as(f32, 0), held[10]);
+}
 test "D142: DNA genes round-trip, offsets of 0 leave a genome bit-identical, Tone tilts the frames" {
     const g = Genome.fromSeed(31);
     var h = g;
