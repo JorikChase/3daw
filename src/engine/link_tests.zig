@@ -93,7 +93,9 @@ test "link engine: alone, Play starts at once and the transport is the session's
     a.l.link.captureApp(st);
     const sb = st.beatAtTime(t, 4);
     try testing.expectApproxEqAbs(sb, a.beat(), 0.002); // block rounding of the µs clock
-    try testing.expectEqual(@as(u64, 0), a.l.corrections.load(.acquire));
+    // Alone the playhead never jumps. A rate glide (D145) may happen when the machine is slow
+    // to run the blocks against the real Link clock (seen on a loaded M1); it is not an error.
+    try testing.expectEqual(@as(u64, 0), a.l.jumps.load(.acquire));
 }
 
 test "link engine: with a peer Play waits for the bar, then both transports share the phase; Start Stop Sync both ways" {
