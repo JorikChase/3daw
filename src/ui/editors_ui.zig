@@ -385,6 +385,10 @@ fn refreshInfo(v: *View, p: *const core.Project) void {
             .string => |s| w.print(" · {s}", .{s}) catch {},
             else => {},
         };
+        // D167: a value control collapsed to a glyph explains its gesture
+        if (o.get("states")) |st| if (st == .object) if (st.object.get("glyph")) |cv| if (cv == .bool and cv.bool) {
+            w.print(" · {s}", .{vw.wg.glyph_hint}) catch {};
+        };
         inf.body_len = @intCast(w.end);
         return;
     }

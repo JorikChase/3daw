@@ -128,9 +128,12 @@ def main():
         "**Fixed (D153):** a range moved by the arrows or by a drag cleared its whole destination on every track, also where the range was empty, so a partly empty range erased clips it only passed over with empty space. Now only what the moved clip parts cover is replaced (core `moveRange`), and the same for ⌥-drag copies of a range (`copyRangeTo`).",
         "**Fixed (D151):** automation inside a moved range moved as bare points: the envelope was not cut at the range edges, so the outside parts changed shape (a ramp through an edge was bent), the moved part lost the values at its edges, and what it landed on lost its own points over a wider span. Now every envelope is cut exactly at the range edges and where it lands (new `core/arrange_auto.zig`): breakpoints with the envelope's own values, re-tensioned curves; the moved part equals the original part, shifted, and the outside reads exactly as before (renders identical to the sample). ↑/↓ used to leave the automation behind; it now goes to the same parameter on the target track (Notes).",
         "**Fixed (D152):** a plain clip drag (audio or MIDI) left the clip overlapping the one it was dropped on. Now the dropped clip wins on release: the covered part goes, the uncovered sides stay as separate clips with their own audio; moving it away does not bring it back; ⌘Z does. The drop, the cut, the automation Follow (D31) and a Shuffle butt are one undo step (Follow and the butt used to be extra steps). Arrow moves and ⌥-drag copies already replaced what they covered.",
-        "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways; double-clicking an empty MIDI lane makes a clip of one grid step. MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
+        "**Added (D154 / draft B.16, H.47, H.53):** dropping clips or a range below the last track puts them on a new track of their kind; Shift+wheel scrolls the arrangement sideways. (Double-clicking an empty MIDI lane made a one-grid-step clip until D177 J8 removed it, as Live does nothing there.) MCP: `ui_scroll` (wheel / pinch through the input queue) and `arrange_edit.new_tracks`.",
         "**Fixed (D162):** ⌘L with a time selection set the brace and then toggled the switch (two requests), did nothing useful with ⌘-clicked clips (it only toggled the switch), and none of it could be undone: the loop brace and switch lived only in the transport, not in the song. They are song state now (`Project.loop_start/loop_end/loop_on`, one `set_loop` command): saved with the project, shared with peers, undone like any edit. ⌘L sets the brace to exactly the time selection, or to the selected clips' joint span, and switches the loop on in one undo step; a brace drag is one step too. The engine follows the project's loop after every edit, undo, redo or peer change.",
         "**Added (D163):** the Export Audio sheet gets a Render Range row (Time Selection / Loop / Whole Song; the loop brace counts when it exists, on or off). Rendered Track defaults to Main; before, a selection over two or more tracks preselected Selected Tracks Only. Selected Tracks Only means the selection's tracks, or else the selected track. Checked offline: the export is exactly the selection's length, and with All Individual Tracks the track files sum to the Main file to −147 dBFS (32-bit float rounding).",
+        "**D168 (Export Audio dialog, Live's layout tidied):** the sheet now follows the groups of Live's Export Audio/Video dialog in Live's order (from the Live 12 manual, `docs/research/R10-formats.md` §2.1): **Selection** (Rendered Track, Render Start, Render Length), **Rendering Options** (Include Return and Main Effects, Render as Loop, Convert to Mono, Normalize, Create Analysis File, Sample Rate), **Encode PCM** (Encode PCM, File Type, Bit Depth, Dither Options), **Encode MP3**, **Video** (Create Video, shown greyed: 3DAW has no video clips). The many-option settings are pop-up choosers like Live's instead of rows of chips. 3DAW's additions sit where Live would put them: Render Range (D163) between Rendered Track and Render Start, MP3 bitrate under Encode MP3. Two columns (Selection + Rendering Options | Encode PCM + MP3 + Video) whenever the sheet is ≥ 620 pt wide (every supported window, 800 pt and up), one column below that; the sheet never runs past the window (max height = window − 56 pt, it clips). Before / after: `d168/before-1440x900.png`, `d168/after-*.png`. The headless responsive test opens it with a chooser at all 7 ladder sizes: nothing outside, nothing tiny, no overlaps. Not verified against Live itself (no Live in this thread): Live's exact column split and heading names may differ; the groups and their order are the manual's.",
+        "**D167 (collapsing value controls):** one shared rule in `layout/widgets.zig`: a number field or slider narrower than 30 pt (where its value no longer fits) is drawn as one glyph, a letter over a fill showing the value. That covers every `sliderLeaf`, parameter bar and the track header's Volume (V) and Pan (P) in both header looks. A drag on a glyph maps horizontal = fine (×0.2), vertical = coarse (×1, the normal speed); ⇧ is still finer; click-to-type and Delete-to-reset work as on the full field. The tree marks such controls (`\"glyph\":true`) and the Info line explains the gesture. In the shipped layouts at all 7 ladder sizes nothing is narrow enough today (the responsive test prints `glyphs 0` everywhere), so the glyph appears when a field is squeezed: a narrow track header (tested), a narrow panel. Lowering the header column's 150 pt minimum, now that fields collapse instead of becoming unreadable, would make it reachable in the arrangement; that is Jorik's call.",
+        "**Jorik's audio app, studied (read-only, `~/Desktop/code/iori/audio/`):** it has **no** control that collapses to a glyph, and its fine / coarse is not \"horizontal fine, vertical coarse\". In the synth a value is dragged vertically and moving the finger sideways makes that drag finer (`t/synth.html:467`: gain 1/(1+|dx|/30)). The metronome uses one axis per parameter (horizontal tempo, vertical beat count) with an axis lock (`t/metro.html:195`). D167 is implemented as Jorik worded it. Ideas from the app worth considering for 3DAW, **not implemented**, each needing his OK: (1) sideways offset as a continuous fine control, no modifier needed (`t/synth.html:467`); (2) the distance from a rotary control sets its gear ×1 / ×0.2 / ×0.04 (`t/metro.html:196`); (3) an axis lock with dead zones so one glyph can carry two meanings safely (`t/metro.html:195`); (4) round coarse drags on release (`t/metro.html:199`); (5) a tap without movement opens a wheel of musically sensible steps (semitones, E24 cutoffs, 1-2-5 times) instead of a text field (`t/synth.html:402-421`, `wheel.js`); (6) the glyph's size or colour encodes its value and category (`t/synth.html:551`); (7) the live value replaces the label while dragging (`t/synth.html:559`); (8) Cancel always restores the value from before the gesture (`t/synth.html:481`); (9) a one-time ghost-hand hint shown when a gesture first matters or after a failed try, dismissed by doing it (`shared.js:318-382`); (10) pop-ups that never cover reserved areas (`wheel.js:146-150`).",
         "Engine tests: core `arrange_auto` (envelope cut and move exact to 1e-4 incl. curves and steps, one undo step; ↑/↓ lanes onto the target's volume, a missing device parameter stays), core `arrange` (D118 move and ⌥-copy tests updated to the cut envelopes); UI `live_workflow_test` (→×3 over audio/MIDI/automation sticking out both sides with undo/redo fingerprints, ↓ with automation, drag/arrow/⌥-drag overlaps partly/inside/covering, partly empty ranges by keys and by drag, drop below the last track, wheel/Shift/⌘/pinch, trim vs ⌘ vs Shift-stretch).",
     ]
     try:
@@ -139,7 +142,7 @@ def main():
     finally:
         shutil.rmtree(prefs_root, ignore_errors=True)
     return S.write_report(
-        "D151–D154, D162–D163: moving material, mouse gestures, ⌘L, Export range (Live)",
+        "D151–D154, D162–D163, D167–D168: moving material, gestures, ⌘L, Export dialog, collapsing controls (Live)",
         "Song at 120 BPM: Drums and Bass (16 beats of audio each, one sine burst per beat at its own pitch, so every sample is traceable to its source position), Keys (a MIDI clip 0..16 with one note per beat), Perc (two clips: 0..4 and 8..16), Drums with a volume ramp. The Arrange + Session layout zoomed to the song. Every input goes through the OS event queue (ui_drag / ui_click / ui_key). Behaviour per D118, D144, D151–D153; Live 12 manual only (clean-room). The full write-up with what could not be verified against Live is `report.md`'s Notes section.",
         findings,
         notes=NOTES)
@@ -151,7 +154,7 @@ NOTES = [
     "**Moving clips (not ranges) and automation:** dragging a single clip carries the automation under it on its own track (D31 Follow, now in the same undo step as the drag). Moving selected clips with the arrow keys or as a multi-clip drag does not carry automation. With Lock Envelopes off, Live probably moves the envelopes in both cases; this is outside D151 (which is about ranges) and is left for the timeline/clip spec.",
     "**⌘D on a time selection** still clears the whole destination (empty space included) and copies automation points without the edge cuts. That is a duplicate, not a move, so D153/D151 were not applied to it here; the spec should say whether they should be.",
     "**Draft `docs/arrangement-ux-draft.md` §B (moving), today:** B.10 drag by the title bar, grid snap, ⌘ held during the drag bypasses it: works (a ⌘ press on a clip is Live's ⌘-click, add to the selection). B.11 dragging a range's body moves only the range, cut at the edges: works. B.12 ←/→ one grid step: works. B.13 (?) ↑/↓ move to the track above/below: what 3DAW does (D118), unchanged; in the Clip View note editor ↑/↓ transpose. B.14 D152/D153: fixed here. B.15 clips move only onto tracks of their kind: works (a drag over the wrong kind keeps the last valid track). B.16 drop below the last track = a new track: **added here** (audio or MIDI to match, before the returns, one undo step, for single clips, selected clips and ranges, ⌥ copies too).",
-    "**Draft §H (mouse, wheel, shortcuts), today:** H.47 wheel scrolls up/down, Shift+wheel sideways: **Shift+wheel added here** for the arrangement (the note editor already had it; the sample editor scrolls sideways with any wheel). H.48 (?) ⌘+wheel / pinch zoom around the pointer: already so (also ⌥+wheel over the lanes zooms); unchanged. H.49 (?) ⌥+wheel over a track changes its height: today ⌥+wheel over the track headers scales all tracks' heights, over the lanes it zooms; unchanged. H.50 (?) wheel over knobs/sliders: effect, drum-pad, reverb, EQ and plug-in panel controls take the wheel (Shift fine); the track header's volume/pan number boxes do not; unchanged. H.51 (?) drag up/down with Shift fine: volume/pan/knobs do (Shift = ×0.1); ⌘ fine is not there; unchanged. H.52 click + Delete resets, double-click a number box types a value: **done here for the track volume and pan fields** (a click without a drag or a double-click types a value: Return sets it, Esc cancels, Delete with nothing typed resets to 0 dB / centre, ⌘ chords still work; before, double-click reset them and a click did nothing). Clip gain already worked this way; device knobs and other number boxes are not changed (follow-up). H.53 double-click an empty MIDI lane = an empty clip of one grid step: **changed here** (was one bar at the bar start; now the grid cell under the pointer). H.54 context menus: right-click menus exist for clips, lanes, selections and panels; the Report item is another thread's. H.55 hint line + shortcuts in menus: the Info view shows each control's name and actions on hover, and the arrangement context menu shows shortcuts (Cut ⌘X … Consolidate ⌘J); tooltips do not list modifier gestures (⌥-drag, ⌘ no-snap, Shift-stretch) yet.",
+    "**Draft §H (mouse, wheel, shortcuts), today:** H.47 wheel scrolls up/down, Shift+wheel sideways: **Shift+wheel added here** for the arrangement (the note editor already had it; the sample editor scrolls sideways with any wheel). H.48 (?) ⌘+wheel / pinch zoom around the pointer: already so (also ⌥+wheel over the lanes zooms); unchanged. H.49 (?) ⌥+wheel over a track changes its height: today ⌥+wheel over the track headers scales all tracks' heights, over the lanes it zooms; unchanged. H.50 (?) wheel over knobs/sliders: effect, drum-pad, reverb, EQ and plug-in panel controls take the wheel (Shift fine); the track header's volume/pan number boxes do not; unchanged. H.51 (?) drag up/down with Shift fine: volume/pan/knobs do (Shift = ×0.1); ⌘ fine is not there; unchanged. H.52 click + Delete resets, double-click a number box types a value: **done here for the track volume and pan fields** (a click without a drag or a double-click types a value: Return sets it, Esc cancels, Delete with nothing typed resets to 0 dB / centre, ⌘ chords still work; before, double-click reset them and a click did nothing). Clip gain already worked this way; device knobs and other number boxes are not changed (follow-up). H.53 double-click an empty MIDI lane: **does nothing** since D177 J8, as in Live (it briefly made a one-grid-step clip; ⇧⌘M on a time selection inserts one). H.54 context menus: right-click menus exist for clips, lanes, selections and panels; the Report item is another thread's. H.55 hint line + shortcuts in menus: the Info view shows each control's name and actions on hover, and the arrangement context menu shows shortcuts (Cut ⌘X … Consolidate ⌘J); tooltips do not list modifier gestures (⌥-drag, ⌘ no-snap, Shift-stretch) yet.",
     "**Clip View gestures, today:** note editor: ⌥-drag duplicates notes, ⌘ bypasses snapping (View.snap), the wheel over a note sets its velocity (Shift fine, D93), ⌘/⌥+wheel zooms around the pointer, Shift+wheel scrolls sideways, plain wheel scrolls the keys; edge drags trim notes. Sample editor: wheel scrolls in time, ⌘/⌥+wheel zooms around the pointer. These are covered by the existing view tests (piano roll D93, M5 zoom) and were not changed.",
 ]
 
@@ -549,6 +552,7 @@ def run(S, prefs, findings):
     S.m = m
     gestures(S, tD, tB, tK, tP, p1)
     loop_and_export(S, tD, tB, tK, tP, cD)
+    dialog_sizes(S, prefs)
 
 
 def gestures(S, tD, tB, tK, tP, p1):
@@ -648,14 +652,13 @@ def gestures(S, tD, tB, tK, tP, p1):
     undo()
     S.check("D154 gestures", "drop_below.one_undo_step", strip(proj()) == s0, "⌘Z: the new track and the move undone together")
 
-    # double-click an empty MIDI lane: a clip of one grid step (draft H.53)
+    # D177 J8: a double-click on an empty MIDI lane does nothing (as in Live; ⇧⌘M inserts a clip)
     kh = tree()[f"arrangement.track.{tK}.header"]["bounds"]
+    n_before = len(next(x for x in proj()["tracks"] if x["id"] == tK).get("midi_clips", []))
     m.call("ui_double_click", x=x0 + per_q * 18.5, y=kh[1] + kh[3] * 0.6)
     settle()
-    kc = sorted(next(x for x in proj()["tracks"] if x["id"] == tK).get("midi_clips", []), key=lambda c: c["start"])
-    g = (tree().get("arrangement.selection") or {}).get("value", {}).get("grid_ticks") or Q
-    S.check("D154 gestures", "dblclick.midi_clip_one_grid_step", any(c["start"] == (18 * Q // g) * g and c["length"] == g for c in kc), f"Keys clips (start, length in beats): {[(c['start'] / Q, c['length'] / Q) for c in kc]}; grid {g / Q:g} beat")
-    undo()
+    kc = next(x for x in proj()["tracks"] if x["id"] == tK).get("midi_clips", [])
+    S.check("D177 J8", "dblclick.empty_midi_lane_does_nothing", len(kc) == n_before, f"Keys clips before {n_before}, after the double-click {len(kc)}")
 
     # H.52: click the volume field, type -6, Return; Delete with nothing typed resets
     gid = f"arrangement.track.{tB}.header.gain"
@@ -795,6 +798,7 @@ def loop_and_export(S, tD, tB, tK, tP, cD):
             m.call("ui_key", key="r", cmd=True, shift=True)
             time.sleep(0.2)
         for c in clicks:
+            m.call("ui_click", id=".".join(c.split(".")[:3]))  # D168: open the chooser
             m.call("ui_click", id=c)
         m.call("dialog_answer", paths=[os.path.join(d, "UT.wav")])
         m.call("ui_click", id="dialog.render.export")
@@ -807,16 +811,29 @@ def loop_and_export(S, tD, tB, tK, tP, cD):
     m.call("ui_key", key="r", cmd=True, shift=True)
     time.sleep(0.3)
     t, st = dlg()
-    chk = lambda i: (t.get(i) or {}).get("states", {}).get("checked")  # noqa: E731
-    S.check("D163 export", "dialog.defaults", st.get("from") == "selection" and st.get("start_tick") == 2 * Q and st.get("length_tick") == 4 * Q and st.get("mode") == "main" and chk("dialog.render.range.selection") and chk("dialog.render.mode.main"), f"opens on the selection 2..6 ({st.get('from')}, start {st.get('start_tick', 0) / Q:g}, length {st.get('length_tick', 0) / Q:g} beats), Rendered Track {st.get('mode')}; range chips {[(k.split('.')[-1], chk(k)) for k in ('dialog.render.range.selection', 'dialog.render.range.loop', 'dialog.render.range.song')]}")
+    val = lambda i: (t.get(i) or {}).get("value")  # noqa: E731
+    S.check("D163 export", "dialog.defaults", st.get("from") == "selection" and st.get("start_tick") == 2 * Q and st.get("length_tick") == 4 * Q and st.get("mode") == "main" and val("dialog.render.range") == "Time Selection" and val("dialog.render.mode") == "Main", f"opens on the selection 2..6 ({st.get('from')}, start {st.get('start_tick', 0) / Q:g}, length {st.get('length_tick', 0) / Q:g} beats); Rendered Track {val('dialog.render.mode')}, Render Range {val('dialog.render.range')}")
     S.shot("export-dialog")
+    shutil.copy(os.path.join(S.out, "shots", S.shots[-1]), os.path.join(S.out, "d168", "after-1440x900.png"))
+    m.call("ui_click", id="dialog.render.rate")
+    t, _ = dlg()
+    opts = sorted(i.split(".")[-1] for i in t if i.startswith("dialog.render.rate."))
+    S.check("D168 dialog", "chooser.opens", (t.get("dialog.render.rate") or {}).get("states", {}).get("expanded") is True and len(opts) == 7, f"Sample Rate chooser open: {opts}")
+    S.shot("export-dialog-chooser")
+    shutil.copy(os.path.join(S.out, "shots", S.shots[-1]), os.path.join(S.out, "d168", "after-chooser-1440x900.png"))
+    m.call("ui_key", key="escape")
+    t, st = dlg()
+    S.check("D168 dialog", "chooser.esc_closes_first", t.get("dialog.render") is not None and not (t.get("dialog.render.rate") or {}).get("states", {}).get("expanded"), "Esc closes the open chooser, the sheet stays")
+    m.call("ui_click", id="dialog.render.range")
     m.call("ui_click", id="dialog.render.range.loop")
     _, st = dlg()
     ok_loop = st.get("start_tick") == 8 * Q and st.get("length_tick") == 8 * Q and st.get("from") == "loop"
+    m.call("ui_click", id="dialog.render.range")
     m.call("ui_click", id="dialog.render.range.song")
     _, st = dlg()
     ok_song = st.get("start_tick") == 0 and st.get("length_tick") == 16 * Q and st.get("from") == "song"
     S.check("D163 export", "dialog.range_choice", ok_loop and ok_song, f"Loop → 8..16 ({ok_loop}); Whole Song → 0..16 ({ok_song})")
+    m.call("ui_click", id="dialog.render.range")
     m.call("ui_click", id="dialog.render.range.selection")
     d, files = export("main", ["dialog.render.mode.main"])
     info, ch = read_wav(os.path.join(d, "UT.wav"))
@@ -838,6 +855,28 @@ def loop_and_export(S, tD, tB, tK, tP, cD):
     info, _ = read_wav(os.path.join(d, "UT.wav"))
     S.check("D163 export", "song.length", info["frames"] == 16 * FPB, f"Whole Song: {info['frames'] / FPB:g} beats")
     S.shot("export-done")
+    m.call("ui_key", key="escape")
+
+
+def dialog_sizes(S, prefs):
+    """D168: the Export Audio sheet at small windows (its own short launches), screenshots."""
+    for size in ("800x500", "1024x640"):
+        S.proc.send_signal(signal.SIGINT)
+        S.proc.wait(timeout=30)
+        S.proc, S.m, _ = launch_args(S.binary, S.home, ["--offscreen", "--prefs", prefs, "--size", size])
+        m = S.m
+        m.call("workspace_switch", name="arrange_session")
+        time.sleep(0.4)
+        m.call("ui_key", key="r", cmd=True, shift=True)
+        time.sleep(0.3)
+        tr = m.call("ui_get_tree")
+        W, H = tr["window"]["w"], tr["window"]["h"]
+        nodes = [n for n in tr["nodes"] if n["id"].startswith("dialog.render") and n["states"].get("visible")]
+        out = [n["id"] for n in nodes if n["bounds"][0] < -1 or n["bounds"][1] < -1 or n["bounds"][0] + n["bounds"][2] > W + 1 or n["bounds"][1] + n["bounds"][3] > H + 1]
+        cols = next((n["states"].get("columns") for n in nodes if n["id"] == "dialog.render"), None)
+        S.check("D168 dialog", f"fits.{size}", nodes and not out, f"{W:g}x{H:g}: {len(nodes)} dialog nodes, {cols} column(s), outside the window: {out[:3]}")
+        S.shot(f"export-dialog-{size}")
+        shutil.copy(os.path.join(S.out, "shots", S.shots[-1]), os.path.join(S.out, "d168", f"after-{size}.png"))
 
 
 if __name__ == "__main__":

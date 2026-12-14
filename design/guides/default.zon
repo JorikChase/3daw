@@ -1,0 +1,180 @@
+// D166 guide: the default workflow (D122, Arrange + Session, the Live-faithful base). Schema:
+// src/ui/guide_ui.zig `Guide`; format: design/guides/README.md.
+.{
+    .format = "3daw-guide",
+    .version = 1,
+    .id = "default",
+    .title = "Make a track: beat to render",
+    .menu = "Make a track, beat to render",
+    .about = "A beat, some audio, arranging, mixing and rendering, in the default Arrange + Session setup.",
+    .order = 1,
+    .steps = .{
+        // ---- a beat
+        .{
+            .target = "arrangement.add_midi_track",
+            .say = "Click the name of an empty MIDI track for the beat (a new set has two), or click + MIDI to add one.",
+            .done = .{ .{ .click = "arrangement.add_midi_track" }, .{ .key = "shift+cmd+t" }, .{ .click = "arrangement.track.*.header" } },
+            .show = .{ .{ .click = "arrangement.add_midi_track" } },
+        },
+        .{
+            .target = "browser.place.drums",
+            .say = "In the browser, click Drums.",
+            .done = .{ .{ .click = "browser.place.drums" } },
+            .show = .{ .{ .click = "browser.place.drums" } },
+        },
+        .{
+            .target = "browser.item.*|Crushed Kit",
+            .say = "Double-click a kit (or drag it onto the track) to load it.",
+            .done = .{ .{ .has = .{ .id = "arrangement.track.{sel}.kind", .text = "\"instrument\":true" } } },
+            .show = .{ .{ .dclick = "browser.item.*|Crushed Kit" } },
+        },
+        .{
+            .target = "arrangement.track.{sel}.header",
+            .say = "Drag across bars 1 to 2 in this track's lane to select them.",
+            .done = .{ .{ .changes = "arrangement.selection" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.ruler:left+3 @ arrangement.track.{sel}.header", .to = "arrangement.ruler:left+159 @ arrangement.track.{sel}.header" } } },
+        },
+        .{
+            .target = "arrangement.track.{sel}.header",
+            .say = "Press ⇧⌘M to put an empty MIDI clip in the selection.",
+            .done = .{ .{ .grows = "arrangement.track.*.midi_clip.*" } },
+            .show = .{ .{ .key = "shift+cmd+m" } },
+        },
+        .{
+            .target = "piano_roll.steps",
+            .say = "The clip opens below. Click Steps for a drum grid with the pad names.",
+            .done = .{ .{ .node = "step_seq" } },
+            .show = .{ .{ .click = "piano_roll.steps" } },
+        },
+        .{
+            .target = "step_seq.row.36",
+            .say = "Click the Kick steps 1, 5, 9 and 13: one kick on every beat.",
+            .done = .{ .{ .changes = "arrangement.track.*.midi_clip.*" } },
+            .show = .{ .{ .click = "step_seq.cell.36.0" }, .{ .click = "step_seq.cell.36.4" }, .{ .click = "step_seq.cell.36.8" }, .{ .click = "step_seq.cell.36.12" } },
+        },
+        .{
+            .target = "step_seq.act.patterns",
+            .say = "For a whole groove, open Patterns: a library of beats by genre.",
+            .done = .{ .{ .node = "patlib" } },
+            .show = .{ .{ .click = "step_seq.act.patterns" } },
+        },
+        .{
+            .target = "patlib.item.0",
+            .say = "Click a pattern to hear it; double-click it to write it into the clip.",
+            .done = .{ .{ .changes = "arrangement.track.*.midi_clip.*" } },
+            .show = .{ .{ .dclick = "patlib.item.0" } },
+        },
+        .{
+            .target = "transport.play",
+            .say = "Press Space (or Play) to hear the beat.",
+            .done = .{ .{ .has = .{ .id = "transport.play", .text = "\"checked\":true" } } },
+            .show = .{ .{ .click = "transport.play" } },
+        },
+        .{
+            .target = "transport.stop",
+            .say = "Press Space again (or Stop) to stop.",
+            .done = .{ .{ .has = .{ .id = "transport.play", .text = "\"checked\":false" } } },
+            .show = .{ .{ .click = "transport.stop" } },
+        },
+        // ---- audio
+        .{
+            .target = "arrangement.add_track",
+            .say = "Click + Track for an audio track (⌘T does the same).",
+            .done = .{ .{ .click = "arrangement.add_track" }, .{ .key = "cmd+t" } },
+            .show = .{ .{ .click = "arrangement.add_track" } },
+        },
+        .{
+            .target = "arrangement.track.{sel}.header.arm",
+            .say = "Arm the new track to record into it.",
+            .done = .{ .{ .click = "arrangement.track.*.header.arm" }, .{ .grows = "arrangement.track.*.clip.*" } },
+            .show = .{ .{ .click = "arrangement.track.{sel}.header.arm" } },
+        },
+        .{
+            .target = "transport.record",
+            .say = "Press Record and play or sing. Or drop an audio file onto the track instead.",
+            .done = .{ .{ .has = .{ .id = "transport.record", .text = "\"checked\":true" } }, .{ .grows = "arrangement.track.*.clip.*" } },
+            .show = .{ .{ .click = "transport.record" } },
+        },
+        .{
+            .target = "transport.stop",
+            .say = "Press Stop when you are done: the take is a clip on the track.",
+            .done = .{ .{ .grows = "arrangement.track.*.clip.*" } },
+            .show = .{ .{ .click = "transport.stop" } },
+        },
+        // ---- arrange
+        .{
+            .target = "arrangement.track.*.midi_clip.*",
+            .say = "Drag across the beat clip's body to select that time.",
+            .done = .{ .{ .changes = "arrangement.selection" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.track.*.midi_clip.*:left+3", .to = "arrangement.track.*.midi_clip.*:right-3" } } },
+        },
+        .{
+            .target = "transport.loop",
+            .say = "Press ⌘L: the selection becomes the loop, and Loop turns on.",
+            .done = .{ .{ .key = "cmd+l" }, .{ .has = .{ .id = "transport.loop", .text = "\"checked\":true" } } },
+            .show = .{ .{ .key = "cmd+l" } },
+        },
+        .{
+            .target = "arrangement.track.*.midi_clip.*",
+            .say = "Press → to move the selected range one grid step later (← moves it back).",
+            .done = .{ .{ .key = "right" }, .{ .key = "left" } },
+            .show = .{ .{ .key = "right" } },
+        },
+        .{
+            .target = "arrangement.track.*.midi_clip.*",
+            .say = "Hold ⌥ and drag the clip's title bar to the right: that makes a copy.",
+            .done = .{ .{ .grows = "arrangement.track.*.midi_clip.*" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.track.*.midi_clip.*:top+5", .dx = 200, .mods = "alt" } } },
+        },
+        // ---- mix
+        .{
+            .target = "arrangement.track.{sel}.header.gain",
+            .say = "Drag the volume up or down (or double-click it and type a value).",
+            .done = .{ .{ .changes = "arrangement.track.{sel}.header.gain" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.track.{sel}.header.gain", .dy = 12 } } },
+        },
+        .{
+            .target = "arrangement.track.{sel}.header.pan",
+            .say = "Drag the pan to place the track left or right.",
+            .done = .{ .{ .changes = "arrangement.track.{sel}.header.pan" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.track.{sel}.header.pan", .dy = -12 } } },
+        },
+        .{
+            .target = "arrangement.track.{sel}.header.width",
+            .say = "Drag Width: 0 % is mono, 100 % as recorded, 200 % wider.",
+            .done = .{ .{ .changes = "arrangement.track.{sel}.header.width" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.track.{sel}.header.width", .dy = 12 } } },
+        },
+        // ---- render
+        .{
+            .target = "arrangement.track.*.midi_clip.*",
+            .say = "Select the area to render: drag across it (⇧-click another track to add it).",
+            .done = .{ .{ .changes = "arrangement.selection" } },
+            .show = .{ .{ .drag = .{ .from = "arrangement.track.*.midi_clip.*:left+3", .to = "arrangement.track.*.midi_clip.*:right-3" } } },
+        },
+        .{
+            .target = "",
+            .say = "Press ⇧⌘R: Export Audio opens on your selection.",
+            .done = .{ .{ .node = "dialog.render" } },
+            .show = .{ .{ .key = "shift+cmd+r" } },
+        },
+        .{
+            .target = "dialog.render.range",
+            .say = "Render Range: Time Selection renders just the selected area.",
+            .done = .{ .{ .has = .{ .id = "dialog.render.range", .text = "Time Selection" } }, .{ .click = "dialog.render.range.*" } },
+            .show = .{ .{ .click = "dialog.render.range" }, .{ .click = "dialog.render.range.selection" } },
+        },
+        .{
+            .target = "dialog.render.mode",
+            .say = "Rendered Track: Selected Tracks Only makes one file per selected track.",
+            .done = .{ .{ .has = .{ .id = "dialog.render.mode", .text = "Selected Tracks Only" } }, .{ .has = .{ .id = "dialog.render.mode", .text = "All Individual Tracks" } } },
+            .show = .{ .{ .click = "dialog.render.mode" }, .{ .click = "dialog.render.mode.selected" } },
+        },
+        .{
+            .target = "dialog.render.export",
+            .say = "Click Export and choose where the files go.",
+            .done = .{ .{ .gone = "dialog.render" } },
+            .show = .{ .{ .click = "dialog.render.export" } },
+        },
+    },
+}

@@ -1,0 +1,117 @@
+{
+ "part": "consolidate",
+ "date": "2026-12-13",
+ "passed": 16,
+ "total": 16,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "render.audible",
+   "pass": true,
+   "detail": "peak 0.763"
+  },
+  {
+   "step": "audio gap",
+   "id": "joined.one_clip",
+   "pass": true,
+   "detail": "Drums clips (start, length, media, offset): [(0.0, 10.0, 3, 0)]"
+  },
+  {
+   "step": "audio gap",
+   "id": "sample.in_project_media",
+   "pass": true,
+   "detail": "new sample 'media/0003-Drums consolidated.wav' (exists: True)"
+  },
+  {
+   "step": "audio gap",
+   "id": "render.identical",
+   "pass": true,
+   "detail": "song render after ⌘J vs before: max |Δ| -inf dBFS (gain, fades and the gap kept)"
+  },
+  {
+   "step": "audio gap",
+   "id": "render.gap_silent",
+   "pass": true,
+   "detail": "4..6 beats: Drums silent there (peak of the mix 0.319 = before 0.319)"
+  },
+  {
+   "step": "audio gap",
+   "id": "undo.one_step",
+   "pass": true,
+   "detail": "one ⌘Z: the two clips are back (the new sample stays in the media list)"
+  },
+  {
+   "step": "audio gap",
+   "id": "undo.render",
+   "pass": true,
+   "detail": "render after undo vs before: -inf dBFS"
+  },
+  {
+   "step": "audio gap",
+   "id": "redo.exact",
+   "pass": true,
+   "detail": "redo: the consolidated clip again, same sample"
+  },
+  {
+   "step": "audio gap",
+   "id": "redo.render",
+   "pass": true,
+   "detail": "render after redo vs before: -inf dBFS"
+  },
+  {
+   "step": "range",
+   "id": "cut_and_joined",
+   "pass": true,
+   "detail": "selection 2..5; Bass clips: [(0.0, 2.0, 2, 0), (2.0, 3.0, 4, 0), (5.0, 7.0, 2, 120000)]"
+  },
+  {
+   "step": "range",
+   "id": "render.identical",
+   "pass": true,
+   "detail": "render vs before: -inf dBFS"
+  },
+  {
+   "step": "midi",
+   "id": "menu.offers_consolidate",
+   "pass": true,
+   "detail": "clip menu item: ctx_menu.item.21"
+  },
+  {
+   "step": "midi",
+   "id": "joined.notes_where_they_played",
+   "pass": true,
+   "detail": "Keys: clip 0..8, notes at beats [1.0, 3.0, 6.0] (60 at 1, 62 at 3, 64 at 2 + 4)"
+  },
+  {
+   "step": "midi",
+   "id": "undo.one_step",
+   "pass": true,
+   "detail": "one ⌘Z: the two MIDI clips are back"
+  },
+  {
+   "step": "menu",
+   "id": "audio_clip_menu",
+   "pass": true,
+   "detail": "the audio clip's menu offers Consolidate ⌘J"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-song.png",
+  "02-audio-joined.png",
+  "03-range-joined.png",
+  "04-midi-menu.png",
+  "05-midi-joined.png"
+ ],
+ "data": {
+  "wall_seconds": 7.1,
+  "app_log_tail": "info: 3DAW 2225414-20261213 starting; macOS 26.6.2; pid 84897\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.707 (build 707); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/xb/fpcxh4xn563bm_2_twzz1kcc0000gn/T/3daw/session-84897/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:61600/mcp  (Ctrl-C to quit)\ninfo: job render_offline started\ninfo: Rendered 00-before.wav\ninfo: Consolidating…\ninfo: Consolidated 1 clip(s)\ninfo: job render_offline started\ninfo: Rendered 01-audio-joined.wav\ninfo: job render_offline started\ninfo: Rendered tmp-undo.wav\ninfo: job render_offline started\ninfo: Rendered tmp-redo.wav\ninfo: Consolidating…\ninfo: Consolidated 1 clip(s)\ninfo: job render_offline started\ninfo: Rendered 02-range-joined.wav\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

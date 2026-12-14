@@ -581,9 +581,35 @@ pub fn ensureMain(p: *Project, gpa: std.mem.Allocator) !Id {
 
 /// D116: a new file starts with one MIDI track and one audio track (then Main). Not a command:
 /// callers do it on a fresh project before it is shown.
+/// D178: a new set starts with empty lanes, as Live's default set does: two MIDI tracks and two
+/// audio tracks, named and numbered as Live names them (the number counts the ordinary tracks,
+/// F3), nothing on them. Main comes from `ensureMain`. No factory samples.
 pub fn addStarterTracks(p: *Project, gpa: std.mem.Allocator) !void {
-    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } });
-    _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from("Audio") } });
+    const tracks = [_]struct { name: []const u8, kind: TrackKind, color: u32 }{
+        .{ .name = "1 MIDI", .kind = .midi, .color = 0x9b7bff },
+        .{ .name = "2 MIDI", .kind = .midi, .color = 0x7bb0ff },
+        .{ .name = "3 Audio", .kind = .audio, .color = 0xf2a33a },
+        .{ .name = "4 Audio", .kind = .audio, .color = 0x4cc2d6 },
+    };
+    for (tracks) |t| _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from(t.name), .color = t.color, .kind = t.kind } });
+}
+
+test "D178 a new set: two empty MIDI tracks and two empty audio tracks, Live's names, then Main" {
+    const gpa = std.testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    try addStarterTracks(&p, gpa);
+    _ = try ensureMain(&p, gpa);
+    const want = [_]struct { []const u8, TrackKind }{ .{ "1 MIDI", .midi }, .{ "2 MIDI", .midi }, .{ "3 Audio", .audio }, .{ "4 Audio", .audio } };
+    var n: usize = 0;
+    for (p.tracks.items) |t| if (t.role == .normal) {
+        try std.testing.expectEqualStrings(want[n][0], t.name.slice());
+        try std.testing.expectEqual(want[n][1], t.kind);
+        try std.testing.expectEqual(@as(usize, 0), t.clips.items.len + t.midi_clips.items.len + t.devices.items.len);
+        n += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 4), n);
+    try std.testing.expect(mainIndex(&p) != null);
 }
 
 /// Sends per track (Live allows 12 returns).
@@ -5761,18 +5787,18 @@ test "clip loop: passes, Live defaults (MIDI on, audio on when warped), trims ca
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_clip_loop = .{ .clip = c, .on = true, .start = 10, .end = 10 } }));
 }
 
-test "D116: a new file starts with one MIDI track, one audio track, then Main" {
+test "D116 / D178: a new file starts with Live's default lanes (two MIDI, two audio), then Main" {
     const gpa = std.testing.allocator;
     var p: Project = .{};
     defer p.deinit(gpa);
     try addStarterTracks(&p, gpa);
     _ = try ensureMain(&p, gpa);
-    try std.testing.expectEqual(@as(usize, 3), p.tracks.items.len);
+    try std.testing.expectEqual(@as(usize, 5), p.tracks.items.len);
     try std.testing.expectEqual(TrackKind.midi, p.tracks.items[0].kind);
-    try std.testing.expectEqualStrings("MIDI", p.tracks.items[0].name.slice());
-    try std.testing.expect(p.tracks.items[1].kind != .midi);
-    try std.testing.expectEqualStrings("Audio", p.tracks.items[1].name.slice());
-    try std.testing.expectEqual(TrackRole.main, p.tracks.items[2].role);
+    try std.testing.expectEqualStrings("1 MIDI", p.tracks.items[0].name.slice());
+    try std.testing.expect(p.tracks.items[2].kind != .midi);
+    try std.testing.expectEqualStrings("3 Audio", p.tracks.items[2].name.slice());
+    try std.testing.expectEqual(TrackRole.main, p.tracks.items[4].role);
 }
 
 test "D117 locators: add keeps tick order, move re-sorts, rename, remove; signature; monitor" {

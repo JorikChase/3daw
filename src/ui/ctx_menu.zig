@@ -67,6 +67,10 @@ pub const Panel = enum {
     choice,
     /// D157: a right-click on something with no menu of its own: only "Report an issue…".
     report_only,
+    /// D166: the top bar's ? menu (Report a problem, the guides; always a list).
+    help,
+    /// D177 J2: the top bar's File menu (always a list).
+    file,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -92,6 +96,8 @@ pub const Panel = enum {
             .sample => "Sample editor",
             .choice => "Choose",
             .report_only => "Report",
+            .help => "Help",
+            .file => "File",
         };
     }
 };
@@ -180,6 +186,10 @@ pub const Act = union(enum) {
     plug_group: u8,
     /// D157: open the inline report strip for the panel the menu was opened on.
     report,
+    /// D166: a ? menu entry (guide_ui.menuAct).
+    help: u8,
+    /// D177 J2: a File menu entry (file_menu_ui.act).
+    file: u8,
 };
 
 pub const Item = struct {
@@ -203,9 +213,10 @@ pub const max_depth = 3;
 pub const State = struct {
     open: bool = false,
     /// How the open menu is drawn: `pref`, except the Settings dropdown, which is always a list.
-    style: Style = .radial,
-    /// D89/D106: the user's right-click menu style (saved with the workspace prefs).
-    pref: Style = .radial,
+    style: Style = .list,
+    /// D89/D106/D172: the user's right-click menu style (saved with the workspace prefs). The list
+    /// is the default until the D170 radial is approved; a radial chosen in Settings is kept.
+    pref: Style = .list,
     /// The clip a clip menu was opened on, and the timeline tick under the pointer.
     clip: core.Id = 0,
     at: core.Tick = 0,
@@ -355,7 +366,7 @@ fn ownRightClick(t: vw.Target) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
+    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice or panel == .help or panel == .file) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -376,7 +387,7 @@ fn build(v: *View) void {
 fn addReport(v: *View) void {
     const s = &v.ctx;
     switch (s.panel) {
-        .settings, .layouts => return,
+        .settings, .layouts, .help, .file => return,
         .choice => if (v.lv.menu_kind != .br_place) return,
         else => {},
     }
@@ -391,6 +402,8 @@ fn buildItems(v: *View) void {
     if (s.panel == .report_only) return; // D157: only the Report entry
     if (s.panel == .settings) return buildSettings(v);
     if (s.panel == .layouts) return sm.buildLayouts(v, s);
+    if (s.panel == .help) return @import("guide_ui.zig").buildMenu(v, s);
+    if (s.panel == .file) return @import("file_menu_ui.zig").build(s);
     if (s.panel == .clip) return buildClip(v);
     if (s.panel == .pad) return buildPad(v);
     if (s.panel == .sample) return buildSample(v);
@@ -587,7 +600,11 @@ fn clipAct(v: *View, p: *const core.Project, a: Act) void {
     };
     const tid = p.tracks.items[ti].id;
     const arrsel = vw.arrsel;
-    arrsel.selectClip(v, p, id); // the clip menu acts on (and selects) that clip
+    // D173: Consolidate on a clip of a multi-clip selection joins the whole selection (Live)
+    var sel: std.ArrayList(core.Id) = .empty;
+    arrsel.selectedClips(v, p, &sel, v.batch.allocator()) catch {};
+    const in_sel = sel.items.len > 1 and std.mem.indexOfScalar(core.Id, sel.items, id) != null;
+    if (!(a == .clip_consolidate and in_sel)) arrsel.selectClip(v, p, id); // the clip menu acts on (and selects) that clip
     const tracks = v.batch.allocator().dupe(core.Id, &.{tid}) catch return;
     const clips = v.batch.allocator().dupe(core.Id, &.{id}) catch return;
     switch (a) {
@@ -596,7 +613,7 @@ fn clipAct(v: *View, p: *const core.Project, a: Act) void {
         .clip_duplicate => v.req(.{ .arrange = .{ .op = .duplicate, .clips = clips } }),
         .clip_split => v.req(.{ .arrange = .{ .op = .split, .tracks = tracks, .range = .{ .start = s.at, .end = s.at } } }),
         .clip_reverse => _ = arrsel.reverse(v, p, clips),
-        .clip_consolidate => v.req(.{ .arrange = .{ .op = .consolidate, .tracks = tracks, .range = .{ .start = c0, .end = c1 } } }),
+        .clip_consolidate => if (in_sel) v.req(.{ .arrange = .{ .op = .consolidate, .clips = sel.items } }) else v.req(.{ .arrange = .{ .op = .consolidate, .tracks = tracks, .range = .{ .start = c0, .end = c1 } } }),
         .clip_warp => |on| if (any == .audio) {
             const c = p.tracks.items[any.audio.track].clips.items[any.audio.clip];
             v.edit(.{ .set_clip_warp = .{ .clip = id, .on = on, .mode = c.warp.mode } }, 0);
@@ -646,6 +663,8 @@ fn run(v: *View, a: Act) void {
         .live => |k| @import("live_ui.zig").choose(v, k),
         .plug_group => |k| @import("live_browser_ui.zig").setPlugGroup(v, @enumFromInt(@min(k, 2))),
         .report => openReport(v),
+        .help => |k| @import("guide_ui.zig").menuAct(v, k),
+        .file => |k| @import("file_menu_ui.zig").act(v, k),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
@@ -720,7 +739,7 @@ pub fn colourRgb(v: *const View, k: usize) u32 {
     return (c & 0xff) << 16 | (c & 0xff00) | ((c >> 16) & 0xff);
 }
 
-/// Live workflow: right-click on a clip (radial by default, D89; a list via Settings).
+/// Live workflow: right-click on a clip (a list by default, D172; the radial via Settings).
 fn buildClip(v: *View) void {
     clipItems(v, nil);
 }
@@ -774,8 +793,9 @@ fn clipItems(v: *View, parent: u8) void {
             _ = add(s, parent, "Reverse  R", .clip_reverse, null);
             _ = add(s, parent, "Warp", .{ .clip_warp = !c.warp.on }, c.warp.on);
         },
-        .midi => _ = add(s, parent, "Consolidate  ⌘J", .clip_consolidate, null),
+        .midi => {},
     }
+    _ = add(s, parent, "Consolidate  ⌘J", .clip_consolidate, null); // D173: audio and MIDI
     _ = add(s, parent, "Delete  ⌫", .clip_delete, null);
 }
 

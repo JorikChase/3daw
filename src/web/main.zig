@@ -424,7 +424,15 @@ const web_vt: appcore.Host.VTable = .{
     .record = hostRecord,
     .devtools = hostDevtools,
     .reverse = hostReverse,
+    .consolidate = hostConsolidate,
 };
+
+/// D173: joining audio needs an offline render; the browser build joins MIDI only for now.
+fn hostConsolidate(_: *anyopaque, tracks: []const core.Id, range: core.arrange.Range) anyerror!void {
+    _ = tracks;
+    _ = range;
+    app.say(.warn, "Consolidate: audio clips are joined in the desktop app (the browser joins MIDI clips)", .{});
+}
 
 fn hostApply(_: *anyopaque, c: core.Command, coalesce: u64) anyerror!core.project.Applied {
     return app.history.do(gpa, &app.project, c, coalesce);
@@ -494,6 +502,7 @@ fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
             // the browser keeps one working copy (autosaved); Save hands it out as a download
             .save, .save_as => _ = web_save(),
             .open => page_action = 1,
+            .new, .save_copy, .export_als => app.say(.info, "New, Save a Copy and Export .als are in the desktop app (the browser keeps one working copy)", .{}),
         },
         .missing_media => |x| return missingRequest(x),
         .recovery => app.view.dialog = .none, // the page restores the last project itself (D119)

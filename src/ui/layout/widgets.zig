@@ -8,6 +8,43 @@ const gsl = @import("../glass_slider.zig");
 
 const Rect = draw.Rect;
 
+// ------------------------------------------------------------------ D167 collapsed value controls
+
+/// D167: a number field or slider narrower than this cannot show its value readably; it collapses
+/// to one glyph (a letter over a value fill). The drag then maps horizontal = fine, vertical =
+/// coarse (`View.valueDelta`); click-to-type and Delete-to-reset work as before.
+pub const collapse_w: f32 = 30;
+/// Gains of a collapsed control's drag (value units per point, before the control's own scale).
+pub const glyph_fine: f32 = 0.2;
+pub const glyph_coarse: f32 = 1.0;
+/// What the hint line says about a collapsed control.
+pub const glyph_hint = "Collapsed: drag ↔ fine, ↕ coarse (⇧ finer) · click to type · Delete resets";
+
+pub fn collapsed(r: Rect) bool {
+    return r.w < collapse_w;
+}
+
+/// The glyph of a collapsed control: a rounded square (at most its rect), filled from below to
+/// the value `u` (0..1), with `glyph` (one letter or symbol) centred on it.
+pub fn drawGlyph(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, u: f32, glyph: []const u8, fill: tk.Rgba, clip: Rect) void {
+    const d = @min(r.w, r.h + 4);
+    const g = Rect{ .x = r.x + (r.w - d) / 2, .y = r.y + (r.h - @min(d, r.h)) / 2, .w = d, .h = @min(d, r.h) };
+    e.rect(g, if (t.control_well != 0) t.control_well else t.surface_inset, t.radius_sm, clip);
+    const fh = g.h * std.math.clamp(u, 0, 1);
+    e.rect(.{ .x = g.x, .y = g.y + g.h - fh, .w = g.w, .h = fh }, fill, t.radius_sm, clip);
+    const one = glyphOf(glyph);
+    const gw = e.measure(.micro, one);
+    e.text(.micro, one, g.x + (g.w - gw) / 2, g.y + g.h / 2 + 3.5, t.text_primary, g.intersect(clip));
+}
+
+/// The first letter (UTF-8 aware) of `s`, or a dot.
+pub fn glyphOf(s: []const u8) []const u8 {
+    const trimmed = std.mem.trimStart(u8, s, " +-");
+    if (trimmed.len == 0) return "\u{2022}";
+    const n = std.unicode.utf8ByteSequenceLength(trimmed[0]) catch 1;
+    return trimmed[0..@min(n, trimmed.len)];
+}
+
 /// Button / toggle chip: filled when `on`, a micro label centred. Same look as the hand UI.
 pub fn button(k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on: bool, on_color: tk.Rgba) void {
     if (skin.framed(t)) { // D59: the theme's key behind the same box, label and hit rect
@@ -40,11 +77,12 @@ pub fn drawKey(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) vo
     skin.key(e, c.t, r, c.label, c.on, c.color, clip);
 }
 
-pub const SliderCtx = struct { t: *const tk.Tokens, u: f32, label: []const u8, fill: tk.Rgba };
+pub const SliderCtx = struct { t: *const tk.Tokens, u: f32, label: []const u8, fill: tk.Rgba, glyph: []const u8 = "" };
 
 /// Horizontal value bar with a label inside (shaper depth/phase).
 pub fn drawSlider(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const SliderCtx = @ptrCast(@alignCast(ctx));
+    if (collapsed(r)) return drawGlyph(e, c.t, r, c.u, if (c.glyph.len > 0) c.glyph else c.label, c.fill, clip); // D167
     if (gsl.enabled(c.t)) return gsl.slider(e, c.t, r, c.u, .{ .label = c.label }, clip); // D123
     if (skin.framed(c.t)) {
         skin.bar(e, c.t, r, c.u, c.fill | 0xff000000, clip);
@@ -64,11 +102,12 @@ pub fn sliderLeaf(k: anytype, o: anytype, t: *const tk.Tokens, u: f32, label: []
     k.leaf(opts);
 }
 
-pub const BarCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null };
+pub const BarCtx = struct { t: *const tk.Tokens, u: f32, color: ?tk.Rgba = null, glyph: []const u8 = "" };
 
 /// Parameter bar (generic plugin grid, panel sliders).
 pub fn drawBar(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const BarCtx = @ptrCast(@alignCast(ctx));
+    if (collapsed(r)) return drawGlyph(e, c.t, r, c.u, c.glyph, c.color orelse c.t.accent, clip); // D167
     if (gsl.enabled(c.t)) return gsl.slider(e, c.t, r, c.u, .{ .disabled = c.color != null and c.color.? == c.t.text_dim }, clip); // D123
     if (skin.framed(c.t)) return skin.bar(e, c.t, r, c.u, c.color orelse c.t.accent, clip);
     e.rect(r, if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset, c.t.radius_sm, clip);

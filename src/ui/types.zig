@@ -6,6 +6,8 @@ const core = @import("core");
 pub const Meter = struct {
     /// Linear peak per channel, 0..1+ (values above 1 show as clipping).
     peak: [2]f32 = .{ 0, 0 },
+    /// D174 (Main only): RMS per channel since the last status, linear.
+    rms: [2]f32 = .{ 0, 0 },
     /// D75: the track's session state.
     sess: SessView = .{},
 };
@@ -68,6 +70,8 @@ pub const Status = struct {
     /// One-line status shown in the transport bar (.als import summary, preview errors,
     /// render done …). The UI copies it each frame; empty = nothing shown.
     message: []const u8 = "",
+    /// D177 J4: changes whenever a message is (re)posted, the same text included (0 = unknown).
+    message_seq: u64 = 0,
     severity: Severity = .info,
     /// The running long job (render, export, save …) and its progress 0..1 (D111 sheet).
     job: ?JobView = null,
@@ -475,7 +479,8 @@ pub const Request = union(enum) {
     /// D142 Specimen Lab: export (`save`) or import (`open`) a `.specimen.json` (file dialog).
     specimen_file: struct { device: core.Id, op: enum { save, open } },
     /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
-    file_action: enum { save, save_as, open },
+    /// D177 J2: the File menu's (and ⌘N / ⌘O / ⌘S / ⇧⌘S) file actions.
+    file_action: enum { save, save_as, open, new, save_copy, export_als },
     /// D111 ⌘R render dialog.
     render_dialog: RenderDialogReq,
     /// D130: the track header menu's Freeze Track / Unfreeze Track / Flatten (Live's): freeze
@@ -811,6 +816,8 @@ pub const ChatLine = struct { name: []const u8, color: u8 = 0, mine: bool = fals
 pub const Presence = struct {
     peers: []const Peer = &.{},
     sharing: bool = false,
+    /// D177 J3: this user joined someone else's session (a guest); else they started sharing.
+    guest: bool = false,
     /// Ticket for the Share dialog once the app created it.
     ticket: ?[]const u8 = null,
     // ---- collab polish

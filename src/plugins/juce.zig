@@ -375,9 +375,28 @@ pub const Inst = struct {
                 .automatable = pi.automatable != 0,
                 .plain_min = pi.plain_min,
                 .plain_max = pi.plain_max,
+                .units = try arena.dupe(u8, zstr(&pi.label)),
             });
         }
         return out.toOwnedSlice(arena);
+    }
+
+    /// Main thread, no audio running (plugharvest / plugspec): set one parameter now, through
+    /// the plug-in's public parameter API (JUCE `setValue` → VST3 `setParamNormalized` / AU
+    /// `AudioUnitSetParameter`).
+    pub fn setParamNow(self: *Inst, id: u32, norm: f64) bool {
+        const idx = self.indexOf(id) orelse return false;
+        const f: f32 = @floatCast(std.math.clamp(norm, 0, 1));
+        self.host_val[idx].store(@bitCast(f), .release);
+        self.a.tdaw_plugin_param_set_rt(self.p, @intCast(idx), f);
+        self.base[idx].store(@bitCast(f), .release);
+        return true;
+    }
+
+    /// Main thread: one parameter's current normalised value.
+    pub fn getParamNow(self: *Inst, id: u32) ?f64 {
+        const idx = self.indexOf(id) orelse return null;
+        return self.a.tdaw_plugin_param_get_rt(self.p, @intCast(idx));
     }
 
     pub fn valueToText(self: *Inst, id: u32, norm: f64, buf: []u8) ?[]const u8 {

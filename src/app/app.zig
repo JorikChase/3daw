@@ -38,6 +38,7 @@ pub const Summaries = @import("summaries.zig").Summaries;
 pub const audiofile = @import("audiofile.zig");
 pub const sounds_ctl = @import("sounds_ctl.zig");
 pub const reverse_ctl = @import("reverse_ctl.zig");
+pub const consolidate_ctl = @import("consolidate_ctl.zig");
 pub const rack_ctl = @import("rack_ctl.zig");
 /// File dialogs (src/platform/file_dialog.zig): native with a window, the stub headless / in tests.
 pub const file_dialog = @import("platform").file_dialog;
@@ -76,6 +77,7 @@ test {
     _ = @import("inst_ctl.zig");
     _ = rack_ctl;
     _ = reverse_ctl;
+    _ = consolidate_ctl;
     _ = settings_ctl;
     _ = devtools_ctl;
     _ = update_ctl;
@@ -256,6 +258,8 @@ pub const App = struct {
     summaries: Summaries,
     /// R: background renders of reversed samples (reverse_ctl.zig).
     reverser: reverse_ctl.Reverse,
+    /// D173 ⌘J with audio: the background render (consolidate_ctl.zig).
+    consolidator: consolidate_ctl.Consolidate,
     /// Every media of the project has its summary (set each uiStep; readable from any thread).
     summaries_ready: std.atomic.Value(bool) = .init(false),
 
@@ -274,7 +278,7 @@ pub const App = struct {
         e.applySetup(st.setup) catch {}; // no device yet: only stored
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
-        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .reverser = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
+        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .reverser = .{ .gpa = gpa }, .consolidator = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
         app.samples_folder = opt.samples_folder;
         app.panels_dir = opt.panels_dir;
         app.pal = palette.Palette.init(app);
@@ -329,6 +333,7 @@ pub const App = struct {
         const gpa = app.gpa;
         update_ctl.deinit(app); // joins a check / install
         app.reverser.deinit(); // joins reverse renders reading the media store
+        app.consolidator.deinit();
         devtools_ctl.deinit(app); // joins a ticket upload
         recovery_ctl.deinit(app, true); // clean quit: this session's backup goes
         missing_ctl.deinit(app); // joins a media search
@@ -1892,6 +1897,7 @@ pub const App = struct {
         return .{
             .peers = app.ui_peers.items,
             .sharing = true,
+            .guest = s.joined, // D177 J3: "Leave" for a guest, "Stop sharing" for the host
             .ticket = app.ticket,
             .link = switch (lk.state) {
                 .none => .none,
@@ -2159,6 +2165,7 @@ pub const App = struct {
         .record = hostRecord,
         .devtools = hostDevtools,
         .reverse = hostReverse,
+        .consolidate = hostConsolidate,
     };
 
     fn of(ctx: *anyopaque) *App {
@@ -2292,6 +2299,9 @@ pub const App = struct {
                     .save => .save,
                     .save_as => .save_as,
                     .open => .open_path,
+                    .new => .new_project, // D177 J2: the File menu
+                    .save_copy => .save_copy,
+                    .export_als => .export_als,
                 };
                 try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
             },
@@ -2349,6 +2359,9 @@ pub const App = struct {
         const app = of(ctx);
         const look_id = id orelse return app.toggleLook();
         if (app.win) |w| w.setTheme(look_id) catch |e| app.say("Theme {s}: {s}", .{ look_id, @errorName(e) });
+    }
+    fn hostConsolidate(ctx: *anyopaque, tracks: []const core.Id, range: core.arrange.Range) anyerror!void {
+        try of(ctx).consolidator.start(of(ctx), tracks, range);
     }
     fn hostReverse(ctx: *anyopaque, clips: []const core.Id) anyerror!void {
         _ = try of(ctx).reverser.start(of(ctx), clips);
@@ -2549,6 +2562,7 @@ pub const App = struct {
     fn uiStatus(app: *App) ui.Status {
         const shared = app.session != null and Io.Timestamp.now(app.io, .awake).nanoseconds - app.msg_ns > 6 * std.time.ns_per_s;
         var s = app.core.status(if (shared) app.connSummary() else app.message(), if (shared) .info else app.msg_severity);
+        s.message_seq = if (shared) 0 else @truncate(@as(u96, @bitCast(app.msg_ns)));
         settings_ctl.fillStatus(app, &s);
         update_ctl.fillStatus(app, &s);
         link_ctl.fillStatus(app, &s);
@@ -2579,6 +2593,7 @@ pub const App = struct {
 
     pub fn uiStep(app: *App) void {
         app.reverser.poll(app);
+        app.consolidator.poll(app);
         const w = app.win orelse return;
         app.summaries.sync(&app.project, app.media);
         app.summaries_ready.store(app.summaries.allReady(&app.project), .release);

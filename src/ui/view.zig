@@ -36,6 +36,8 @@ const trackorg = @import("trackorg_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
 pub const num_edit = @import("num_edit_ui.zig");
+pub const wg = @import("layout/widgets.zig");
+pub const main_meter = @import("main_meter_ui.zig");
 pub const clip_view_midi = @import("clip_view_midi.zig");
 pub const piano = @import("piano_ui.zig");
 /// D94 genre pattern library (the list beside the step sequencer).
@@ -59,6 +61,7 @@ pub const editors = @import("editors_ui.zig");
 /// D81 panel context menus (list / radial).
 pub const ctx_menu = @import("ctx_menu.zig");
 pub const help_ui = @import("help_ui.zig");
+pub const guide_ui = @import("guide_ui.zig");
 pub const devtools = @import("devtools/panels.zig");
 /// R27 H3: the History panel (a timeline of the project history with its branches).
 pub const history_ui = @import("history_ui.zig");
@@ -138,6 +141,8 @@ pub const Target = union(enum) {
     /// D155: the stereo Width box under Pan.
     width: Id,
     track_meter: Id,
+    /// D174: Main's wide header meter (a click resets the hold and the over latch).
+    main_meter: Id,
     // M4 mixer (mixer_ui.zig)
     fold: Id, // group track
     send: SendRef,
@@ -356,6 +361,12 @@ pub const Target = union(enum) {
     ctx_backdrop,
     // "?" shortcuts overlay (help_ui.zig)
     help_backdrop,
+    /// D166: the top bar's ? button, a guide card's buttons (guide_ui.Btn) and the card itself.
+    help_button,
+    /// D177 J2: the top bar's File menu button.
+    file_button,
+    guide_btn: u8,
+    guide_card,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
     step_cell: u32, // row << 8 | step
     /// D93: step-sequencer chips (pattern actions, pages, the pattern library) and row labels.
@@ -541,11 +552,12 @@ pub const transport_full_w: f32 = 1180;
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
     if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
-        const x0 = L.top.x + L.lead + 8;
+        const x0 = L.top.x + L.lead + 8 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
         const right = L.top.x + L.top.w;
         return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
     }
-    const x0 = L.top.x + transportEnd(L.top.w) + 140;
+    const fr = @import("file_menu_ui.zig").rect(L);
+    const x0 = @max(L.top.x + transportEnd(L.top.w) + 140, fr.x + fr.w + 6); // after File (D177 J2)
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
 
@@ -662,6 +674,33 @@ pub fn fitPrefix(e: *const draw.Emitter, face: draw.Face, s: []const u8, max_w: 
 /// Value drags read both axes (UX audit F6): right or up raises the value, left or down lowers
 /// it. The header gain/pan bars looked horizontal but Live's habit (A4) is vertical drag, and
 /// tempo was vertical only; now either gesture works on each.
+/// D177 J4: a "Select a track first"-style hint is a message ending in "first".
+pub fn isHint(msg: []const u8) bool {
+    const m = std.mem.trimEnd(u8, msg, " .!");
+    return m.len >= 5 and std.ascii.eqlIgnoreCase(m[m.len - 5 ..], "first");
+}
+
+/// What a hint can ask for: the selected track / clip, the time selection, the open clips.
+fn selSig(v: *const View) u64 {
+    var h = std.hash.Wyhash.init(0x4a34);
+    const sel = [_]u64{ v.sel_track orelse 0, v.sel_clip orelse 0, @intFromBool(v.arr.on), @bitCast(v.arr.t0), @bitCast(v.arr.t1), v.arr.tr_anchor, v.arr.tr_end, v.pr.clip orelse 0, v.cv.clip orelse 0, v.sel_device orelse 0 };
+    h.update(std.mem.asBytes(&sel));
+    return h.final();
+}
+
+/// D177 J4: hints clear as soon as they stop being true. A message seen for the first time
+/// records the selection; a hint whose selection has changed since is no longer shown (until a
+/// new message, the same hint posted again included).
+fn staleHint(v: *View) void {
+    const key = std.hash.Wyhash.hash(v.status.message_seq, v.status.message);
+    if (key != v.hint_key) {
+        v.hint_key = key;
+        v.hint_sel = selSig(v);
+        v.hint_hidden = false;
+    } else if (!v.hint_hidden and isHint(v.status.message) and selSig(v) != v.hint_sel) v.hint_hidden = true;
+    if (v.hint_hidden) v.status.message = "";
+}
+
 pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
     return (x - x0) + (y0 - y);
 }
@@ -1010,6 +1049,15 @@ pub const View = struct {
     lh: live_hdr.State = .{},
     /// D154 H.52: a track volume / pan field being typed into.
     num_edit: ?num_edit.State = null,
+    /// D167: the value control being dragged is collapsed to a glyph (horizontal fine, vertical coarse).
+    glyph_drag: bool = false,
+    /// D177 J4: the message last seen (text hash ^ seq), the selection when it appeared, and
+    /// whether a "… first" hint has stopped being true (the status line then shows nothing).
+    hint_key: u64 = 0,
+    hint_sel: u64 = 0,
+    hint_hidden: bool = false,
+    /// D174: Main's wide meter (hold, over latch, ballistics).
+    main_meter: main_meter.State = .{},
     /// D117 Live layout state (live_ui.zig).
     lv: live_ui.State = .{},
     lv_br: @import("live_browser_ui.zig").State = .{},
@@ -1189,6 +1237,13 @@ pub const View = struct {
     ctx: ctx_menu.State = .{},
     /// ⌘? shortcuts overlay (help_ui.zig)
     help: help_ui.State = .{},
+    /// D166 workflow guides (guide_ui.zig)
+    guide: guide_ui.State = .{},
+    /// A track this view asked to add (`edit(.add_track)`): the first track with a higher id is
+    /// selected when it arrives.
+    new_track_after: ?Id = null,
+    /// ⇧⌘M asked for a MIDI clip: the first MIDI clip with a higher id opens in the Clip View.
+    new_midi_after: ?Id = null,
     /// D80: Shift+Space opened ⌘K; the space it also typed is dropped.
     pal_eat_space: bool = false,
     /// R20/A54 edit modes per track (view state per user) and the default for the others.
@@ -1223,6 +1278,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        guide_ui.deinit(v);
         v.arr.deinit(v.gpa);
         v.lv_br.deinit(v.gpa);
         v.events.deinit(v.gpa);
@@ -1603,6 +1659,13 @@ pub const View = struct {
 
     pub fn edit(v: *View, cmd: core.Command, coalesce: u64) void {
         v.requests.append(v.gpa, .{ .edit = .{ .cmd = cmd, .coalesce = coalesce } }) catch {};
+        // D166 UX review: a track the user adds gets selected (as Live), so the next step (load
+        // a kit, double-click a device) acts on it instead of answering "Select a track first"
+        if (cmd == .add_track) if (v.project) |p| {
+            var top: Id = 0;
+            for (p.tracks.items) |tr| top = @max(top, tr.id);
+            v.new_track_after = top;
+        };
     }
     pub fn req(v: *View, r: T.Request) void {
         v.requests.append(v.gpa, r) catch {};
@@ -1655,6 +1718,13 @@ pub const View = struct {
         return model;
     }
 
+    /// The value change of a drag on a value control: `dragDelta` (right and up raise it), or
+    /// for a control collapsed to a glyph (D167) horizontal = fine, vertical = coarse.
+    pub fn valueDelta(v: *const View, x0: f32, y0: f32, x: f32, y: f32) f32 {
+        if (v.glyph_drag) return (x - x0) * wg.glyph_fine + (y0 - y) * wg.glyph_coarse;
+        return dragDelta(x0, y0, x, y);
+    }
+
     pub fn dragKey(v: *const View, tag: u64, id: Id) u64 {
         return ((@as(u64, v.drag_serial) << 40) ^ (id *% 0x9E3779B97F4A7C15) ^ (tag << 8)) | 1;
     }
@@ -1680,6 +1750,7 @@ pub const View = struct {
         const ml = @min(status.message.len, v.message_buf.len);
         @memcpy(v.message_buf[0..ml], status.message[0..ml]);
         v.status.message = v.message_buf[0..ml];
+        staleHint(v);
         v.param_vals.clearRetainingCapacity();
         v.param_vals.appendSlice(v.gpa, status.param_values) catch {};
         v.status.param_values = v.param_vals.items;
@@ -1726,6 +1797,16 @@ pub const View = struct {
             }
         }
 
+        if (v.new_track_after) |top| for (p.tracks.items) |tr| if (tr.id > top and tr.role == .normal) {
+            v.sel_track = tr.id; // D166: the track this view just added
+            v.new_track_after = null;
+            break;
+        };
+        if (v.new_midi_after) |top| for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| if (c.id > top) {
+            piano.open(v, p, c.id); // D166: the clip ⇧⌘M just inserted
+            v.new_midi_after = null;
+            break;
+        };
         for (v.events.items) |ev| v.handle(L, p, ev);
         v.events.clearRetainingCapacity();
         palette.refresh(v, p);
@@ -1746,6 +1827,7 @@ pub const View = struct {
         switch (ev) {
             .key => |e| {
                 v.pal_eat_space = false;
+                if (v.guide.active) guide_ui.observeKey(v, e.key, e.mods); // D166: a step's key chord
                 // ⌘? shortcuts overlay: Esc / ⌘? close it; any other key closes it and goes on
                 if (v.help.open) {
                     if (help_ui.keyDown(v, e.key, e.mods)) return;
@@ -1811,6 +1893,7 @@ pub const View = struct {
                 v.right_down = e.button == .right;
                 v.pointer = .{ e.x, e.y };
                 v.held = e0.mods;
+                if (guide_ui.observeDown(v, p, e.x, e.y)) return; // D166: the guide card's buttons
                 if (v.help.open) return help_ui.close(v); // the click that closes it does nothing else
                 if (v.ctx.open) { // D81: the open menu takes the pointer
                     ctx_menu.pointerDown(v, e.x, e.y, e.button == .right);
@@ -1883,6 +1966,11 @@ pub const View = struct {
         arrsel.focusAt(v, x, y); // Live: a click focuses its panel, its selection stays
         const target = v.hitTest(x, y);
         v.drag = .none;
+        // D167: a value control drawn as a glyph (too narrow for its value) drags fine / coarse
+        v.glyph_drag = false;
+        if (states.kind(target) == .value) if (v.findNode(target)) |n| {
+            v.glyph_drag = wg.collapsed(n.rect);
+        };
         // D81: right-click on an empty part of a panel opens its context menu
         if (v.right_down and !mods.ctrl) switch (target) {
             // D117 browser: a Place's menu (Remove from Sidebar)
@@ -2031,6 +2119,7 @@ pub const View = struct {
             .loop_l => v.drag = .{ .loop = .{ .part = .l, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .loop_r => v.drag = .{ .loop = .{ .part = .r, .x0 = x, .s0 = v.status.loop_start, .e0 = v.status.loop_end } },
             .add_track => v.addAudioTrack(p),
+            .main_meter => main_meter.reset(v),
             .track_header, .lane, .track_meter => |id| {
                 v.sel_track = id;
                 v.sel_clip = null;
@@ -2044,7 +2133,7 @@ pub const View = struct {
                     num_edit.begin(v, id, .gain); // A4 / D154 H.52: double-click types a value (Delete: 0 dB)
                 } else {
                     const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).gain;
-                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = if (L.hdr_right) 132 else r.w } }; // D117 number fields drag slower
+                    v.drag = .{ .gain = .{ .track = id, .x0 = x, .y0 = y, .db0 = @max(gain_min, p.tracks.items[i].gain_db), .w = if (L.hdr_right) 132 else @max(r.w, 80) } }; // D167 floor: a glyph keeps the normal speed; D117 number fields drag slower
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_gain }, pui.fromReal(.gain_db, p.tracks.items[i].gain_db));
                 }
             },
@@ -2054,7 +2143,7 @@ pub const View = struct {
                     num_edit.begin(v, id, .pan); // A4 / D154 H.52: double-click types a value (Delete: centre)
                 } else {
                     const r = headerPartsFor(v, L, v.trackRow(L, i), p.tracks.items[i].role).pan;
-                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = if (L.hdr_right) 100 else r.w } };
+                    v.drag = .{ .pan = .{ .track = id, .x0 = x, .y0 = y, .p0 = p.tracks.items[i].pan, .w = if (L.hdr_right) 100 else @max(r.w, 80) } };
                     v.gestureBegin(.{ .owner = id, .param = core.project.params.track_pan }, pui.fromReal(.pan, p.tracks.items[i].pan));
                 }
             },
@@ -2139,6 +2228,10 @@ pub const View = struct {
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
+            .help_button => guide_ui.pressButton(v), // D166
+            .file_button => @import("file_menu_ui.zig").press(v), // D177 J2
+            .guide_btn => |k| guide_ui.button(v, k),
+            .guide_card => {},
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
             .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas, .hist_conf => history_ui.pointerDown(v, target, x, clicks, mods),
@@ -2247,7 +2340,7 @@ pub const View = struct {
             .comp => takes.pointerDrag(v, L, x, mods),
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
-                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, dragDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
+                const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, v.valueDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
                 if (bpm != d.last) {
                     d.last = bpm;
                     v.edit(.{ .set_tempo = .{ .bpm = bpm } }, v.dragKey(1, 0));
@@ -2255,20 +2348,20 @@ pub const View = struct {
             },
             .gain => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const db = std.math.clamp(d.db0 + dragDelta(d.x0, d.y0, x, y) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
+                const db = std.math.clamp(d.db0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * (gain_max - gain_min) * k, gain_min, gain_max);
                 v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
                 v.gestureChange(pui.fromReal(.gain_db, @round(db * 10) / 10));
             },
             .send => |d| mixer.dragSend(v, d, x, mods),
             .pan => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const pan = std.math.clamp(d.p0 + dragDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);
+                const pan = std.math.clamp(d.p0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);
                 v.edit(.{ .set_track_pan = .{ .track = d.track, .pan = @round(pan * 100) / 100 } }, v.dragKey(3, d.track));
                 v.gestureChange(pui.fromReal(.pan, @round(pan * 100) / 100));
             },
             .width => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
-                const w = @round(std.math.clamp(d.w0 + dragDelta(d.x0, d.y0, x, y) / d.w * 2 * k, 0, 2) * 100) / 100;
+                const w = @round(std.math.clamp(d.w0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * 2 * k, 0, 2) * 100) / 100;
                 v.edit(.{ .set_track_width = .{ .track = d.track, .width = w } }, v.dragKey(79, d.track));
                 v.gestureChange(pui.fromReal(.width, w));
             },
@@ -2456,6 +2549,7 @@ pub const View = struct {
         // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
         if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
+            .n => if (!mods.shift) return v.req(.{ .file_action = .new }), // D177 J2: Live's New Live Set
             .o => if (!mods.shift) return v.req(.{ .file_action = .open }),
             else => {},
         };
@@ -2490,7 +2584,7 @@ pub const View = struct {
             .home => v.req(.{ .transport = .{ .locate = 0 } }),
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
-            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
+            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
             .g => _ = trackorg.groupKey(v, p, mods), // D121
             .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
@@ -2523,7 +2617,7 @@ pub const View = struct {
     }
 
     pub fn addAudioTrack(v: *View, p: *const core.Project) void {
-        v.edit(.{ .add_track = .{ .name = trackName(p.tracks.items.len + 1), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
+        v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
     }
 
     /// D80: the keys that open the command palette — Shift+Space (unless the workspace binds
@@ -2533,6 +2627,14 @@ pub const View = struct {
         const w = av.cur(v);
         for (w.keys) |b| if (b.key == key and workspace.modsEql(b.mods, mods)) return b.action.eql("palette.open");
         return key == .space and mods.shift and !mods.cmd and !mods.alt and !mods.ctrl;
+    }
+
+    /// D166 UX review: "Track N" counts the tracks a user sees as numbered (as Live): returns and
+    /// Main do not count, so the first track added to a new set is "Track 1", not "Track 2".
+    fn nextTrackNumber(p: *const core.Project) usize {
+        var n: usize = 1;
+        for (p.tracks.items) |tr| n += @intFromBool(tr.role == .normal or tr.role == .group);
+        return n;
     }
 
     fn trackName(n: usize) core.Name {
@@ -2661,6 +2763,7 @@ pub const View = struct {
         @import("missing_ui.zig").emit(v, &e, L); // D120 missing media
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus
         collab_ui.emitChat(v, &e, L);
+        guide_ui.emit(v, &e, p); // D166: the outlined control and the step card, over everything
         states.refreshHover(v); // the UI may have moved under a still pointer
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
         { // Inspector: the element under the pointer while picking, outlined over everything
@@ -3052,7 +3155,7 @@ pub const View = struct {
             var buf: [24]u8 = undefined;
             var nb: [24]u8 = undefined;
             const gs = num_edit.label(v, tr.id, .gain, &nb) orelse (std.fmt.bufPrint(&buf, "{d:.1} dB", .{tr.gain_db}) catch "");
-            if (glass_slider.enabled(t)) glass_slider.slider(e, t, H.gain, gu, .{ .label = gs }, clip) else { // D123
+            if (wg.collapsed(H.gain) and v.num_edit == null) wg.drawGlyph(e, t, H.gain, gu, "V", tk.withAlpha(t.text_dim, 200), clip) else if (glass_slider.enabled(t)) glass_slider.slider(e, t, H.gain, gu, .{ .label = gs }, clip) else { // D167 glyph; D123
                 e.rect(H.gain, t.surface_inset, t.radius_sm, clip);
                 const fill = tk.withAlpha(t.text_dim, 200);
                 e.rect(.{ .x = H.gain.x, .y = H.gain.y, .w = H.gain.w * gu, .h = H.gain.h }, fill, t.radius_sm, clip);
@@ -3063,6 +3166,9 @@ pub const View = struct {
             }
             v.node(.{ .gain = tr.id }, H.gain, clip);
             // pan
+            if (wg.collapsed(H.pan) and v.num_edit == null) {
+                wg.drawGlyph(e, t, H.pan, (tr.pan + 1) / 2, "P", tk.withAlpha(t.accent, 170), clip); // D167
+            } else {
             e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
             const cx = H.pan.x + H.pan.w / 2;
             const px = cx + tr.pan * H.pan.w / 2;
@@ -3070,6 +3176,7 @@ pub const View = struct {
             e.rect(.{ .x = cx, .y = H.pan.y, .w = 1, .h = H.pan.h }, t.text_dim, 0, clip);
             const ps = num_edit.label(v, tr.id, .pan, &nb) orelse if (tr.pan == 0) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
             e.text(.micro, ps, H.pan.x + 3, H.pan.y + 10.5, t.text_secondary, H.pan.intersect(clip));
+            }
             v.node(.{ .pan = tr.id }, H.pan, clip);
             // D155: Width, right under Pan
             if (row.h >= 54) emitWidthBox(v, e, H.width, tr.id, tr.width, t.surface_inset, t.accent, t.text_secondary, false, clip);
@@ -3386,7 +3493,9 @@ pub const View = struct {
         try w.print(",\"role\":\"{s}\",\"name\":", .{n.role});
         try jsonStr(w, n.name);
         var sb: [64]u8 = undefined;
-        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra, states.extra(f, n.id, &sb) });
+        // D167: a value control too narrow for its value is drawn as a glyph
+        const glyph = std.mem.eql(u8, n.role, "slider") and wg.collapsed(n.rect);
+        try w.print(",\"bounds\":[{d:.1},{d:.1},{d:.1},{d:.1}],\"states\":{{\"visible\":{}{s}{s}{s}}}", .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.visible, n.extra, states.extra(f, n.id, &sb), if (glyph) ",\"glyph\":true" else "" });
         if (n.value.len > 0) try w.print(",\"value\":{s}", .{n.value});
         try w.print(",\"actions\":{s}}}", .{n.actions});
     }
@@ -3452,6 +3561,7 @@ pub const View = struct {
         try ctx_menu.writeTree(v, w, &first, filter); // D81
         try devtools.report.writeTree(v, w, &first, filter); // D157
         try help_ui.writeTree(v, w, &first, filter);
+        try guide_ui.writeTree(@constCast(v), w, &first, filter); // D166
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try clip_view.writeTree(v, w, &first, filter); // Clip View editor handles
         try clip_view_midi.writeTree(v, w, &first, filter); // MIDI Clip View loop bar handles
@@ -3487,6 +3597,10 @@ pub const View = struct {
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.gain", .{hid}), .parent = hid, .role = "slider", .name = "Gain", .rect = H.gain, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.gain, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\"}}", .{ tr.gain_db, gain_min, gain_max }), .actions = "[\"drag\",\"double_click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.pan", .{hid}), .parent = hid, .role = "slider", .name = "Pan", .rect = H.pan, .visible = rv and (row.h >= 40 or (L.hdr_right and row.h >= (if (tr.role == .main) @as(f32, 20) else 37))) and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.pan, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = "[\"drag\",\"double_click\"]" });
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.width", .{hid}), .parent = hid, .role = "slider", .name = "Width", .rect = H.width, .visible = rv and row.h >= 54 and live_hdr.shown(v, .mixer) and live_hdr.fullVis(H.width, hc), .value = try F(&b2, "{{\"current\":{d:.2},\"min\":0,\"max\":2,\"unit\":\"x\"}}", .{tr.width}), .actions = "[\"drag\",\"double_click\"]" });
+            if (live and tr.role == .main) if (main_meter.rect(live_hdr.cols(v, row, L.headers.w).meter, row)) |mr| {
+                var mb: [256]u8 = undefined;
+                try put(w, &first, filter, .{ .id = try F(&idb, "{s}.main_meter", .{hid}), .parent = hid, .role = "meter", .name = "Main meter (click: reset the hold)", .rect = mr, .visible = rv and live_hdr.fullVis(mr, hc), .value = main_meter.value(v, &mb), .actions = "[\"click\"]" });
+            };
             const m: T.Meter = if (i < s.meters.len) s.meters[i] else .{};
             try put(w, &first, filter, .{ .id = try F(&idb, "{s}.meter", .{hid}), .parent = hid, .role = "meter", .name = "Meter", .rect = H.meter, .visible = rv and live_hdr.fullVis(H.meter, hc), .value = try F(&b2, "{{\"current\":[{d:.4},{d:.4}],\"unit\":\"linear\"}}", .{ m.peak[0], m.peak[1] }) });
             for (tr.clips.items) |*c| {

@@ -90,6 +90,7 @@ pub const NoGpuWindow = struct {
     }
     pub fn workspaces(w: *NoGpuWindow, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
         av.startup(&w.view, presets_dir, prefs_dir);
+        @import("guide_ui.zig").loadPrefs(&w.view, prefs_dir); // D166 guide to resume
     }
     pub fn saveWorkspaces(w: *NoGpuWindow, force: bool) void {
         av.autosave(&w.view, force);
@@ -472,6 +473,7 @@ const GpuWindow = struct {
     /// user's 3DAW folder (null: nothing saved).
     pub fn workspaces(w: *GpuWindow, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void {
         av.startup(&w.view, presets_dir, prefs_dir);
+        @import("guide_ui.zig").loadPrefs(&w.view, prefs_dir); // D166 guide to resume
     }
     /// Save the workspace prefs if they changed (call once a frame; `force` at exit).
     pub fn saveWorkspaces(w: *GpuWindow, force: bool) void {
@@ -492,6 +494,8 @@ const GpuWindow = struct {
 
     /// Handles `Request.copy_text`.
     pub fn copyToClipboard(_: *GpuWindow, s: []const u8) void {
+        // tests (D166 guides usertest): TDAW_NO_CLIPBOARD=1 keeps the user's clipboard untouched
+        if (std.c.getenv("TDAW_NO_CLIPBOARD") != null) return std.log.info("ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), {d} bytes", .{s.len});
         objc.copyToClipboard(s);
     }
 

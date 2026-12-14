@@ -841,7 +841,7 @@ pub fn pointerDrag(v: *View, x: f32, y: f32, shift: bool) void {
         .pad_param => |d| {
             const s = F.pad_specs[d.param];
             const kk: f32 = if (shift) 0.1 else 1;
-            const u = std.math.clamp(d.v0 + vw.dragDelta(d.x0, d.y0, x, y) / 90 * kk, 0, 1);
+            const u = std.math.clamp(d.v0 + v.valueDelta(d.x0, d.y0, x, y) / 90 * kk, 0, 1);
             v.edit(.{ .set_pad_param = .{ .pad = d.pad, .param = d.param, .value = F.fromNorm(s, u) } }, d.key);
         },
         .rack_pad => |*d| {

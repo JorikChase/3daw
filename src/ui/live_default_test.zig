@@ -131,9 +131,9 @@ test "D122 upgrade: the old default moves to Arrange + Session once; any other s
         var aw: std.Io.Writer.Allocating = .init(testing.allocator);
         defer aw.deinit();
         try av.writePrefs(&src_f.v, &aw.writer);
-        try testing.expect(std.mem.indexOf(u8, aw.written(), ".default_rev = 122") != null);
+        try testing.expect(std.mem.indexOf(u8, aw.written(), ".default_rev = 172") != null);
         // the file an older build wrote has no default_rev (0)
-        const text = if (c.rev == 0) try std.mem.replaceOwned(u8, testing.allocator, aw.written(), ".default_rev = 122", ".default_rev = 0") else try testing.allocator.dupe(u8, aw.written());
+        const text = if (c.rev == 0) try std.mem.replaceOwned(u8, testing.allocator, aw.written(), ".default_rev = 172", ".default_rev = 0") else try testing.allocator.dupe(u8, aw.written());
         defer testing.allocator.free(text);
         const z = try testing.allocator.dupeZ(u8, text);
         defer testing.allocator.free(z);
@@ -155,7 +155,7 @@ test "D122 upgrade: the old default moves to Arrange + Session once; any other s
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
     try av.writePrefs(&f.v, &aw.writer); // only the built-in 3DAW Default
-    const old = try std.mem.replaceOwned(u8, testing.allocator, aw.written(), ".default_rev = 122", ".default_rev = 0");
+    const old = try std.mem.replaceOwned(u8, testing.allocator, aw.written(), ".default_rev = 172", ".default_rev = 0");
     defer testing.allocator.free(old);
     const z = try testing.allocator.dupeZ(u8, old);
     defer testing.allocator.free(z);

@@ -3,7 +3,7 @@
 //!               time and over tracks), a click = the insert marker (also locates while
 //!               stopped, like Live's start marker); a clip click selects it and its time span,
 //!               Cmd-click adds/removes clips, Shift-click extends the selection to the clip.
-//!   edits       ⌘E split · ⌘J consolidate (MIDI) · ⌘⇧J crop · ⌘D duplicate · ⌘C/⌘X/⌘V copy,
+//!   edits       ⌘E split · ⌘J consolidate (D173: MIDI joins, audio renders) · ⌘⇧J crop · ⌘D duplicate · ⌘C/⌘X/⌘V copy,
 //!               cut, paste · ⌫ delete · ⌘I insert silence · ⌘⇧⌫ delete time · ⌘⇧X/C/V/D
 //!               cut/copy/paste/duplicate time · ←/→/↑/↓ move the selected material or clips
 //!               (D118; ⌘ off the grid, ⌥ marker to clip edges) · R reverse · ⇧-drag at a clip
@@ -252,7 +252,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         .loop_body, .loop_l, .loop_r => true, // the loop brace: arrows edit it now
         else => false,
     };
-    if (clicks >= 2) return false; // double-clicks keep their meaning (new MIDI clip, open clip)
+    if (clicks >= 2) return false; // double-clicks keep their meaning (open clip; on an empty MIDI lane nothing, D177 J8)
     switch (target) {
         .lane => |tid| {
             if (x < L.lanes.x or x >= L.lanes.x + L.lanes.w) return false; // D117: headers may be on the right
@@ -1001,10 +1001,13 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         send(v, .{ .op = .crop, .tracks = trs, .range = r });
         return true;
     }
-    if (eq(u8, op, "consolidate")) {
-        if (!has_range) return false;
-        send(v, .{ .op = .consolidate, .tracks = trs, .range = r });
-        av.say(v, "Consolidate: MIDI clips joined; audio needs a render (bounce) for now", .{});
+    if (eq(u8, op, "consolidate")) { // D173 Live's Consolidate: a time range, else the selected clips
+        if (has_range) {
+            send(v, .{ .op = .consolidate, .tracks = trs, .range = r });
+            return true;
+        }
+        if (cls.len == 0) return false;
+        send(v, .{ .op = .consolidate, .clips = cls });
         return true;
     }
     if (eq(u8, op, "duplicate")) {
@@ -1126,6 +1129,12 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
         if (eq(u8, op, "insert_midi_clip")) {
             if (!has_range) return false;
             send(v, .{ .op = .insert_midi_clip, .tracks = trs, .range = r });
+            // D166 UX review: the new clip opens in the Clip View, as in Live
+            var top: core.Id = 0;
+            for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| {
+                top = @max(top, c.id);
+            };
+            v.new_midi_after = top;
             return true;
         }
         if (!has_range and cls.len == 0) return false;
