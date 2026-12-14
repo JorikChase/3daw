@@ -1,0 +1,5 @@
+#!/bin/sh
+# Zig 0.16 asks `xcrun --sdk macosx --show-sdk-path`; on macOS 27 that is the 27.x SDK, whose
+# math.h trips Zig 0.16's bundled libc++. Answer with an older SDK when TDAW_MACOS_SDK is set.
+case " $* " in *" --show-sdk-path "*) [ -n "${TDAW_MACOS_SDK:-}" ] && { echo "$TDAW_MACOS_SDK"; exit 0; } ;; esac
+exec /usr/bin/xcrun "$@"

@@ -13,6 +13,12 @@ for f in cmake rustup; do command -v $f >/dev/null || brew install $f; done
 zig version 2>/dev/null | grep -q '^0\.16' || { brew list zig@0.16 >/dev/null 2>&1 || brew install zig@0.16; }
 export PATH="$(brew --prefix zig@0.16 2>/dev/null)/bin:$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
 command -v cargo >/dev/null || rustup default stable
+# macOS 27's SDK breaks Zig 0.16's bundled libc++ (INFINITY undeclared). If a 26.x SDK is installed,
+# answer Zig's `xcrun --show-sdk-path` with it through tools/macos-sdk-shim.
+if [ -z "${TDAW_MACOS_SDK:-}" ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ]; then
+  for d in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk; do [ -d "$d" ] && TDAW_MACOS_SDK=$d; done
+fi
+[ -n "${TDAW_MACOS_SDK:-}" ] && { export TDAW_MACOS_SDK; export PATH="$REPO/tools/macos-sdk-shim:$PATH"; echo "Building against $TDAW_MACOS_SDK"; }
 zig version | grep -q '^0\.16' || { echo "Need Zig 0.16 (found $(zig version)); try: brew install zig@0.16"; exit 1; }
 git pull --ff-only || echo "(could not pull; building the current checkout)"
 sh src/ui/fetch-deps.sh
