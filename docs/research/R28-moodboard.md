@@ -14,6 +14,16 @@ downloaded or reproduced. The only pictures in the HTML are 3DAW's own renders
 - **Abyss (now)** — [`05-mood-abyss.png`](../alien-studio/shots/05-mood-abyss.png) — Closest to Dark Aero; needs an aurora and one key light.
 - **Orbs (now)** — [`04-voice-tune-and-orbs.png`](../alien-studio/shots/04-voice-tune-and-orbs.png) — The strongest part; take them to D165 3D with a Fresnel rim and refraction.
 
+## Now / prototypes (R28b, our renders)
+
+- **All four over the arrangement** — [`all-four.jpg`](../showcase/aero-glass/all-four.jpg) — Frost, Clear + dispersion, Aero sky, Brutal: same content, same busy clips behind.
+- **Frost** — [`frost.jpg`](../showcase/aero-glass/frost.jpg) — σ 14 pt, adaptive dark veil, strong lit rim, mild lens. The 'regular' glass: safest for text.
+- **Clear + dispersion** — [`clear.jpg`](../showcase/aero-glass/clear.jpg) — Almost no frost, strong edge lens with RGB split. Beautiful as an object; text needs the veil.
+- **Aero sky** — [`sky.jpg`](../showcase/aero-glass/sky.jpg) — Light glass, sky → aqua tint, soft gloss and bottom glow, dark text. Aero made calm.
+- **Brutal glass** — [`brutal.jpg`](../showcase/aero-glass/brutal.jpg) — Flat frost, hard 1 pt border, hard offset shadow, grain, square corners. Fits D169.
+- **Reduce Transparency** — [`opaque.jpg`](../showcase/aero-glass/opaque.jpg) — The fallback: opaque surface, rim and shadow kept.
+- **Moving (frame strip)** — [`move-strip.jpg`](../showcase/aero-glass/move-strip.jpg) — Frost pane gliding across clips: the lens and dispersion follow what is underneath.
+
 ## Palette (derived)
 
 | Name | Hex |
@@ -115,6 +125,80 @@ _Who is making it now: credit them, link to them, don't copy them._
 - **[AeroMedia pack](https://onnoff.itch.io/aero-media)** — On N Off (itch.io) · CC BY 4.0. Shapes and icons under an open licence; the one set we could legally use (with credit).
 - **[Creative Bloq on the resurgence](https://www.creativebloq.com/news/frutiger-aero-aesthetic-resurgance)** — Natalie Fear, 2024. Press overview of revival creators.
 
+## Successor aesthetics
+
+_Where Aero went after 2013. CARI has no pages for most subgenre names; community sources are marked as such._
+
+- **[Neo-Y2K](https://cari.institute/aesthetics/neo-y2k)** — CARI. CARI's closest real successor entry: late-2010s Y2K revival, saturated colour, Metalheart forms converging.
+- **[Metalheart](https://cari.institute/aesthetics/metalheart)** — CARI. Darker chrome-and-depth sibling (c. 1998–2004): a reference for a Dark Aero / Abyss variant.
+- **[Subgenres: Eco, Dark Aero, Technozen…](https://chrislemke.github.io/website_designs/examples/Frutiger_Aero.html)** — unattributed reference page · community. Lists Frutiger Eco, Dark Aero (glossy black, neon accents), Technozen, Four Colors. Not CARI: treat names as fan taxonomy.
+- **[Frutiger Aero and its sub-genres](https://gurlworld.com/frutiger-aero-the-iconic-2000s-tech-and-corporation-aesthetic-and-its-sub-genres/)** — Nataly Ornelas, G.URL, 2024 · community blog. Eco, Helvetica Aqua Aero, Floral Metro; notes Cybercore is the style most confused with Aero.
+- **[Liquid Glass as Aero's return](https://t3n.de/news/apple-frutiger-aero-gen-z-design-2000er-liquid-glass-1601885/)** — Nils Bolder, t3n, 2025. Press reads Liquid Glass as a Frutiger Aero echo: gloss, blurred depth, round corners.
+- **[From Aqua and Aero to Liquid Glass](https://mezha.ua/en/articles/vid-aqua-ta-aero-do-liquid-glass-chomu-apple-povertayetsya-do-sklyanogo-interfeysu-302604/)** — Taras Mishchenko, Mezha, 2025. Aqua → Vista → Liquid Glass lineage; warns blur costs legibility and speed.
+- **[Liquid Glass makes me miss Aero Glass](https://www.windowscentral.com/apple/apple-liquid-glass-wwdc-sorry-imitation-of-windows-vista-aero)** — Windows Central, 2025. The 'Vista returns' framing in the Windows press (headline-level source).
+
+## Modern & liquid glass
+
+_Apple Liquid Glass, Fluent materials, glassmorphism, and the legibility critiques that followed._
+
+- **[Liquid Glass announced](https://www.apple.com/newsroom/2025/06/apple-introduces-a-delightful-and-elegant-new-software-design/)** — Apple Newsroom, Jun 2025. Reflects and refracts its surroundings, takes colour from content, adapts light/dark, specular highlights on motion.
+- **[Meet Liquid Glass (WWDC25 219)](https://developer.apple.com/videos/play/wwdc2025/219/)** — Apple, 2025. Lensing bends light; Regular adapts, Clear needs a dimming layer; shadows deepen as glass grows.
+- **[Get to know the new design system (WWDC25 356)](https://developer.apple.com/videos/play/wwdc2025/356/)** — Apple, 2025. Glass is a functional layer floating above content; concentric radii = parent radius − padding.
+- **[Applying Liquid Glass to custom views](https://developer.apple.com/documentation/SwiftUI/Applying-Liquid-Glass-to-custom-views)** — Apple Developer, 2025. Group glass in one container for speed and morphing; limit glass effects on screen.
+- **[Glass (.regular / .clear / .identity)](https://developer.apple.com/documentation/swiftui/glass)** — Apple Developer, 2025. Three variants plus tint and interactive modifiers: the shape of our look tokens.
+- **[Adopting Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass)** — Apple Developer, 2025. Sparingly, on key functional elements only; never glass on glass; test reduced transparency/motion.
+- **[HIG: Color (Liquid Glass)](https://developer.apple.com/design/human-interface-guidelines/color)** — Apple, 2025. Glass has no colour of its own; tint only primary actions; small labels go monochrome.
+- **[iOS 26.1 Clear / Tinted toggle](https://www.macrumors.com/2025/10/20/ios-26-1-liquid-glass-toggle/)** — Juli Clover, MacRumors, Oct 2025. Tinted raises opacity and contrast system-wide: users want a glass-strength choice.
+- **[Mica material](https://learn.microsoft.com/en-us/windows/apps/design/style/mica)** — Microsoft Learn. Samples the wallpaper once, opaque; solid fallback on battery saver or transparency off. Our docked-area model.
+- **[Fluent 2: Material](https://fluent2.microsoft.design/material)** — Microsoft. Mica = base, Acrylic = transient menus and popovers, Smoke = dimming under modals.
+- **[System backdrops](https://learn.microsoft.com/en-us/windows/apps/develop/ui/system-backdrops)** — Microsoft Learn. TintColor, TintOpacity, LuminosityOpacity, FallbackColor: the parameter set for our pane tokens.
+- **[Glassmorphism in user interfaces](https://hype4.academy/articles/design/glassmorphism-in-user-interfaces)** — Michał Malewicz, Hype4, c. 2020. Where the glassmorphism name comes from.
+- **[backdrop-filter](https://developer.mozilla.org/en-US/docs/Web/CSS/backdrop-filter)** — MDN. The CSS primitive behind glassmorphism (Baseline 2024); blur only, no lensing.
+- **[Glassmorphism meets accessibility](https://axesslab.com/glassmorphism-meets-accessibility-can-frosted-glass-be-inclusive/)** — Nicko Syropoulos, Axess Lab, 2025. Blur alone is not enough: a semi-opaque layer behind text, honour reduced transparency.
+- **[Moving beyond flat design](https://smashingmagazine.com/2026/12/moving-beyond-flat-design-interactive-experiences)** — Soumyo Chaki, Smashing Magazine, Dec 2026. Glass only sparingly; keep controls and text stable whatever the background does.
+- **[Liquid Glass: mixed reviews](https://techcrunch.com/2025/06/10/love-it-or-hate-it-apples-new-liquid-glass-design-is-getting-mixed-reviews)** — Sarah Perez, TechCrunch, Jun 2025. Beta 1: unreadable notifications on bright wallpapers; too little blur in Control Center.
+- **[iOS 26 beta 2 fixes Control Center](https://www.macrumors.com/2025/06/23/ios-26-b2-control-center/)** — Juli Clover, MacRumors, Jun 2025. Apple's first fix: more opacity behind controls.
+- **[Clear/Tinted setting is a win](https://9to5mac.com/2025/10/21/ios-26-1s-new-liquid-glass-setting-is-a-win-for-apple-and-users-alike/)** — Ryan Christoffel, 9to5Mac, Oct 2025. A user-facing glass-opacity preference as precedent.
+- **[Soaping up Liquid Glass](https://sixcolors.com/post/2025/11/soaping-up-liquid-glass-less-transparency-more-contrast/)** — Glenn Fleishman, Six Colors, Nov 2025. Tinted changes little; Reduce Transparency and Increase Contrast are the real fixes.
+
+## Glass makers now
+
+_Designers and developers doing clean modern liquid glass today. Credit and link; nothing copied._
+
+- **[Liquid Glass in the browser](https://kube.io/blog/liquid-glass-css-svg/)** — Chris Feijoo (Kube), 2025. Snell refraction over a convex-squircle bezel baked into a displacement map, plus a rim specular.
+- **[liquid-glass](https://github.com/shuding/liquid-glass)** — Shu Ding · MIT. Rounded-rect SDF + smoothstep edge into an SVG displacement filter: the minimal recipe.
+- **[liquid-glass-react](https://github.com/rdev/liquid-glass-react)** — Max Rovensky. Displacement, blur, saturation, chromatic aberration and 'elasticity' as props.
+- **[liquid-glass-react demo](https://liquid-glass.maxrovensky.com)** — Max Rovensky. Sliders for refraction, blur and aberration: tune strengths by eye.
+- **[liquidGL](https://github.com/naughtyduk/liquidGL)** — NaughtyDuk (Edgar Pérez, Abhinav Robinson). WebGL lens over live page content; blue disperses further than red, strongest at the bevel.
+- **[Infinite liquid glass grid (WebGPU/TSL)](https://tympanus.net/codrops/2026/09/08/building-an-infinite-liquid-glass-grid-with-three-js-webgpu-and-tsl/)** — Filip Kantedal / Shader studio, Codrops, 2026. Single-pass SDF bevel, refraction, per-channel dispersion and Schlick Fresnel rim in WebGPU.
+- **[liquid-glass-studio](https://github.com/iyinchao/liquid-glass-studio)** — iyinchao. Smooth-min merged SDF shapes, dispersion, Fresnel and glare angle; a parameter playground.
+- **[Codrops demos: glass](https://tympanus.net/codrops/demos/?tag=glass)** — Codrops (Hans Chiu, BL/S, Yong Su, Felix Turner…). A curated, credited index of current glass and refraction demos.
+- **[Fluid Glass](https://chiuhans111.github.io/fluidglass/)** — Hans Chiu, 2025. Fluid glass over a clock: motion inside glass without moving the UI.
+- **[Figma Glass out of beta](https://forum.figma.com/product-updates-3/glass-is-officially-out-of-beta-50185)** — Figma, Jan 2026. Glass on any shape or text, an edge-light ('splay') control, bound to design variables.
+- **[Liquid Glass music player](https://dribbble.com/jurgenploeger)** — Jurgen Ploeger (Dribbble). A music-adjacent liquid glass concept: the closest genre neighbour we found.
+- **[Car Thing with a Liquid Glass UI](https://www.yankodesign.com/?p=568483)** — concept by Bukvity Lorisz · Yanko Design, 2025. Glass screen as an accent over physical knobs: glass for display, matte for control.
+
+## Techniques
+
+_Real-time blur, lensing, dispersion, rim light and legibility: the sources behind R28b._
+
+- **[Bandwidth-efficient rendering (dual filter)](https://community.arm.com/cfs-file/__key/communityserver-blogs-components-weblogfiles/00-00-00-20-66/siggraph2015_2D00_mmg_2D00_marius_2D00_notes.pdf)** — Marius Bjørge, ARM, SIGGRAPH 2015. Dual-Kawase: 4 down + 4 up passes ≈ 97×97 blur at 7 % of a Gaussian's bandwidth.
+- **[Gaussian blur with linear sampling](https://www.rastergrid.com/blog/2010/09/efficient-gaussian-blur-with-linear-sampling/)** — Daniel Rákos, rastergrid, 2010. 9 taps in 5 bilinear fetches; exactly the weights in our glass.wgsl blur.
+- **[Next-gen post processing (CoD: AW)](https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/)** — Jorge Jimenez, SIGGRAPH 2014. Mip-pyramid blur with tent upsampling; also the noise we use to rotate frost taps.
+- **[KWin dual-Kawase blur](https://phabricator.kde.org/D9848)** — Alex Nemeth, KDE, 2018. A desktop compositor's strong, cheap blur: proof for wide frost in a UI.
+- **[Schlick's approximation](https://en.wikipedia.org/wiki/Schlick%27s_approximation)** — Schlick 1994 · Wikipedia. Fresnel R0 ≈ 0.04 for n = 1.5, rising as (1 − cos θ)^5: why the rim is bright and thin.
+- **[WCAG 2.2 · 1.4.3 Contrast (Minimum)](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)** — W3C WAI. 4.5:1 text, 3:1 large; background images count: the veil's target.
+- **[WCAG 2.2 · 1.4.11 Non-text Contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)** — W3C WAI. 3:1 for control boundaries and states on glass.
+- **[APCA in a nutshell](https://git.apcacontrast.com/documentation/APCA_in_a_Nutshell)** — Myndex. Lc 75 body minimum, 60 content, 45 headlines: a perceptual check for small UI type.
+- **[prefers-reduced-transparency](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-transparency)** — MDN. Maps to macOS/iOS Reduce Transparency and Windows Transparency effects (web build).
+- **[prefers-contrast](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-contrast)** — MDN. more / less: the Increase Contrast hook for the web build.
+- **[accessibilityDisplayShouldReduceTransparency](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducetransparency)** — Apple Developer. When true, use opaque backgrounds; observe the change notification.
+- **[UISettings.AdvancedEffectsEnabled](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.advancedeffectsenabled)** — Microsoft Learn. The Windows 'Transparency effects' switch to read.
+- **[NSVisualEffectView](https://developer.apple.com/documentation/appkit/nsvisualeffectview)** — Apple Developer. Vibrancy: system label colours work best on blur; behind- vs within-window blending.
+- **[HIG: Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)** — Apple. Reduce Motion: avoid z-depth animation and animating in and out of blur.
+- **[HIG: Motion](https://developer.apple.com/design/human-interface-guidelines/motion)** — Apple, 2025. Brief, cancellable, none on frequent interactions: agrees with D36.
+- **[Animate with springs (WWDC23)](https://developer.apple.com/videos/play/wwdc2023/10158/)** — Apple, 2023. Bounce 0 = no overshoot; our R22 critically damped spring for a pane lift.
+
 ## Questions for Jorik
 
 1. Lagoon backdrop: painted *place* (sky → grass bank → water line) or keep it abstract?
@@ -123,3 +207,14 @@ _Who is making it now: credit them, link to them, don't copy them._
 4. Gel only on press targets; Play green, Record coral?
 5. Glassy UI sounds (orb pop, gel tick): yes or no, and default on or off?
 6. Any reference here you want shown inline? (needs your approval and the owner's licence)
+
+### R28b — liquid Aero (discussion)
+
+7. Which pane look is closest: Frost, Clear + dispersion, Aero sky or Brutal glass? Or a mix (e.g. Frost body + Clear edge)?
+8. Where should floating glass appear first: floating areas (D68), context and radial menus, the ⌘K palette and dialogs, or only Alien Studio and Specimen?
+9. Docked areas stay opaque (Mica-like tint at most) so the base UI stays legible (D169): agreed?
+10. How much dispersion: a hairline rainbow at the rim only, or visible lensing of the clips under the edge?
+11. Should glass strength be a user setting (Clear / Tinted / Opaque like iOS 26.1), on top of macOS Reduce Transparency?
+12. Motion (D36): panes appear instantly in the default build; may they lift with a short spring inside Alien Studio only?
+13. Is the contrast veil (darkens only where text would drop under 4.5:1) acceptable, or do you prefer a fixed darker tint?
+14. Successors: should the Greenhouse follow Frutiger Eco and the Abyss mood Dark Aero/Metalheart, as the board suggests?

@@ -25,11 +25,11 @@ struct PaneV {
 
 fn paneVariant(v: u32) -> PaneV {
   switch v {
-    case 1u: { return PaneV(1.2, 22.0, 16.0, 0.32, 0.9, 1.15, 0.30, 0.0, 0.10, 0.0); }
+    case 1u: { return PaneV(1.2, 24.0, 20.0, 0.32, 0.9, 1.15, 0.30, 0.0, 0.10, 0.0); }
     case 2u: { return PaneV(10.0, 12.0, 6.0, 0.10, 0.8, 1.30, 0.0, 0.42, 0.30, 0.012); }
     case 3u: { return PaneV(6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.16, 0.0, 0.45, 0.035); }
     case 4u: { return PaneV(0.0, 0.0, 0.0, 0.0, 0.7, 1.0, 0.0, 0.0, 1.0, 0.0); }
-    default: { return PaneV(14.0, 10.0, 5.0, 0.12, 1.0, 1.35, 0.16, 0.0, 0.22, 0.015); }
+    default: { return PaneV(14.0, 10.0, 5.0, 0.12, 1.0, 1.18, 0.16, 0.0, 0.22, 0.015); }
   }
 }
 
@@ -88,8 +88,8 @@ fn paneFrag(in: VOut) -> vec4f {
     let ds = roundBoxD(p - vec2f(8.0, 8.0) * ppt, hs, r);
     shade = 0.55 * clamp(0.5 - ds, 0.0, 1.0);
   } else {
-    let ds = roundBoxD(p - vec2f(0.0, 10.0 * ppt), hs, r);
-    shade = 0.34 * exp(-max(ds, 0.0) / (13.0 * ppt)) + 0.18 * exp(-max(d, 0.0) / (2.5 * ppt));
+    let ds = roundBoxD(p - vec2f(0.0, 12.0 * ppt), hs, r);
+    shade = 0.5 * exp(-max(ds, 0.0) / (15.0 * ppt)) + 0.22 * exp(-max(d, 0.0) / (2.5 * ppt));
   }
   let shadow = vec4f(0.0, 0.0, 0.0, shade * (1.0 - cov));
   if (cov <= 0.0) { return shadow; }

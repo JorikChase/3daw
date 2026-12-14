@@ -19,8 +19,10 @@ aesthetics*, *Techniques*, *Now / prototypes*) links the same ones as cards.
   lens** (displacement along the SDF normal inside a bezel), **dispersion** (R, G, B sampled at
   slightly different displacements), a **lit rim**, a **soft lifted shadow**, and a
   **contrast-guaranteed veil** (§3, §4).
-- Measured cost of the prototype is a few tenths of a millisecond per pane on this Mac (§4.3);
-  the budget rule proposed is ≤ 0.5 ms GPU for all floating glass on screen at 2×.
+- Measured on an M1 MacBook Pro at 2× (1440×900 pt): one frosted pane adds **~0.85 ms** to a
+  ~2.9 ms frame; the Clear look ~0.43 ms; four panes at once ~2.8 ms (§7.3). That works, but it's
+  over the 0.5 ms budget proposed here. The fixed cost is the per-pane backdrop copy + blur
+  (~0.34 ms even for the opaque fallback), so the reach and pass trimming in §4.4 comes first.
 - Glass belongs on **floating** things only (floats, menus, palette, dialogs, tooltips, the
   Specimen orb tray), never on docked areas, and never under dense data without the veil (§5).
 - Four looks were prototyped over the real arrangement: **Frost**, **Clear + dispersion**,
@@ -150,10 +152,10 @@ from spiral taps to a **dual-Kawase chain** (downsample ×½ four times with 5 t
 with 8 taps; cost independent of σ, ~13 taps/px total over a geometric series of areas), which is
 the standard real-time wide blur (KWin's blur, ARM's bandwidth paper, §9 *Techniques*).
 
-### 4.3 Measured (prototype, this Mac, 2× Retina, 1440×900 pt window)
+### 4.3 Measured
 
-See §7.3 for the numbers taken from `zig build r22-glass -- --bench` style timing; summary in
-the table there. The reach copy dominates at small panes; the frost taps dominate at large ones.
+See §7.3. The per-pane copy + half-res blur of the reach (~0.34 ms) is the floor; frost taps
+and the 3× dispersion lookups in the bezel add ~0.1–0.5 ms on top.
 
 ### 4.4 Caching
 
@@ -168,6 +170,12 @@ the table there. The reach copy dominates at small panes; the frost taps dominat
   they merge into one union rect. Overlapping panes are separate runs so the top pane sees the
   lower one (correct optics, double cost) — cap simultaneous floating glass at 3; menus over a
   float are the realistic worst case.
+- **Trim the reach**: the prototype pane inherits R22's reach (56 pt refraction + 3σ) on top of
+  a 40 pt shadow pad. A pane's lens reaches ≤ 20 pt and its spiral ≤ 2.2σ, so a pane-specific
+  reach (≈ 20 + 2.2σ pt around the *shape*, not the shadow quad) roughly halves the copy and
+  blur area. Draw the shadow as a separate rect instance so it is not part of the glass quad.
+- **Opaque costs nothing**: the Reduce Transparency variant must be an ordinary rect, not a glass
+  instance (it still triggers the backdrop passes in the prototype).
 - **Battery / thermal**: follow Acrylic: on Low Power Mode or when the frame budget is
   exceeded for 1 s, panes fall back to the opaque look (variant 4) until the next theme change.
 
@@ -220,7 +228,7 @@ measurable.
 - **Reduce Transparency** (macOS `accessibilityDisplayShouldReduceTransparency`, CSS
   `prefers-reduced-transparency`): panes draw variant 4 — opaque surface in the pane's own
   colour, rim and shadow kept (depth survives, translucency goes). Prototype render:
-  `opaque.png`.
+  `opaque.jpg`.
 - **Increase Contrast**: a 1-pt solid border in the text colour at 40 %, veil floor raised to
   0.6.
 - **Reduce Motion** and **D36**: panes appear and move *instantly* in the default build; the
@@ -243,18 +251,63 @@ python3 -I scripts/aero_glass_shots.py --port 7497 --out <dir> --name all
 `TDAW_AERO_GLASS_FOLLOW=1` puts the first pane on the pointer (driven with MCP `ui_hover`). Unset
 (the default), nothing changes: `aero_float.config()` returns null and no instance is emitted.
 
+Cost: `TDAW_AERO_GLASS_BENCH=<file>` times the frame once each time `<file>` appears (120 offscreen
+renders of the same draw list with vs without the panes, `GpuWindow.benchList`), printed to
+stderr.
+
 ### 7.2 Renders
 
-In `docs/showcase/aero-glass/` (JPEG, from the app's offscreen frame):
-*(filled in §7.4 below)*
+All in `docs/showcase/aero-glass/`. They're JPEGs from the app's own offscreen frame: the default
+look and the real arrangement, with 8 tracks of colourful clips behind.
 
-### 7.3 Cost
+| File | What |
+|---|---|
+| `all-four.jpg` | Frost, Clear + dispersion, Aero sky, Brutal side by side over the clips |
+| `frost.jpg`, `clear.jpg`, `sky.jpg`, `brutal.jpg` | each pane alone on the pointer, close-up at 2× |
+| `opaque.jpg` | the Reduce Transparency fallback |
+| `move.gif`, `move-strip.jpg` | the Frost pane gliding across the clips (10 frames; 4 in the strip) |
 
-*(filled below)*
+### 7.3 Cost (M1 MacBook Pro, macOS 27, 2880×1800 px frame)
+
+| Panes on screen | Frame without | Frame with | Added |
+|---|---|---|---|
+| Frost (σ 14) | 2.91 ms | 3.77 ms | +0.86 ms |
+| Aero sky (σ 10, dispersion 0.10) | 2.91 | 3.80 | +0.89 |
+| Brutal (σ 6, no lens) | 2.91 | 3.60 | +0.69 |
+| Clear + dispersion (σ 1.2) | 2.91 | 3.34 | +0.43 |
+| Opaque (Reduce Transparency) | 2.91 | 3.26 | +0.34 (only the backdrop passes) |
+| All four | 2.09 | 4.90 | +2.81 |
+
+The "without" frame differs in the all-four run because no pointer hover was drawn. These are
+whole-frame offscreen timings, not GPU timestamps, so read them as relative numbers.
 
 ### 7.4 Observations
 
-*(filled below)*
+- **Frost** reads as glass *and* stays legible: the 9 pt line holds over the green hats clip and
+  the magenta vox clip. The veil only darkens where the clips are bright.
+- **Clear + dispersion** is the most "liquid": the edge lens drags the clips into the rim with a
+  thin RGB split. But the clips stay sharp behind the text, which then competes with waveforms
+  even with the veil. It's for objects (orbs, tooltips, the bubble knob), not for text panels.
+  That matches Apple's own advice for the clear variant.
+- **Aero sky** is the most Aero and the calmest. Dark text on light glass is the strongest
+  contrast of all four, and the gloss band at a quarter strength reads modern, not 2007.
+- **Brutal glass** fits the D169 default best: no lens, a hard border and a hard offset shadow.
+  It is the cheapest frosted look and the most legible light-text pane.
+- **Opaque** keeps the depth (rim + shadow), so turning transparency off doesn't flatten the UI.
+- Shadows are weak over the dark default look (dark on dark). Over the light Aero backdrop
+  they'd read; on dark themes the rim and lens carry the depth instead.
+- The moving strip shows the payoff of native glass: the lens and dispersion follow the clips
+  under the pane every frame, with no extra work.
+
+### 7.5 Problems found while rendering
+
+- **Offscreen runs hang when the display sleeps**: `vsync.zig` waits forever on the
+  CVDisplayLink semaphore, and with the display asleep no tick ever arrives, so MCP calls answer
+  "Busy". The renders here used a local, uncommitted 50 ms timeout on that wait. A real fix (a
+  timeout or the timer fallback from `vsync_timer.zig` when `--offscreen`) belongs to whoever
+  owns the window/vsync code.
+- After a hard kill, the next launch shows the D119 crash-recovery dialog. The shot script gives
+  each run a fresh `HOME`.
 
 ## 8. Fit with existing decisions
 

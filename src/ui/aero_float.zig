@@ -24,6 +24,16 @@ pub const Config = struct {
 };
 
 var cached: ?Config = null;
+var bench_frames: u32 = 0;
+
+/// TDAW_AERO_GLASS_BENCH=<file>: true once each time that file appears (checked every 30th
+/// frame; the file is deleted), so a script can time the panes after it has built its song.
+pub fn benchDue() bool {
+    const path = std.c.getenv("TDAW_AERO_GLASS_BENCH") orelse return false;
+    bench_frames += 1;
+    if (bench_frames % 30 != 0) return false;
+    return std.c.unlink(path) == 0;
+}
 
 /// The env switch, read once. null = prototype off (the default).
 pub fn config() ?Config {
@@ -110,7 +120,7 @@ pub fn emitPane(e: *draw.Emitter, v: Variant, x: f32, y: f32, w: f32, h: f32) vo
 
 /// After the frame: the configured panes over the arrangement area `arr` (points).
 pub fn emit(e: *draw.Emitter, cfg: Config, arr: draw.Rect, win_w: f32, win_h: f32, pointer: [2]f32) void {
-    const pw: f32 = 236;
+    const pw: f32 = 212;
     const ph: f32 = 196;
     if (cfg.follow and pointer[0] >= 0) {
         emitPane(e, cfg.list[0], pointer[0] - pw / 2, pointer[1] - ph / 2, pw, ph);
@@ -119,9 +129,9 @@ pub fn emit(e: *draw.Emitter, cfg: Config, arr: draw.Rect, win_w: f32, win_h: f3
     const a: draw.Rect = if (arr.w > 300 and arr.h > 200) arr else .{ .x = 0, .y = 0, .w = win_w, .h = win_h };
     const n = cfg.n;
     // a row of panes across the arrangement's lanes (skip the track headers on the left)
-    const gap: f32 = 26;
+    const gap: f32 = 14;
     const total = @as(f32, @floatFromInt(n)) * pw + @as(f32, @floatFromInt(n -| 1)) * gap;
-    var x = a.x + @max(16, (a.w - total) / 2 + 60);
+    var x = a.x + @max(10, (a.w - total) / 2 - 60);
     const y = a.y + @max(40, (a.h - ph) * 0.42);
     for (cfg.list[0..n]) |v| {
         emitPane(e, v, x, y, pw, ph);

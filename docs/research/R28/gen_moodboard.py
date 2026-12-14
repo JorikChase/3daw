@@ -291,7 +291,7 @@ footer{margin:10px 6vw 40px;color:#cfeaff;font-size:12px}
 qs = "".join(f"<li value=\"{q.split('.')[0]}\">{e(q.split('. ', 1)[1])}</li>" for q in md[md.index("## Questions for Jorik")+2:] if q[:1].isdigit())
 page = f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>R28 — Frutiger Aero moodboard for 3DAW</title><style>{CSS}</style></head>
+<title>R28 — Frutiger Aero moodboard for 3DAW</title><meta name="claude:search" content="A moodboard for a music app's interface: glossy, sky-and-water Frutiger Aero references and its modern liquid-glass successors, shown as linked source cards grouped by theme. It includes in-app renders of floating frosted, dispersive and tinted glass panels over a colourful track arrangement, a palette, CSS material studies and discussion questions. Also known as a design reference board or glassmorphism study."><style>{CSS}</style></head>
 <body><header><h1><b>Frutiger Aero</b> moodboard</h1>
 <p>R28 + R28b for 3DAW: a cleaner, more modern <b>liquid-glass</b> spin on Aero (floating, dispersive, blurry panes over the base UI; see Prototypes, Modern & liquid glass, Successor aesthetics, Glass makers now, Techniques), Alien Studio, the Specimen Greenhouse look (D164), the 3D orbs (D165) and the Aero glass (D109/D123). Every card links to the original work; nothing by other people is copied here. The only images are 3DAW's own renders and swatches and studies drawn for this board. Research: <code>docs/research/R28-frutiger-aero.md</code>.</p></header>
 <nav>{nav}</nav>
