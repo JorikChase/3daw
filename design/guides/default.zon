@@ -160,13 +160,13 @@
         },
         .{
             .target = "dialog.render.range",
-            .say = "Render Range: Time Selection renders only the selected area (Loop and Whole Song are the other choices).",
+            .say = "Render Range: Time Selection renders just the selected area.",
             .done = .{ .{ .has = .{ .id = "dialog.render.range", .text = "Time Selection" } }, .{ .click = "dialog.render.range.*" } },
             .show = .{ .{ .click = "dialog.render.range" }, .{ .click = "dialog.render.range.selection" } },
         },
         .{
             .target = "dialog.render.mode",
-            .say = "Rendered Track: Selected Tracks Only gives one file per selected track (All Individual Tracks: every track; Main: the mix).",
+            .say = "Rendered Track: Selected Tracks Only makes one file per selected track.",
             .done = .{ .{ .has = .{ .id = "dialog.render.mode", .text = "Selected Tracks Only" } }, .{ .has = .{ .id = "dialog.render.mode", .text = "All Individual Tracks" } } },
             .show = .{ .{ .click = "dialog.render.mode" }, .{ .click = "dialog.render.mode.selected" } },
         },

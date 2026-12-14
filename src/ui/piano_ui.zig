@@ -384,7 +384,7 @@ pub fn isKit(tr: *const core.Track) bool {
 
 /// D177 J1: the kit pad a key plays on `tr` (its name for the key column), if any.
 pub fn padName(tr: *const core.Track, key: u8) ?[]const u8 {
-    for (tr.pads.items) |pd| if (pd.note == key) return if (pd.name.len > 0) pd.name.slice() else null;
+    for (tr.pads.items) |*pd| if (pd.note == key) return if (pd.name.len > 0) pd.name.slice() else null; // by pointer: the name lives in the pad
     return null;
 }
 

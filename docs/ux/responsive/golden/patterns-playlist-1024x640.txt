@@ -15,4 +15,4 @@ transport.collab 632 8 56 24
 transport.settings 694 8 30 24
 transport.layouts 728 8 30 24
 transport.help 762 8 30 24
-transport.file 650 8 44 24
+transport.file 582 8 44 24

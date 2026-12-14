@@ -31,8 +31,14 @@ pub const button_w: f32 = 44;
 pub fn rect(L: Layout) Rect {
     const y = L.top.y + @round((L.top.h - 24) / 2);
     if (L.live_bar.h > 0) return .{ .x = L.top.x + L.lead + 6, .y = y, .w = button_w, .h = 24 };
-    // classic: where the status line starts, after the transport and the view-mode label
-    return .{ .x = L.top.x + vw.transportEnd(L.top.w) + 140, .y = y, .w = button_w, .h = 24 };
+    // classic: where the status line starts (after the transport), else just left of the
+    // right-hand controls; in the narrowest bar the gap between them, as "F" (D167 glyph rule)
+    const t_end = L.top.x + vw.transportEnd(L.top.w);
+    const c = @import("presence_ui.zig").collabRect(L);
+    if (t_end + 140 + button_w + 6 <= c.x) return .{ .x = t_end + 140, .y = y, .w = button_w, .h = 24 };
+    if (c.x - button_w - 6 >= t_end + 6) return .{ .x = c.x - button_w - 6, .y = y, .w = button_w, .h = 24 };
+    const w = @max(0, c.x - t_end - 8);
+    return .{ .x = t_end + 4, .y = y, .w = w, .h = 24 };
 }
 
 pub fn emitButton(v: *View, e: *draw.Emitter, L: Layout) void {
@@ -41,7 +47,7 @@ pub fn emitButton(v: *View, e: *draw.Emitter, L: Layout) void {
     const r = rect(L);
     if (L.top.h < 20 or r.w <= 0) return;
     const open = v.ctx.open and v.ctx.panel == .file;
-    v.button(e, r, "File", open, t.accent, full);
+    v.button(e, r, if (r.w >= button_w) "File" else "F", open, t.accent, full);
     v.node(.file_button, r, full);
 }
 
