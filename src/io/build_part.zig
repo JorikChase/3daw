@@ -16,5 +16,13 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     mod.addImport("patterns", c.patterns);
     c.io = mod;
     c.addTests(b, "io", mod);
+
+    // Read-only plug-in check of Live sets (docs/plugcheck.md)
+    const pmod = b.createModule(.{ .root_source_file = b.path("src/io/plugcheck_main.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
+    pmod.addImport("io", mod);
+    const pexe = b.addExecutable(.{ .name = "plugcheck", .root_module = pmod });
+    const prun = b.addRunArtifact(pexe);
+    if (b.args) |args| prun.addArgs(args);
+    b.step("plugcheck", "Read-only plug-in check of Ableton Live sets (docs/plugcheck.md)").dependOn(&prun.step);
     c.addTests(b, "patterns", c.patterns);
 }

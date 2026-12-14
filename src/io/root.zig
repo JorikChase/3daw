@@ -21,6 +21,9 @@ pub const pcm_out = @import("pcm_out.zig");
 pub const mp3 = @import("mp3.zig");
 /// D120: find missing media again (fingerprints, folder search, matching).
 pub const media_search = @import("media_search.zig");
+/// Read-only plug-in check for Live sets (docs/plugcheck.md).
+pub const plugcheck = @import("plugcheck.zig");
+pub const plugcheck_cli = @import("plugcheck_cli.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
@@ -43,4 +46,6 @@ test {
     _ = aaf;
     _ = pcm_out;
     _ = mp3;
+    _ = plugcheck;
+    _ = plugcheck_cli;
 }
