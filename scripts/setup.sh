@@ -8,10 +8,12 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
 command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh"; exit 1; }
 xcode-select -p >/dev/null 2>&1 || { echo "Run: xcode-select --install  (Command Line Tools), then re-run"; exit 1; }
-for f in zig cmake rustup; do command -v $f >/dev/null || brew install $f; done
-export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
+for f in cmake rustup; do command -v $f >/dev/null || brew install $f; done
+# 3DAW pins Zig 0.16 (0.17 changed std.Build); Homebrew's plain `zig` is now 0.17, so use the keg.
+zig version 2>/dev/null | grep -q '^0\.16' || { brew list zig@0.16 >/dev/null 2>&1 || brew install zig@0.16; }
+export PATH="$(brew --prefix zig@0.16 2>/dev/null)/bin:$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PATH"
 command -v cargo >/dev/null || rustup default stable
-zig version | grep -q '^0\.16' || { echo "Need Zig 0.16 (found $(zig version)); try: brew upgrade zig"; exit 1; }
+zig version | grep -q '^0\.16' || { echo "Need Zig 0.16 (found $(zig version)); try: brew install zig@0.16"; exit 1; }
 git pull --ff-only || echo "(could not pull; building the current checkout)"
 sh src/ui/fetch-deps.sh
 sh src/plugins/fetch-deps.sh
