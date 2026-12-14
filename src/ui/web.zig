@@ -14,7 +14,7 @@ pub const layout = @import("layout/kit.zig");
 pub const panels = @import("layout/panels.zig");
 pub const text = @import("text.zig");
 /// The renderer's one shader (src/ui/ui.wgsl); the browser compiles the same source.
-pub const wgsl = @embedFile("ui.wgsl");
+pub const wgsl = @embedFile("ui.wgsl") ++ @embedFile("aero_pane.wgsl"); // + R28b prototype panes
 /// R22 Liquid Glass: the backdrop passes (blit, blur) and the measured profile LUT.
 pub const glass_wgsl = @embedFile("glass.wgsl");
 pub const glass_lut = @import("glass_lut.zig");

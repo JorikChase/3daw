@@ -345,6 +345,18 @@ const GpuWindow = struct {
             w.view.anim.os_reduce = objc.reduceMotion();
         }
         const reqs = w.view.update(p, status, presence);
+        if (@import("aero_float.zig").config()) |cfg| { // R28b prototype: TDAW_AERO_GLASS only
+            const n0 = w.view.n_instances;
+            var e = w.view.emitter(w.view.instances[n0..]);
+            @import("aero_float.zig").emit(&e, cfg, w.view.layout().arr, sz.w, sz.h, w.view.pointer);
+            w.view.n_instances += e.n;
+            if (@import("aero_float.zig").benchDue()) { // TDAW_AERO_GLASS_BENCH: GPU ms with vs without the panes
+                const pl = w.view.plot.slice();
+                const with = w.benchList(w.view.drawList(), pl, 120);
+                const without = w.benchList(w.view.instances[0..n0], pl, 120);
+                std.debug.print("R28b bench: {d:.3} ms with panes, {d:.3} ms without ({d} px)\n", .{ with, without, w.gpu.width });
+            }
+        }
         objc.setCursor(w.view.cursor());
         w.auxAfter();
         const t1 = gpu_mod.nowNs();

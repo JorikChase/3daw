@@ -801,7 +801,10 @@ fn glassFrag(in: VOut) -> vec4f {
   if (kd == 10u) { return plotFrag(in); }
   if (kd == 11u) { return arcFrag(in); }
   if (kd == 12u) { return orbFrag(in); }
-  if (kd == 14u) { return glassFrag(in); }
+  if (kd == 14u) {
+    if ((in.kind & 0x1000000u) != 0u) { return paneFrag(in); } // R28b prototype panes (aero_pane.wgsl)
+    return glassFrag(in);
+  }
   if (kd == 13u) { return isoFrag(in); }
   if (in.kind == 6u) { // right-pointing triangle filling the rect (play icon)
     let q = in.local / (in.halfsz * 2.0) + vec2f(0.5); // 0..1
