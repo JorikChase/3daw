@@ -87,7 +87,7 @@ const Server = struct {
 
     fn handle(s: *Server, tag: u8, data: []const u8) !void {
         const fd = 3;
-        if (tag < 1 or tag > @intFromEnum(sandbox.Op.set_editor_size)) return sandbox.sendMsg(fd, 1, "bad op");
+        if (tag < 1 or tag > @intFromEnum(sandbox.Op.get_param)) return sandbox.sendMsg(fd, 1, "bad op");
         const op: sandbox.Op = @enumFromInt(tag);
         switch (op) {
             .load => {
@@ -98,6 +98,7 @@ const Server = struct {
                     return sandbox.sendMsg(fd, 1, @errorName(e));
                 };
                 s.inst = inst;
+                if (background) plugins.editor.backgroundOnly(); // again: the plug-in may have made NSApp
                 const h = s.shm.hdr();
                 h.n_in = inst.n_in;
                 h.n_out = inst.n_out;
@@ -130,6 +131,7 @@ const Server = struct {
             .has_editor => try sandbox.sendMsg(fd, 0, if (s.inst != null and s.inst.?.hasEditor()) "1" else "0"),
             .open_editor => {
                 const inst = s.inst orelse return sandbox.sendMsg(fd, 1, "not loaded");
+                if (background) return sandbox.sendMsg(fd, 1, "editor disabled (background child)");
                 plugins.editor.ensureApp(true);
                 inst.openEditor() catch |e| return sandbox.sendMsg(fd, 1, @errorName(e));
                 try sandbox.sendMsg(fd, 0, "");
@@ -164,13 +166,35 @@ const Server = struct {
                 std.mem.writeInt(u32, b[4..8], sz[1], .little);
                 try sandbox.sendMsg(fd, 0, &b);
             },
+            .set_param_now => {
+                const inst = s.inst orelse return sandbox.sendMsg(fd, 1, "not loaded");
+                if (data.len < 12) return sandbox.sendMsg(fd, 1, "bad args");
+                const id = std.mem.readInt(u32, data[0..4], .little);
+                const v: f64 = @bitCast(std.mem.readInt(u64, data[4..12], .little));
+                if (!inst.setParamNow(id, v)) return sandbox.sendMsg(fd, 1, "no such parameter");
+                try sandbox.sendMsg(fd, 0, "");
+            },
+            .get_param => {
+                const inst = s.inst orelse return sandbox.sendMsg(fd, 1, "not loaded");
+                if (data.len < 4) return sandbox.sendMsg(fd, 1, "bad args");
+                const v = inst.getParamNow(std.mem.readInt(u32, data[0..4], .little)) orelse return sandbox.sendMsg(fd, 1, "no such parameter");
+                var b: [8]u8 = undefined;
+                std.mem.writeInt(u64, &b, @bitCast(v), .little);
+                try sandbox.sendMsg(fd, 0, &b);
+            },
             .quit => return error.Quit,
         }
     }
 };
 
+/// TDAW_PLUGHOST_BACKGROUND=1 (plugharvest / plugspec): the child may never come to the front
+/// or open an editor, so a plug-in's dialog cannot take focus from the user.
+var background = false;
+
 fn serve(shm_name: []const u8, sem_name: []const u8, size: usize) void {
     const gpa = std.heap.c_allocator;
+    if (sys.getenv("TDAW_PLUGHOST_BACKGROUND")) |e| background = e[0] == '1';
+    if (background) plugins.editor.backgroundOnly();
     var nb: [64]u8 = undefined;
     const sz = std.fmt.bufPrintZ(&nb, "{s}", .{shm_name}) catch return;
     const fd = sys.shm_open(sz.ptr, sys.O_RDWR);

@@ -52,6 +52,8 @@ pub const Param = struct {
     plain_min: f64 = 0,
     plain_max: f64 = 1,
     automatable: bool = true,
+    /// The plug-in's unit label ("dB", "Hz") where the format has one (VST3 / AU); else "".
+    units: []const u8 = "",
 };
 
 /// A parameter change at a sample offset inside the block given to `Instance.processEvents`.

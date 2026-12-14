@@ -102,6 +102,9 @@ plug-in. In the second case, installing the VST3 covers the VST2 uses too.
 
 ## Restoring a state
 
+To read every parameter out of these states with the installed plug-ins (on the Mac that has them), see
+[m3-harvest.md](m3-harvest.md) (`plugharvest`).
+
 No restore tool exists yet. The ways back:
 
 1. **Live, same plug-in reinstalled.** The set still holds the state, so nothing is needed.

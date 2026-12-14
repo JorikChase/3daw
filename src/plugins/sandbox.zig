@@ -123,7 +123,7 @@ pub fn ringPop(h: *Header) ?Item {
 }
 
 // ------------------------------------------------------------------ control protocol
-pub const Op = enum(u8) { load = 1, get_state, set_state, params, open_editor, close_editor, quit, has_editor, value_to_text, text_to_value, set_editor_size };
+pub const Op = enum(u8) { load = 1, get_state, set_state, params, open_editor, close_editor, quit, has_editor, value_to_text, text_to_value, set_editor_size, set_param_now, get_param };
 
 pub fn sendMsg(fd: c_int, tag: u8, payload: []const u8) !void {
     var h: [5]u8 = undefined;

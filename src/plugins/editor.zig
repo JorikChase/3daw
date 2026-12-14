@@ -13,6 +13,8 @@ const impl = switch (builtin.os.tag) {
 pub const Window = impl.Window;
 pub const View = impl.View;
 pub const ensureApp = impl.ensureApp;
+/// This process may never become the active app (no Dock icon, no focus): plugharvest children.
+pub const backgroundOnly = impl.backgroundOnly;
 pub const pumpEvents = impl.pumpEvents;
 pub const firstSubviewSize = impl.firstSubviewSize;
 pub const windowContentSize = impl.windowContentSize;

@@ -198,6 +198,64 @@ pub const Instance = struct {
         return self.queue.push(id, std.math.clamp(value, 0, 1));
     }
 
+    /// Main thread, with no audio running (plugharvest / plugspec): set one parameter now
+    /// through the format's public API, so a following `getState` sees it. False if no such id.
+    pub fn setParamNow(self: *Instance, id: u32, value: f64) bool {
+        self.edited = true;
+        const enter = Enter.begin(self.mark());
+        defer enter.end();
+        const v = std.math.clamp(value, 0, 1);
+        switch (self.backend) {
+            .juce => |b| return b.setParamNow(id, v),
+            .clap => |b| {
+                if (!self.queue.push(id, v)) return false;
+                _ = b.idle(&self.queue); // params.flush: no process call is running
+                return true;
+            },
+            .sandbox => |b| {
+                var req: [12]u8 = undefined;
+                std.mem.writeInt(u32, req[0..4], id, .little);
+                std.mem.writeInt(u64, req[4..12], @bitCast(v), .little);
+                const r = b.request(.set_param_now, &req, 10_000) catch return false;
+                self.gpa.free(r);
+                return true;
+            },
+        }
+    }
+
+    /// Main thread: one parameter's current normalised value (null: no such id, or the
+    /// sandboxed child is gone).
+    pub fn getParamNow(self: *Instance, id: u32) ?f64 {
+        const enter = Enter.begin(self.mark());
+        defer enter.end();
+        switch (self.backend) {
+            .juce => |b| return b.getParamNow(id),
+            .clap => |b| {
+                var arena = std.heap.ArenaAllocator.init(self.gpa);
+                defer arena.deinit();
+                const ps = b.params(arena.allocator()) catch return null;
+                for (ps) |q| if (q.id == id) return q.value;
+                return null;
+            },
+            .sandbox => |b| {
+                var req: [4]u8 = undefined;
+                std.mem.writeInt(u32, &req, id, .little);
+                const r = b.request(.get_param, &req, 10_000) catch return null;
+                defer self.gpa.free(r);
+                if (r.len != 8) return null;
+                return @bitCast(std.mem.readInt(u64, r[0..8], .little));
+            },
+        }
+    }
+
+    /// Sandboxed only: the child's process id (to watch it for windows, or put it down).
+    pub fn childPid(self: *const Instance) ?c_int {
+        return switch (self.backend) {
+            .sandbox => |b| b.pid,
+            else => null,
+        };
+    }
+
     /// Main thread: edits made in the plugin's own editor since the last call (D51 capture), in
     /// order: begin / change / end, values normalised. Works in process and sandboxed.
     pub fn drainTouches(self: *Instance, out: []T.ParamTouch) usize {
