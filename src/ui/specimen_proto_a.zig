@@ -671,7 +671,7 @@ fn learn(c: *const Ctx) void {
     var ys: [256]f32 = undefined;
     for (&ys, wv) |*y, w| y.* = 0.5 - w * 0.45;
     prim.plot(c.e, c1, &ys, lime, .{ .width = 1, .glow = 2 }, c.r);
-    P.text(c, .micro, "pluck_take3.wav  ·  1.2 s  ·  48 kHz", c1.x, c1.y + c1.h + 16, ink);
+    P.text(c, .micro, P.learnedName(c), c1.x, c1.y + c1.h + 16, ink);
     chip(c, rect(c1.x, c1.y + c1.h + 28, 70, 22), if (c.v.lab.play.poured) "Dropped" else "Drop", c.v.lab.play.poured, lime);
     P.hot(c, P.Id.sample, rect(c1.x, c1.y + c1.h + 28, 70, 22));
     chip(c, rect(c1.x + 76, c1.y + c1.h + 28, 70, 22), "Record", false, hex("#ff4f4f"));

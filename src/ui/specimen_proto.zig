@@ -51,6 +51,7 @@ pub fn lookOf(p: u8) usize {
 
 /// Reads `TDAW_SPECIMEN_PROTO` ("A1" … "C6"; a bare digit means Athanor) once.
 pub fn fromEnv() u8 {
+    if (comptime @import("builtin").target.cpu.arch.isWasm()) return 0; // no environment on the web
     const raw = std.c.getenv("TDAW_SPECIMEN_PROTO") orelse return 0;
     const s = std.mem.span(raw);
     if (s.len == 0) return 0;
@@ -73,6 +74,7 @@ pub fn fromEnv() u8 {
 /// Clickable ids (the low byte of the `.proto` Lab hit code).
 pub const Id = struct {
     pub const look0: u8 = 248; // 248..250: the look
+    pub const classic: u8 = 251; // back to the classic Lab
     pub const vial0: u8 = 8; // 8..19: select gene k
     pub const seal0: u8 = 20; // 20..31: toggle the (prototype) seal on gene k
     pub const route0: u8 = 32; // 32..151: route cell src * 12 + gene
@@ -92,15 +94,23 @@ pub const Id = struct {
     pub const note0: u8 = 192; // 192..203: a branch / note medallion
     pub const src0: u8 = 210; // 210..219: select a source row
 };
-pub const n_src = 10;
-pub const src_names = [_][]const u8{ "Star I", "Star II", "Velocity", "Key", "Pressure", "Mod wheel", "Env follow", "Learned", "Per-note dice", "Branch dist" };
+/// The route sources (core.fx.route_sources without "Off"): source s = route source s + 1.
+pub const n_src = core.fx.route_sources.len - 1;
+pub const src_names = core.fx.route_sources[1..];
 
 pub const Play = struct {
     gene: u8 = 7,
     seals: u16 = 0,
     seals_init: bool = false,
     /// Routes: bit g of `routes[s]` = source s feeds gene g.
-    routes: [n_src]u16 = .{ 1 << 10, 1 << 7, (1 << 7) | (1 << 1), 1 << 5, 1 << 11, 0, 1 << 8, 1 << 0, 1 << 3, 0 },
+    /// Derived each frame from the device's route params (bit g of `routes[s]`).
+    routes: [n_src]u16 = @splat(0),
+    /// D164 phase 2: what was learned (the target genes) and from which sample.
+    target: G.Dna = @splat(0.5),
+    learn_name: [48]u8 = undefined,
+    learn_len: u8 = 0,
+    /// The key of the current press (one undo step per click).
+    key: u64 = 0,
     src: u8 = 2,
     route_gene: u8 = 7,
     /// The brew: a path on the map (map units 0..1), the last point is the brew now.
@@ -467,8 +477,10 @@ pub const strip_h: f32 = 28;
 
 /// Screen chip `k` (0..5), or look chip `n_screen + l`.
 pub fn chipRect(r: Rect, k: usize) Rect {
-    if (k >= n_screen) return .{ .x = r.x + 150 + fi(k - n_screen) * 104, .y = r.y + 5, .w = 98, .h = 18 };
-    return .{ .x = r.x + 150 + 3 * 104 + 14 + fi(k) * 98, .y = r.y + 5, .w = 92, .h = 18 };
+    // the chips share what the area has (3 looks + 6 screens), at most 104 pt each
+    const step = std.math.clamp((r.w - 160 - 14) / 9, 52, 104);
+    if (k >= n_screen) return .{ .x = r.x + 150 + fi(k - n_screen) * step, .y = r.y + 5, .w = step - 6, .h = 18 };
+    return .{ .x = r.x + 150 + 3 * step + 14 + fi(k) * step, .y = r.y + 5, .w = step - 6, .h = 18 };
 }
 
 /// A clickable prototype node (recorded for the MCP tree).
@@ -482,7 +494,14 @@ fn drawStrip(c: *const Ctx, full: Rect, cur: u8) void {
     const e = c.e;
     e.rect(.{ .x = full.x, .y = full.y, .w = full.w, .h = strip_h }, hex("#120c09"), 0, full);
     e.rect(.{ .x = full.x, .y = full.y + strip_h - 1, .w = full.w, .h = 1 }, hex("#5a3f2a"), 0, full);
-    e.text(.xs_medium, "SPECIMEN STUDY 1b", full.x + 10, full.y + 18, hex("#f0d9a8"), full);
+    const cl: Rect = .{ .x = full.x + 8, .y = full.y + 5, .w = 66, .h = 18 };
+    e.rect(cl, hex("#1d1510"), 9, full);
+    prim.shape(e, cl, alpha(hex("#a8907a"), 120), .{ .corner = @splat(.round), .size = @splat(9), .stroke = 1 }, full);
+    e.text(.micro, "< Classic", cl.x + 10, cl.y + 12.5, hex("#d8c19a"), full);
+    c.v.node(.{ .lab = c.code(Id.classic) }, cl, full);
+    c.v.lab.play.nodes[Id.classic] = cl;
+    c.v.lab.play.live[Id.classic] = true;
+    e.text(.xs_medium, "SPECIMEN", full.x + 82, full.y + 18, hex("#f0d9a8"), full);
     for (0..n_look) |l| {
         const cr = chipRect(full, n_screen + l);
         const on = l == lookOf(cur);
@@ -507,46 +526,181 @@ fn drawStrip(c: *const Ctx, full: Rect, cur: u8) void {
         c.v.lab.play.nodes[k] = cr;
         c.v.lab.play.live[k] = true;
     }
-    const note = "clickable prototype  ·  real genome, branches and coupling of this Specimen";
-    e.text(.micro, note, full.x + full.w - e.measure(.micro, note) - 10, full.y + 17, hex("#8a7360"), full);
+    const note = "edits the Specimen itself  ·  one undo step per click";
+    const last = chipRect(full, n_screen - 1);
+    if (full.x + full.w - e.measure(.micro, note) - 10 > last.x + last.w + 12) e.text(.micro, note, full.x + full.w - e.measure(.micro, note) - 10, full.y + 17, hex("#8a7360"), full);
 }
 
-/// A press on prototype node `id`: returns the new `proto` (screen) value.
-pub fn press(v: *View, cur: u8, id: u8, dev: ?*const core.Device) u8 {
+/// D164 phase 2: the route bitmasks the device holds (a slot with a source and a depth).
+pub fn routesOf(fx: *const [core.fx.max_params]f32) [n_src]u16 {
+    var o: [n_src]u16 = @splat(0);
+    for (0..S.n_routes) |k| {
+        const r = G.routeOf(fx, k);
+        if (r.src == .off or r.depth == 0) continue;
+        o[@intFromEnum(r.src) - 1] |= @as(u16, 1) << @intCast(r.gene);
+    }
+    return o;
+}
+
+fn setP(v: *View, dev: core.Id, param: usize, value: f32, key: u64) void {
+    v.edit(.{ .set_fx_param = .{ .device = dev, .param = @intCast(param), .value = value } }, key);
+}
+fn label(v: *View, key: u64, l: []const u8) void {
+    v.req(.{ .label_step = .{ .key = key, .label = l } });
+}
+
+/// What learning a sample's analysis gives (D164 phase 2): the 12 genes, normalised 0..1. A pure
+/// heuristic fit from the sample's summary (crest and transients -> attack, length -> decay,
+/// spectral centroid -> tone and cutoff, the top bands -> noise and its colour, the upper mids ->
+/// FM bite). Deterministic: the same sample always learns the same genome.
+pub fn fitFromStats(st: @import("aero_ui.zig").MediaStats) G.Dna {
+    var o: G.Dna = @splat(0.5);
+    const crest = st.peak / @max(0.02, st.rms);
+    const percussive = st.transients > 0 and crest > 2.2;
+    o[0] = if (percussive) std.math.clamp(0.22 - 0.03 * crest, 0.02, 0.3) else std.math.clamp(0.35 + 0.12 * (3 - crest), 0.3, 0.85);
+    o[1] = std.math.clamp(0.35 + 0.22 * std.math.log2(@max(0.05, st.seconds) + 0.5), 0.05, 0.95);
+    o[2] = 0.5;
+    o[3] = 0.5;
+    o[4] = std.math.clamp(0.05 + 0.1 * (1 - crest / 6), 0, 0.3);
+    o[5] = std.math.clamp(0.15 + 0.8 * st.centroid, 0, 1);
+    o[6] = 0.3;
+    o[7] = std.math.clamp((st.bands[4] + st.bands[5]) * 2.2, 0, 1);
+    const top = st.bands[6] + st.bands[7];
+    o[8] = std.math.clamp(top * 3, 0, 1);
+    o[9] = if (top > 1e-4) std.math.clamp(st.bands[7] / top, 0, 1) else 0.5;
+    o[10] = std.math.clamp(0.1 + 0.85 * st.centroid, 0, 1);
+    o[11] = std.math.clamp(0.15 + 0.3 * st.bands[3], 0, 0.6);
+    return o;
+}
+
+/// The sample the Lab learns from: the selected audio clip's, else the project's first.
+fn learnSource(v: *const View) ?struct { media: core.MediaId, name: []const u8 } {
+    const p = v.project orelse return null;
+    if (v.sel_clip) |cid| if (p.findClip(cid)) |loc| {
+        const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+        return .{ .media = c.media, .name = c.name.slice() };
+    };
+    for (p.tracks.items) |*t| for (t.clips.items) |*c| return .{ .media = c.media, .name = c.name.slice() };
+    return null;
+}
+
+/// Move the DNA edits so the genes reach `want` by `amount` (0..1); locked genes stay put. All in
+/// one undo step (`key`).
+fn steer(v: *View, d: *const core.Device, want: *const G.Dna, amount: f32, key: u64) void {
+    const cur = G.toDna(&G.genomeOf(&d.fx, 0));
+    const locks = G.locksOf(&d.fx);
+    for (0..G.n_dna) |k| {
+        if (G.locked(locks, k) or k == G.tone) continue;
+        const e = d.fx[S.dna0 + k];
+        const ne = std.math.clamp(e + (want[k] - cur[k]) * amount, -1, 1);
+        if (ne != e) setP(v, d.id, S.dna0 + k, ne, key);
+    }
+}
+
+/// A press on prototype node `id` (`key` = this click's undo key): returns the new `proto`.
+/// D164 phase 2: locks, routes, herbs, stirring, learning and bottling edit the device (one undo
+/// step each); selection, the map path and the rack stay view state.
+pub fn press(v: *View, cur: u8, id: u8, dev: ?*const core.Device, key: u64) u8 {
     const pl = &v.lab.play;
+    pl.key = key;
     switch (id) {
-        0...7 => return encode(lookOf(cur), id),
-        Id.look0...Id.look0 + 2 => return encode(id - Id.look0, screenOf(cur)),
+        0...7 => return if (cur == 0) encode(0, id) else encode(lookOf(cur), id),
+        Id.look0...Id.look0 + 2 => return encode(id - Id.look0, if (cur == 0) 0 else screenOf(cur)),
+        Id.classic => return 0,
         Id.vial0...Id.vial0 + 11 => pl.gene = id - Id.vial0,
-        Id.seal0...Id.seal0 + 11 => pl.seals ^= @as(u16, 1) << @intCast(id - Id.seal0),
-        Id.route0...Id.route0 + n_src * 12 - 1 => {
-            const k = id - Id.route0;
-            const s: usize = k / 12;
-            const g: u4 = @intCast(k % 12);
-            pl.routes[s] ^= @as(u16, 1) << g;
-            pl.src = @intCast(s);
-            pl.route_gene = g;
-        },
+        Id.note0...Id.note0 + 11 => pl.note = id - Id.note0,
         Id.src0...Id.src0 + n_src - 1 => pl.src = id - Id.src0,
-        Id.herb0...Id.herb0 + 11 => if (dev) |d| brewAdd(pl, d, id - Id.herb0),
-        Id.sample => pl.poured = true,
         Id.grind => pl.grind = (pl.grind + 1) % 4,
-        Id.stir => if (dev) |d| brewStir(pl, d),
-        Id.bottle => if (pl.n_path > 0 and pl.bottles < 8) {
-            pl.bottle_at[pl.bottles] = pl.path[pl.n_path - 1];
-            pl.bottles += 1;
-            pl.pick = pl.bottles - 1;
-        },
-        Id.empty => {
-            pl.n_path = 0;
-            pl.poured = false;
-        },
         Id.bottle0...Id.bottle0 + 7 => pl.pick = id - Id.bottle0,
         Id.slot0...Id.slot0 + 15, Id.page0...Id.page0 + 2, Id.ract0...Id.ract0 + 6 => rackPress(pl, id),
         Id.jalt0...Id.jalt0 + 2 => pl.jalt = id - Id.jalt0,
         Id.next => pl.step = @min(5, pl.step + 1),
         Id.prev => pl.step -|= 1,
-        Id.note0...Id.note0 + 11 => pl.note = id - Id.note0,
+        else => {},
+    }
+    const d = dev orelse return cur;
+    switch (id) {
+        Id.seal0...Id.seal0 + 11 => {
+            const k: u5 = @intCast(id - Id.seal0);
+            setP(v, d.id, S.locks, @floatFromInt(G.locksOf(&d.fx) ^ (@as(u32, 1) << k)), key);
+        },
+        Id.route0...Id.route0 + n_src * 12 - 1 => {
+            const k = id - Id.route0;
+            const src: usize = k / 12;
+            const g: usize = k % 12;
+            pl.src = @intCast(src);
+            pl.route_gene = @intCast(g);
+            // remove the route if it is there, else lay it in the first free slot (depth +50 %)
+            var free: ?usize = null;
+            for (0..S.n_routes) |r| {
+                const ro = G.routeOf(&d.fx, r);
+                const off = ro.src == .off or ro.depth == 0;
+                if (!off and @intFromEnum(ro.src) == src + 1 and ro.gene == g) {
+                    setP(v, d.id, S.route(r, S.route_src), 0, key);
+                    setP(v, d.id, S.route(r, S.route_depth), 0, key);
+                    label(v, key, "remove_route");
+                    return cur;
+                }
+                if (off and free == null) free = r;
+            }
+            if (free) |r| {
+                setP(v, d.id, S.route(r, S.route_src), @floatFromInt(src + 1), key);
+                setP(v, d.id, S.route(r, S.route_gene), @floatFromInt(g), key);
+                setP(v, d.id, S.route(r, S.route_depth), 0.5, key);
+                label(v, key, "add_route");
+            }
+        },
+        Id.herb0...Id.herb0 + 11 => {
+            // a herb pushes the genome along its branch's direction, as far as the grind says
+            const b = id - Id.herb0;
+            const dirs = G.branchDirs(@intFromFloat(@round(d.fx[S.seed_a])));
+            const locks = G.locksOf(&d.fx);
+            const amt = grindAmount(pl) * 0.35;
+            for (0..G.n_dna) |k| {
+                if (G.locked(locks, k) or k == G.tone) continue;
+                const e = d.fx[S.dna0 + k];
+                const ne = std.math.clamp(e + dirs[b][k] * amt, -1, 1);
+                if (ne != e) setP(v, d.id, S.dna0 + k, ne, key);
+            }
+            label(v, key, "brew_herb");
+            brewAdd(pl, d, b);
+        },
+        Id.sample => {
+            const src = learnSource(v) orelse return cur;
+            const st = v.aero.media.get(src.media) orelse return cur;
+            pl.target = fitFromStats(st);
+            const n = @min(src.name.len, pl.learn_name.len);
+            @memcpy(pl.learn_name[0..n], src.name[0..n]);
+            pl.learn_len = @intCast(n);
+            pl.poured = true;
+            // Observatory and Greenhouse learn in one go; Athanor pours, then you stir toward it
+            if (cur == 0 or lookOf(cur) != 2) {
+                steer(v, d, &pl.target, 1, key);
+                label(v, key, "learn_specimen");
+            }
+        },
+        Id.stir => if (pl.poured) {
+            steer(v, d, &pl.target, 0.45, key);
+            label(v, key, "brew_stir");
+            brewStir(pl, d);
+        },
+        Id.empty => {
+            for (0..G.n_dna) |k| if (d.fx[S.dna0 + k] != 0) setP(v, d.id, S.dna0 + k, 0, key);
+            label(v, key, "brew_empty");
+            pl.n_path = 0;
+        },
+        Id.bottle => {
+            // a bottle is a snapshot slot (the first free one)
+            for (d.slots, 0..) |sl, i| if (!sl.used) {
+                v.edit(.{ .specimen_slot = .{ .device = d.id, .slot = @intCast(i), .op = .store } }, key);
+                if (pl.bottles < pl.bottle_at.len) {
+                    pl.bottle_at[pl.bottles] = mapPos(&G.toDna(&G.genomeOf(&d.fx, 0)));
+                    pl.bottles += 1;
+                    pl.pick = pl.bottles - 1;
+                }
+                break;
+            };
+        },
         else => {},
     }
     return cur;
@@ -610,7 +764,8 @@ pub fn brewStir(pl: *Play, d: *const core.Device) void {
     brewStart(pl, d);
     if (pl.n_path >= pl.path.len or !pl.poured) return;
     const last = pl.path[pl.n_path - 1];
-    pl.path[pl.n_path] = .{ last[0] + (target[0] - last[0]) * 0.45, last[1] + (target[1] - last[1]) * 0.45 };
+    const t = mapPos(&pl.target);
+    pl.path[pl.n_path] = .{ last[0] + (t[0] - last[0]) * 0.45, last[1] + (t[1] - last[1]) * 0.45 };
     pl.n_path += 1;
 }
 
@@ -620,10 +775,9 @@ pub fn draw_(v: *View, e: *E, p: *const core.Project, dev: *const core.Device, r
     v.lab.play.live = @splat(false);
     var c = ctxOf(v, e, p, dev, body, 0);
     c.code = code;
-    if (!v.lab.play.seals_init) {
-        v.lab.play.seals_init = true;
-        v.lab.play.seals = @intCast(G.locksOf(&dev.fx));
-    }
+    // D164 phase 2: locks and routes are the device's (undo, automation, save, collab)
+    v.lab.play.seals = @intCast(G.locksOf(&dev.fx));
+    v.lab.play.routes = routesOf(&dev.fx);
     switch (lookOf(cur)) {
         0 => @import("specimen_proto_a.zig").screen(&c, screenOf(cur)),
         1 => @import("specimen_proto_b.zig").screen(&c, screenOf(cur)),
@@ -637,6 +791,7 @@ pub fn nodeName(id: u8) []const u8 {
     return switch (id) {
         0...7 => if (id < n_screen) screens[id] else "screen",
         Id.look0...Id.look0 + 2 => looks[id - Id.look0],
+        Id.classic => "Classic Lab",
         Id.vial0...Id.vial0 + 11 => "Gene vial",
         Id.seal0...Id.seal0 + 11 => "Seal (lock)",
         Id.route0...Id.route0 + n_src * 12 - 1 => "Route",
@@ -732,11 +887,11 @@ pub fn paper(c: *const Ctx, r: Rect, col: Rgba, rad: f32) void {
 /// A rune: 3-5 ink strokes on a 3x3 grid, chosen by `seed` (original glyphs, not a script).
 pub fn rune(c: *const Ctx, cx: f32, cy: f32, sz: f32, w: f32, col: Rgba, seed: u64) void {
     var h = hash(seed *% 0x5851F42D +% 0x7E1);
-    const n = 3 + h % 3;
-    var last: u64 = 4;
+    const n: usize = @intCast(3 + h % 3);
+    var last: usize = 4;
     for (0..n) |i| {
-        h = hash(h + i);
-        const nxt = h % 9;
+        h = hash(h +% i);
+        const nxt: usize = @intCast(h % 9);
         const a = [2]f32{ cx + (fi(last % 3) - 1) * sz * 0.5, cy + (fi(last / 3) - 1) * sz * 0.6 };
         const b = [2]f32{ cx + (fi(nxt % 3) - 1) * sz * 0.5, cy + (fi(nxt / 3) - 1) * sz * 0.6 };
         if (nxt != last) ink(c, a, b, w, col, h);
@@ -1033,11 +1188,13 @@ test "D164 prototype: the brew walks the real branch directions and stays on the
     for (pl.path[0..pl.n_path]) |q| try std.testing.expect(q[0] >= 0 and q[0] <= 1 and q[1] >= 0 and q[1] <= 1);
     try std.testing.expect(pl.path[1][0] != pl.path[0][0] or pl.path[1][1] != pl.path[0][1]);
     pl.poured = true;
+    pl.target = @splat(0.9);
+    const t = mapPos(&pl.target);
     const before = pl.path[pl.n_path - 1];
     brewStir(&pl, &d);
     const after = pl.path[pl.n_path - 1];
-    const d0 = @abs(before[0] - target[0]) + @abs(before[1] - target[1]);
-    const d1 = @abs(after[0] - target[0]) + @abs(after[1] - target[1]);
+    const d0 = @abs(before[0] - t[0]) + @abs(before[1] - t[1]);
+    const d1 = @abs(after[0] - t[0]) + @abs(after[1] - t[1]);
     try std.testing.expect(d1 < d0);
 }
 
@@ -1332,6 +1489,28 @@ pub fn stepButtons(c: *const Ctx, x: f32, y: f32, col: Rgba, txt: Rgba) void {
 }
 
 /// The prototype's lock state for gene `k` (starts as the device's locks; seals toggle it).
+/// The learned sample's name, or a hint when nothing was learned yet.
+pub fn learnedName(c: *const Ctx) []const u8 {
+    const pl = &c.v.lab.play;
+    return if (pl.poured and pl.learn_len > 0) pl.learn_name[0..pl.learn_len] else "select an audio clip, then Drop";
+}
+
 pub fn sealedK(c: *const Ctx, k: usize) bool {
-    return (c.v.lab.play.seals >> @intCast(k)) & 1 != 0;
+    return G.locked(c.locks, k);
+}
+
+test "D164 phase 2: learning is deterministic and reads the sample (a bright pluck vs a dark pad)" {
+    const MS = @import("aero_ui.zig").MediaStats;
+    var pluck: MS = .{ .valid = true, .peak = 0.9, .rms = 0.2, .centroid = 0.75, .transients = 3, .seconds = 0.6 };
+    pluck.bands = .{ 0.05, 0.08, 0.1, 0.12, 0.15, 0.15, 0.2, 0.15 };
+    var pad: MS = .{ .valid = true, .peak = 0.5, .rms = 0.4, .centroid = 0.25, .transients = 0, .seconds = 6 };
+    pad.bands = .{ 0.3, 0.25, 0.2, 0.1, 0.06, 0.04, 0.03, 0.02 };
+    const a = fitFromStats(pluck);
+    const b = fitFromStats(pad);
+    try std.testing.expectEqualSlices(f32, &a, &fitFromStats(pluck));
+    try std.testing.expect(a[0] < b[0]); // the pluck attacks faster
+    try std.testing.expect(a[1] < b[1]); // the pad rings longer
+    try std.testing.expect(a[10] > b[10] and a[5] > b[5]); // the pluck is brighter
+    try std.testing.expect(a[8] > b[8]); // and breathier
+    for (a) |x| try std.testing.expect(x >= 0 and x <= 1);
 }

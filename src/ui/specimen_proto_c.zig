@@ -443,10 +443,11 @@ fn network(c: *const Ctx) void {
     };
     var sp: [P.n_src][2]f32 = undefined;
     for (0..P.n_src) |s| {
-        const left = s < 5;
-        const i = if (left) s else s - 5;
+        const half = P.n_src / 2;
+        const left = s < half;
+        const i = if (left) s else s - half;
         const x = if (left) r.x + 70 else cx + R0 + 72;
-        const y = r.y + 92 + fi(i) * ((r.h - 120) / 5);
+        const y = r.y + 92 + fi(i) * ((r.h - 120) / fi(P.n_src / 2));
         sp[s] = .{ x, y + 40 };
     }
     for (0..P.n_src) |s| {
@@ -555,7 +556,7 @@ fn brew(c: *const Ctx) void {
     // ---- the herb shelf: the sample jar + 12 herbs (the branch directions)
     const H = rect(r.x + 24, top, r.w * 0.44, th);
     sheet(c, H, "Ingredients");
-    P.vial(c, H.x + 56, H.y + 50, 52, th - 92, .{ .level = 0.8, .col = hex("#c9a04a"), .kind = .strain, .seed = 7, .label = "pluck_take3", .selected = pl.poured });
+    P.vial(c, H.x + 56, H.y + 50, 52, th - 92, .{ .level = 0.8, .col = hex("#c9a04a"), .kind = .strain, .seed = 7, .label = if (pl.poured) P.learnedName(c) else "sample", .selected = pl.poured });
     button(c, rect(H.x + 16, H.y + H.h - 32, 82, 22), if (pl.poured) "poured in" else "Pour in", pl.poured, gold, Id.sample);
     var wv: [96]f32 = undefined;
     P.sampleWave(42, &wv);
@@ -685,14 +686,14 @@ fn mapView(c: *const Ctx, m: Rect) void {
     P.dot(c, now_p[0], now_p[1], 3, inkC);
     P.text(c, .micro, "as bred", now_p[0] + 8, now_p[1] - 6, faded);
     if (pl.poured) {
-        const t = toS(a, P.target);
+        const t = toS(a, P.mapPos(&pl.target));
         for (0..12) |i| {
             const ang = fi(i) / 12 * std.math.tau;
             ink(c, .{ t[0] + 10 * @sin(ang), t[1] - 10 * @cos(ang) }, .{ t[0] + 20 * @sin(ang), t[1] - 20 * @cos(ang) }, 1.4, gold, i + 120);
         }
         P.blob(c, t[0], t[1], 9, gold);
         P.inkCircle(c, t[0], t[1], 9, 1.4, inkC, 130);
-        P.text(c, .micro, "the sample (learned: 91 % match here)", t[0] + 24, t[1] + 4, inkC);
+        P.text(c, .micro, fmt(&nb, "learned: {s}", .{P.learnedName(c)}), t[0] + 24, t[1] + 4, inkC);
     }
     for (0..pl.bottles) |i| {
         const q = toS(a, pl.bottle_at[i]);

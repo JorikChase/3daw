@@ -403,7 +403,7 @@ fn helix(c: *const Ctx) void {
 // ------------------------------------------------------------------ 3 network: roots and weather
 
 /// Greenhouse weather -> the prototype's source index.
-const src_map = [_]u8{ 0, 1, 2, 4, 3, 6, 7 };
+const src_map = [_]u8{ 0, 1, 2, 4, 3, 5, 6 };
 
 fn network(c: *const Ctx) void {
     const r = c.r;
@@ -417,8 +417,8 @@ fn network(c: *const Ctx) void {
         .{ .n = "Rain", .f = "Velocity", .col = hex("#7fc8ff"), .real = false },
         .{ .n = "Wind", .f = "Pressure", .col = hex("#d6f6ff"), .real = false },
         .{ .n = "Season", .f = "Key", .col = coral, .real = false },
-        .{ .n = "Echo", .f = "Env follower", .col = violet, .real = false },
-        .{ .n = "Memory", .f = "Learned contour", .col = lime, .real = false },
+        .{ .n = "Breeze", .f = "Mod wheel", .col = violet, .real = false },
+        .{ .n = "Seeds", .f = "Note dice", .col = lime, .real = false },
     };
     const sy = r.y + 120;
     var sx: [srcs.len]f32 = undefined;
@@ -542,7 +542,7 @@ fn learn(c: *const Ctx) void {
     var ys: [256]f32 = undefined;
     for (&ys, wv) |*y, w| y.* = 0.5 - w * 0.45;
     prim.plot(c.e, wr.inset(6), &ys, lime, .{ .width = 1.2, .glow = 3 }, c.r);
-    P.text(c, .micro, "pluck_take3.wav  ·  drop, record, or a clip", L.x + 18, wr.y + wr.h + 18, dim);
+    P.text(c, .micro, P.learnedName(c), L.x + 18, wr.y + wr.h + 18, dim);
     gel(c, rect(L.x + 16, wr.y + wr.h + 30, 92, 26), if (c.v.lab.play.poured) "Tasted" else "Drop", c.v.lab.play.poured, lime);
     P.hot(c, P.Id.sample, rect(L.x + 16, wr.y + wr.h + 30, 92, 26));
     gel(c, rect(L.x + 114, wr.y + wr.h + 30, 92, 26), "Record", false, coral);

@@ -142,13 +142,16 @@ pub fn decode(comptime T: type, out: *T, comptime prefix: []const u8, comptime s
 const curve_bytes = 1 + P.max_curve_points * 4;
 
 const slot_bytes = 4 + P.fx.max_params * 4;
+const slot_bytes_64 = 4 + 64 * 4;
 
 fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Lookup) void {
     if (F == P.SpecimenSlot) {
         if (get.get(key)) |v| if (v == .bytes) {
-            if (v.bytes.len == slot_bytes and std.mem.readInt(u32, v.bytes[0..4], .little) != 0) {
+            // D164: slots saved with 64 params (before routes) load too; the rest stay 0
+            if ((v.bytes.len == slot_bytes or v.bytes.len == slot_bytes_64) and std.mem.readInt(u32, v.bytes[0..4], .little) != 0) {
                 var sl: P.SpecimenSlot = .{ .used = true };
-                for (&sl.fx, 0..) |*x, i| {
+                const n_saved = (v.bytes.len - 4) / 4;
+                for (sl.fx[0..n_saved], 0..) |*x, i| {
                     const f: f32 = @bitCast(std.mem.readInt(u32, v.bytes[4 + i * 4 ..][0..4], .little));
                     x.* = if (std.math.isFinite(f)) f else 0;
                 }

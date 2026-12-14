@@ -13,6 +13,7 @@ extern fn CVDisplayLinkGetActualOutputVideoRefreshPeriod(l: ?*anyopaque) f64;
 extern fn dispatch_semaphore_create(value: isize) ?*anyopaque;
 extern fn dispatch_semaphore_signal(s: ?*anyopaque) isize;
 extern fn dispatch_semaphore_wait(s: ?*anyopaque, timeout: u64) isize;
+extern fn dispatch_time(when: u64, delta: i64) u64;
 
 var sem: ?*anyopaque = null;
 pub var ticks = std.atomic.Value(u64).init(0);
@@ -39,9 +40,13 @@ pub const Vsync = struct {
     }
 
     /// Block until the next frame slot. Drops stale signals so we never queue up behind.
+    /// At most 50 ms per slot: when the display sleeps (or the window is offscreen on a sleeping
+    /// display) the link stops firing, and the UI, MCP included, must keep running (~20 Hz).
     pub fn wait(self: *Vsync) void {
         var i: u32 = 0;
-        while (i < self.divider) : (i += 1) _ = dispatch_semaphore_wait(sem, std.math.maxInt(u64));
+        while (i < self.divider) : (i += 1) {
+            if (dispatch_semaphore_wait(sem, dispatch_time(0, 50 * std.time.ns_per_ms)) != 0) break;
+        }
         while (dispatch_semaphore_wait(sem, 0) == 0) {} // drain if we fell behind
     }
 

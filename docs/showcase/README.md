@@ -4,6 +4,31 @@ Design renders and screenshots of 3DAW (D161). Every image here is 3DAW's own re
 offscreen and draws with its own WebGPU renderer. There are no reference images, mock-ups from
 other tools, or borrowed art.
 
+## Specimen redesign: phase 2, round 1 (the looks edit the real Specimen)
+
+Jorik said go (D164, D165, D179). In this round the approved screens stop being pictures: the
+clicks edit the Specimen itself. Each click is one undo step with its own History name, and is
+saved and synced like any device edit. The user test drives the real app over MCP and reads every
+edit back from the project and the undo history (16/16 checks):
+[report](../tests/specimen-phase2/report.md), shots in `docs/tests/specimen-phase2/shots/`.
+
+- **Real now:**
+  - gene locks;
+  - **routes v2:** 16 route slots of source, gene and depth, applied by the synth per note; a
+    Specimen without routes renders bit-identically;
+  - **learning a sample:** a deterministic fit of the 12 genes from the clip's analysis;
+  - Athanor's herbs, Stir and Empty, which move the genome itself;
+  - Bottle, which stores a snapshot slot;
+  - D177 J5: "Add a Specimen" with no MIDI track makes one.
+- **How to get there:** the classic Lab stays the default. Its look chips open Observatory,
+  Greenhouse or Athanor, and "< Classic" goes back.
+- **Not yet real:**
+  - the rack (its design is still open);
+  - the journeys' floating onto MIDI;
+  - the map path;
+  - the route depth dial (new routes start at +50 %);
+  - layouts sized for a small Lab area (they are drawn for a large one).
+
 ## Specimen redesign: phase 1c, the rack and the Athanor journey
 
 Jorik's 1b verdict:
