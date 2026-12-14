@@ -1976,17 +1976,14 @@ test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; 
     try f.click(.add_midi_track, .{});
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.TrackKind.midi, f.p.tracks.items[4].kind);
-    // double-click an empty lane of a MIDI track: a clip of one grid step on the cell (D154 H.53)
+    // D177 J8: a double-click on an empty MIDI lane does nothing (as in Live)
     gpa.free(try f.frame(.{}));
-    const g = @import("arrsel_ui.zig").gridTicks(&f.v, f.p.beats_per_bar);
     const row4 = f.v.trackRow(L, 4);
     const x = f.v.tickToX(L, 9 * tpq);
     try f.ev(.{ .pointer_down = .{ .x = x, .y = row4.y + row4.h / 2, .clicks = 2 } });
     try f.ev(.{ .pointer_up = .{ .x = x, .y = row4.y + row4.h / 2 } });
     gpa.free(try f.frame(.{}));
-    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[4].midi_clips.items.len);
-    try testing.expectEqual(@divFloor(9 * tpq, g) * g, f.p.tracks.items[4].midi_clips.items[0].start);
-    try testing.expectEqual(g, f.p.tracks.items[4].midi_clips.items[0].length);
+    try testing.expectEqual(@as(usize, 0), f.p.tracks.items[4].midi_clips.items.len);
 }
 
 test "D109: in 3die the Warp glass switch acts on release; a click flips it, a drag ends at the nearer end; held it is glass" {
@@ -3707,4 +3704,94 @@ test "live gaps: warp markers — double-click adds, drag stretches (snapped), d
     try f.ev(.{ .key = .{ .key = .delete } });
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(usize, 2), f.p.tracks.items[0].warp_markers.items.len);
+}
+
+test "D177 J3: the Collaborate popup offers the host \"Stop sharing\", a guest \"Leave\"" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    f.v.dialog = .collab;
+    inline for (.{ false, true }) |guest| {
+        const reqs = f.v.update(&f.p, .{}, .{ .sharing = true, .guest = guest });
+        _ = reqs;
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try f.v.writeTree(&aw.writer, &f.p, .{});
+        const at = std.mem.indexOf(u8, aw.written(), "\"dialog.share.stop\"") orelse return error.TestUnexpectedResult;
+        const want = if (guest) "\"name\":\"Leave\"" else "\"name\":\"Stop sharing\"";
+        try testing.expect(std.mem.indexOf(u8, aw.written()[at..][0..200], want) != null);
+    }
+}
+
+test "D177 J4: a \"… first\" hint clears once the selection changes; posted again it shows; other messages stay" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 2);
+    defer f.deinit();
+    const t0 = f.p.tracks.items[0].id;
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 1 }));
+    try testing.expectEqualStrings("Select a track first", f.v.status.message);
+    f.v.sel_track = t0; // the user selects a track
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 1 }));
+    try testing.expectEqualStrings("", f.v.status.message);
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 1 }));
+    try testing.expectEqualStrings("", f.v.status.message); // stays gone
+    gpa.free(try f.frame(.{ .message = "Select a track first", .message_seq = 2 })); // asked again
+    try testing.expectEqualStrings("Select a track first", f.v.status.message);
+    gpa.free(try f.frame(.{ .message = "Saved Song.3daw", .message_seq = 3 }));
+    f.v.sel_track = null;
+    gpa.free(try f.frame(.{ .message = "Saved Song.3daw", .message_seq = 3 }));
+    try testing.expectEqualStrings("Saved Song.3daw", f.v.status.message); // not a hint: stays
+    try testing.expect(view.isHint("Open a MIDI clip first."));
+    try testing.expect(!view.isHint("Saved"));
+}
+
+test "D177 J1: a kit track's clip opens in the piano roll folded to its pads, pad names on the keys, C1 in view" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    const tr = (try f.p.apply(gpa, .{ .add_track = .{ .name = Name.from("Kit"), .kind = .midi } })).created;
+    _ = try f.p.apply(gpa, .{ .set_instrument = .{ .track = tr, .kind = .drums } });
+    const ti = f.p.trackIndex(tr).?;
+    _ = try f.p.apply(gpa, .{ .set_pad = .{ .pad = f.p.tracks.items[ti].pads.items[0].id, .name = Name.from("Kick") } });
+    const clip = (try f.p.apply(gpa, .{ .add_midi_clip = .{ .track = tr, .start = 0, .length = 4 * tpq } })).created;
+    gpa.free(try f.frame(.{}));
+    try testing.expect(!f.v.pr.fold);
+    piano.open(&f.v, &f.p, clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.pr.fold);
+    const pads = f.p.tracks.items[ti].pads.items;
+    try testing.expectEqual(pads.len, @as(usize, f.v.pr.n_rows)); // one row per pad (an empty clip)
+    var lo: u8 = 127;
+    for (pads) |pd| lo = @min(lo, pd.note);
+    try testing.expectEqual(@as(u8, 36), lo); // C1
+    try testing.expectEqual(@as(u8, 36), f.v.pr.rows[f.v.pr.n_rows - 1]); // C1 is the bottom row
+    try testing.expectEqualStrings("Kick", piano.padName(&f.p.tracks.items[ti], 36).?);
+    // C1's row is on screen
+    const L = f.v.layout();
+    const P = piano.parts(L);
+    const y = P.grid.y + @as(f32, @floatFromInt(f.v.pr.n_rows - 1)) * f.v.pr.key_h - f.v.pr.scroll_y;
+    try testing.expect(y >= P.grid.y - 1 and y + f.v.pr.key_h <= P.grid.y + P.grid.h + 1);
+}
+
+test "D177 J2: the File menu: a top-bar list under its button with New, Open, Save, Save As, Save a Copy, Export Audio, Export .als and their shortcuts" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(gpa, 1);
+    defer f.deinit();
+    gpa.free(try f.frame(.{}));
+    const b = f.v.findNode(.file_button) orelse return error.TestUnexpectedResult;
+    try f.click(.file_button, .{});
+    gpa.free(try f.frame(.{}));
+    try testing.expect(f.v.ctx.open and f.v.ctx.panel == .file);
+    try testing.expectEqual(@as(usize, 7), f.v.ctx.n);
+    const want = [_][]const u8{ "New  \u{2318}N", "Open\u{2026}  \u{2318}O", "Save  \u{2318}S", "Save As\u{2026}  \u{21e7}\u{2318}S", "Save a Copy\u{2026}", "Export Audio\u{2026}  \u{21e7}\u{2318}R", "Export .als\u{2026}" };
+    for (want, 0..) |w, k| try testing.expectEqualStrings(w, f.v.ctx.items[k].label[0..f.v.ctx.items[k].len]);
+    try testing.expect(f.v.ctx.x >= b.rect.x - 0.5 and f.v.ctx.y >= b.rect.y + b.rect.h - 0.5); // under its button
+    // Save a Copy → a file request; Export Audio → the D168 sheet
+    @import("ctx_menu.zig").choose(&f.v, 4); // Save a Copy…
+    var saw = false;
+    for (f.v.requests.items) |r| saw = saw or (r == .file_action and r.file_action == .save_copy);
+    try testing.expect(saw);
+    @import("file_menu_ui.zig").act(&f.v, @intFromEnum(@import("file_menu_ui.zig").Act.export_audio));
+    try testing.expectEqual(view.Dialog.render, f.v.dialog);
 }

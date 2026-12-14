@@ -4,8 +4,9 @@
 //! when a Compressor, Limiter or Multiband sits on Main its gain reduction as a bar growing down
 //! from the top, with its dB. Other tracks keep the slim meter.
 //!
-//! It sits at the right end of Main's name strip (Main's row has no clip lane controls there), so
-//! the header columns keep their widths. Values come from `Status.master` (peak and RMS, the
+//! It sits where every track's slim L/R strip is: the meter column at the header's right edge,
+//! widened on Main's row only (into the mix column, whose right half Main does not use: its
+//! volume, pan and width stack on the left), so the other rows and the name strip are unchanged. Values come from `Status.master` (peak and RMS, the
 //! engine's lock-free meter message) and `Status.fx_gr`; the hold, over latch and RMS ballistics
 //! live here on the UI thread.
 const std = @import("std");
@@ -34,35 +35,14 @@ pub const State = struct {
     stale: f32 = 0,
 };
 
-/// Widest the block gets, narrowest it is drawn at (below: Main keeps the slim meter).
-pub const block_w: f32 = 60;
-pub const min_w: f32 = 34;
-/// Room the name keeps in the strip.
-const name_keep: f32 = 70;
+/// The block's width (Jorik: half the first version's 58 pt).
+pub const block_w: f32 = 29;
 
-/// The block's width in a name strip `strip_w` wide (0 = no room: the slim meter).
-pub fn width(strip_w: f32) f32 {
-    const w = @min(block_w, strip_w - name_keep);
-    return if (w >= min_w) w else 0;
-}
-
-/// The T / A toggles take the strip's top right corner (automation_ui, takes_ui): a tall row puts
-/// the block under them, a short one to their left (the name gives way, `nameCut`).
-const toggles_w: f32 = 38;
-const tall_h: f32 = 50;
-
-pub fn rect(strip: Rect, row: Rect) ?Rect {
-    const w = width(strip.w - (if (row.h >= tall_h) 0 else toggles_w));
-    if (w == 0 or row.h < 18) return null;
-    if (row.h >= tall_h) return .{ .x = strip.x + strip.w - w - 3, .y = row.y + 21, .w = w, .h = row.h - 24 };
-    return .{ .x = strip.x + strip.w - toggles_w - w - 2, .y = row.y + 3, .w = w, .h = @max(12, row.h - 6) };
-}
-
-/// How much of the name's width the block takes (0 in a tall row: it sits under the toggles).
-pub fn nameCut(strip: Rect, row: Rect) f32 {
-    if (row.h >= tall_h) return 0;
-    const r = rect(strip, row) orelse return 0;
-    return r.w + 2;
+/// The block in Main's row: the right edge of the header's meter column (`meter` = that
+/// column, `live_hdr.cols(...).meter`), `block_w` wide. null: the row is too short.
+pub fn rect(meter: Rect, row: Rect) ?Rect {
+    if (row.h < 18) return null;
+    return .{ .x = meter.x + meter.w - 3 - block_w, .y = row.y + 3, .w = block_w, .h = @max(12, row.h - 6) };
 }
 
 fn db(lin: f32) f32 {
@@ -120,14 +100,17 @@ pub fn emit(v: *View, e: *draw.Emitter, r: Rect, tid: Id, clip: Rect) void {
     const txt = if (s.hold <= 1e-6) "-\u{221e}" else std.fmt.bufPrint(&b, "{d:.1}", .{hd}) catch "";
     const vertical = r.h >= 44;
     const text_h: f32 = 13;
-    const tr_ = if (vertical) Rect{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = text_h } else Rect{ .x = r.x + 1, .y = r.y + 1, .w = @min(30, r.w * 0.45), .h = r.h - 2 };
-    if (s.over) e.rect(tr_, t.state_record, t.radius_sm, clip);
-    const tw = e.measure(.micro, txt);
-    e.text(.micro, txt, tr_.x + (tr_.w - tw) / 2, tr_.y + tr_.h / 2 + 3.5, if (s.over) vw.inkOn(t, t.state_record) else t.text_primary, tr_.intersect(clip));
+    // the hold readout over the bars (a short row has no room: the over then frames the block)
+    const tr_ = if (vertical) Rect{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = text_h } else Rect{ .x = r.x, .y = r.y, .w = 0, .h = r.h };
+    if (s.over) e.rect(if (vertical) tr_ else r, t.state_record, t.radius_sm, clip);
+    if (vertical) {
+        const tw = e.measure(.micro, txt);
+        e.text(.micro, txt, tr_.x + @max(0, (tr_.w - tw) / 2), tr_.y + tr_.h / 2 + 3.5, if (s.over) vw.inkOn(t, t.state_record) else t.text_primary, tr_.intersect(clip));
+    }
     // bars: L, R (and the GR bar when a dynamics device is on Main)
-    const gr_w: f32 = if (s.has_gr) 7 else 0;
-    const area = if (vertical) Rect{ .x = r.x + 2, .y = r.y + text_h + 3, .w = r.w - 4, .h = r.h - text_h - 5 } else Rect{ .x = tr_.x + tr_.w + 2, .y = r.y + 2, .w = r.w - tr_.w - 5, .h = r.h - 4 };
-    const bars_w = if (vertical) area.w - (if (gr_w > 0) gr_w + 3 else 0) else area.w;
+    const gr_w: f32 = if (s.has_gr) 6 else 0;
+    const area = if (vertical) Rect{ .x = r.x + 2, .y = r.y + text_h + 3, .w = r.w - 4, .h = r.h - text_h - 5 } else Rect{ .x = r.x + 2, .y = r.y + 2, .w = r.w - 4, .h = r.h - 4 };
+    const bars_w = if (vertical) area.w - (if (gr_w > 0) gr_w + 2 else 0) else area.w;
     for (0..2) |ch| {
         const pk = db(m.peak[ch]);
         const rm = db(s.rms[ch]);
@@ -135,8 +118,8 @@ pub fn emit(v: *View, e: *draw.Emitter, r: Rect, tid: Id, clip: Rect) void {
         const ur = std.math.clamp((rm + 60) / 66, 0, 1);
         const fch: f32 = @floatFromInt(ch);
         if (vertical) {
-            const bw = (bars_w - 2) / 2;
-            const x = area.x + fch * (bw + 2);
+            const bw = (bars_w - 1) / 2;
+            const x = area.x + fch * (bw + 1);
             e.rect(.{ .x = x, .y = area.y, .w = bw, .h = area.h }, tk.withAlpha(t.text_dim, 40), 1, clip);
             e.rect(.{ .x = x, .y = area.y + area.h * (1 - up), .w = bw, .h = area.h * up }, tk.withAlpha(meterColor(t, pk), 110), 1, clip);
             e.rect(.{ .x = x, .y = area.y + area.h * (1 - ur), .w = bw, .h = area.h * ur }, meterColor(t, pk), 1, clip);
@@ -177,8 +160,9 @@ pub fn value(v: *const View, buf: []u8) []const u8 {
     }) catch "{}";
 }
 
-test "width: the block shrinks with the strip, then gives way to the slim meter" {
-    try std.testing.expectEqual(block_w, width(200));
-    try std.testing.expectEqual(@as(f32, 40), width(110));
-    try std.testing.expectEqual(@as(f32, 0), width(90));
+test "the block sits at the meter column's right edge, block_w wide" {
+    const r = rect(.{ .x = 100, .y = 0, .w = 10, .h = 60 }, .{ .x = 0, .y = 0, .w = 300, .h = 60 }).?;
+    try std.testing.expectEqual(block_w, r.w);
+    try std.testing.expectEqual(@as(f32, 107), r.x + r.w);
+    try std.testing.expect(rect(.{ .x = 100, .y = 0, .w = 10, .h = 14 }, .{ .x = 0, .y = 0, .w = 300, .h = 14 }) == null);
 }

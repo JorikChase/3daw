@@ -2,7 +2,7 @@
 //!
 //! - Arrangement: MIDI clips draw as a colour strip + mini note bars; drag moves (also to another
 //!   track), edges trim (left trim keeps the notes in place: offset follows), double-click opens
-//!   the clip in the piano roll, double-click on an empty MIDI-track lane adds a clip of one grid step (D154).
+//!   the clip in the piano roll, double-click on an empty MIDI-track lane does nothing (D177 J8, as in Live; ⇧⌘M inserts a clip).
 //!   "+ MIDI" next to "+ Track" adds a MIDI track.
 //! - The bottom area picks its editor (D27): Devices or Piano roll (chips in the area header).
 //!   Until areas split/join (A17), the piano roll lives there and takes ~45 % of the window.
@@ -307,7 +307,10 @@ pub fn open(v: *View, p: *const core.Project, clip: Id) void {
     if (v.pr.clip == null or v.pr.clip.? != clip) v.pr.sel.clearRetainingCapacity();
     v.pr.clip = clip;
     v.pr.sel_clip = clip;
-    if (clipOf(p, clip)) |c| v.sel_track = c.tr.id;
+    if (clipOf(p, clip)) |c| {
+        v.sel_track = c.tr.id;
+        if (isKit(c.tr)) v.pr.fold = true; // D177 J1: a kit's clip opens folded to its pads
+    }
     // Live: opening a clip shows it in the detail view and gives that view the keys
     const t = @import("areas_view.zig").tree(v);
     if (v.ws.detail != @import("area_tree.zig").nil) t.focus = v.ws.detail;
@@ -374,7 +377,19 @@ pub fn yKey(v: *const View, P: Parts, y: f32) i32 {
     return v.pr.rows[@intCast(row)];
 }
 
-/// Rebuild the row table for the open clip (fold on: in-scale keys, else the clip's keys).
+/// D177 J1: the clip's track plays a kit (a Sampler Rack's pads).
+pub fn isKit(tr: *const core.Track) bool {
+    return tr.pads.items.len > 0;
+}
+
+/// D177 J1: the kit pad a key plays on `tr` (its name for the key column), if any.
+pub fn padName(tr: *const core.Track, key: u8) ?[]const u8 {
+    for (tr.pads.items) |*pd| if (pd.note == key) return if (pd.name.len > 0) pd.name.slice() else null; // by pointer: the name lives in the pad
+    return null;
+}
+
+/// Rebuild the row table for the open clip (fold on: on a kit track the pads' keys, else
+/// in-scale keys; and the clip's own keys).
 pub fn updateRows(s: *State, cl: ?ClipLoc) void {
     var n: u8 = 0;
     if (s.fold) {
@@ -383,6 +398,17 @@ pub fn updateRows(s: *State, cl: ?ClipLoc) void {
         if (cl) |c| for (c.nt.notes.items) |nt| if (nt.clip == c.key) {
             used[nt.key] = true;
             any = true;
+        };
+        // D177 J1: a kit folds to its pads (Live's Drum Rack clip: one row per pad)
+        if (cl) |c| if (isKit(c.tr)) {
+            for (c.tr.pads.items) |pd| used[@min(pd.note, 127)] = true;
+            var k: i32 = 127;
+            while (k >= 0) : (k -= 1) if (used[@intCast(k)]) {
+                s.rows[n] = @intCast(k);
+                n += 1;
+            };
+            s.n_rows = n;
+            return;
         };
         var k: i32 = 127;
         while (k >= 0) : (k -= 1) {
@@ -441,6 +467,8 @@ fn centre(v: *View, P: Parts, p: *const core.Project) void {
     }
     const mid: f32 = (@as(f32, @floatFromInt(lo)) + @as(f32, @floatFromInt(hi))) / 2;
     v.pr.scroll_y = @max(0, @as(f32, @floatFromInt(rowOf(&v.pr, @intFromFloat(@round(mid))))) * v.pr.key_h - P.grid.h / 2);
+    // D177 J1: a kit opens at C1 (its first pad on the bottom row in view)
+    if (isKit(c.tr)) v.pr.scroll_y = @max(0, @as(f32, @floatFromInt(rowOf(&v.pr, 36) + 1)) * v.pr.key_h - P.grid.h);
     if (only_rows) return;
     // fit the clip window horizontally
     const quarters = @as(f32, @floatFromInt(c.clip.length)) / @as(f32, @floatFromInt(tpq));
@@ -605,6 +633,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     const c = if (v.pr.clip) |id| clipOf(p, id) else null;
     v.node(.piano_area, A, A);
     updateRows(&v.pr, c);
+    const kit_tr: ?*const core.Track = if (c) |cl| (if (isKit(cl.tr)) cl.tr else null) else null; // D177 J1
     toolbar(v, L, c);
     if (!L.pr_embed) v.lk.emit(e, v.kitSink()); // embedded: the Clip View's kit holds the title row
     if (!L.pr_embed or P.tools.h > 0) {
@@ -646,7 +675,9 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
         e.rect(.{ .x = kr.x, .y = y + s.key_h - 1 / v.scale, .w = kr.w, .h = 1 / v.scale }, t.line_divider, 0, P.keys);
         if ((kk % 12 == 0 or (s.fold and s.n_rows < 128)) and s.key_h >= 8) { // folded: every row is named
             var nb: [8]u8 = undefined;
-            e.text(.micro, keyName(kk, &nb), kr.x + 3 + (if (t.look.skinned()) @as(f32, 2) else 0), y + s.key_h - 1.5, if (t.look.skinned()) t.text_secondary else t.surface_inset, P.keys);
+            // D177 J1: a kit's rows carry their pads' names
+            const label = if (kit_tr) |ktr| padName(ktr, kk) orelse keyName(kk, &nb) else keyName(kk, &nb);
+            e.text(.micro, label, kr.x + 3 + (if (t.look.skinned()) @as(f32, 2) else 0), y + s.key_h - 1.5, if (t.look.skinned()) t.text_secondary else t.surface_inset, (Rect{ .x = kr.x, .y = y, .w = kr.w, .h = s.key_h }).intersect(P.keys));
         }
     }
     // beat / grid lines
@@ -1182,19 +1213,12 @@ pub fn intercept(v: *View, L: Layout, p: *const core.Project, target: vw.Target,
         .arrangement, .clip, .clip_l, .clip_r => v.pr.sel_clip = null,
         else => {},
     }
-    switch (target) {
-        // double-click an empty lane of a MIDI track: an empty clip of one grid step there, on
-        // the grid cell under the pointer (D154 / draft H.53, as in Live)
-        .lane => |id| if (clicks >= 2) if (p.trackIndex(id)) |ti| {
-            if (p.tracks.items[ti].kind != .midi) return false;
-            const g = @max(1, @import("arrsel_ui.zig").gridTicks(v, p.beats_per_bar));
-            const at = @max(0, @divFloor(v.xToTick(L, x), g) * g);
-            v.edit(.{ .add_midi_clip = .{ .track = id, .start = at, .length = g } }, 0);
-            v.sel_track = id;
-            return true;
-        },
-        else => {},
-    }
+    // D177 J8: a double-click on an empty MIDI lane does nothing, as in Live's Arrangement (an
+    // empty clip comes from ⇧⌘M on a time selection)
+    _ = p;
+    _ = L;
+    _ = x;
+    _ = clicks;
     _ = y;
     _ = mods;
     return false;

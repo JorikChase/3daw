@@ -44,6 +44,13 @@ pub fn ensureApp(standalone: bool) void {
     }
 }
 
+/// NSApplicationActivationPolicyProhibited: the process can never be activated, so nothing it
+/// shows (a plug-in's licence dialog, say) takes focus from the user.
+pub fn backgroundOnly() void {
+    const app = msg(id, objc_getClass("NSApplication"), "sharedApplication", .{});
+    _ = msg(bool, app, "setActivationPolicy:", .{@as(i64, 2)});
+}
+
 /// Dispatches pending AppKit events (for processes that don't run [NSApp run]).
 pub fn pumpEvents() void {
     const pool = objc_autoreleasePoolPush();

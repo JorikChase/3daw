@@ -9,6 +9,7 @@ const Rect = @import("types.zig").Rect;
 pub const clap_api = @import("clap_abi.zig").WINDOW_API_X11;
 
 pub fn ensureApp(_: bool) void {}
+pub fn backgroundOnly() void {}
 /// Each editor drains its own connection in `isVisible`; nothing global to pump.
 pub fn pumpEvents() void {}
 

@@ -5,6 +5,7 @@ const Rect = @import("types.zig").Rect;
 pub const clap_api = @import("clap_abi.zig").WINDOW_API_WIN32;
 
 pub fn ensureApp(_: bool) void {}
+pub fn backgroundOnly() void {}
 pub fn pumpEvents() void {}
 
 pub const Window = struct {
