@@ -1430,6 +1430,9 @@ fn extend(v: *View, p: *const core.Project, op: []const u8) bool {
         const nt = stepTrack(v, p, cur, if (go_up) -1 else 1);
         if (nt != cur) {
             const lh = @import("live_hdr_ui.zig");
+            // the track may be selected without a header selection (a click on its volume field):
+            // anchor the range there first
+            if (ext and lh.on(v) and (!lh.selValid(v) or v.lh.anchor == none)) lh.selectHeader(v, p, cur, .{});
             if (lh.on(v)) lh.selectHeader(v, p, nt, .{ .shift = ext }) else v.sel_track = nt;
             if (!ext) _ = v.revealTrack(p, nt);
         }

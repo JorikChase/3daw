@@ -501,6 +501,15 @@ test "↑ / ↓ with only a track selected (no insert marker) select the track a
     var want = [_]Id{ f.tracks[1], f.tracks[2] };
     std.mem.sort(Id, &want, {}, std.sort.asc(Id));
     try testing.expectEqualSlices(Id, &want, ids.items);
+    // a track selected without a header selection (a click on its volume field): ⇧↓ grows from it
+    f.v.lh.sel_n = 0;
+    f.v.lh.anchor = core.project.none;
+    f.v.sel_track = f.tracks[0];
+    f.v.arr.on = false;
+    try f.key(.down, .{ .shift = true });
+    ids.clearRetainingCapacity();
+    try lh.selected(&f.v, &ids, f.gpa);
+    try testing.expectEqual(@as(usize, 2), ids.items.len);
     // with an insert marker on T0 (a click on its lane), ⇧↓ takes T1's header along too, so ⌘G
     // groups both
     lh.selectHeader(&f.v, &f.p, f.tracks[0], .{});
