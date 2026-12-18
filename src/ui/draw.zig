@@ -122,6 +122,9 @@ pub const Emitter = struct {
     out: []Instance,
     n: usize = 0,
     s: f32, // points → px
+    /// Text scale (D164 round 2): a panel drawn at a design size and scaled to fit sets `s` to
+    /// s·k and this to k, so glyphs (rasterised at the atlas size) shrink with everything else.
+    ts: f32 = 1,
     glyphs: ?Glyphs = null,
     face_pt: [4]f32 = .{ 11, 10, 9, 18 },
     /// Per-frame plot samples (Kind.plot reads them from GPU storage); null = plots are skipped.
@@ -179,7 +182,7 @@ pub const Emitter = struct {
             var x: f32 = 0;
             var i: usize = 0;
             while (i < s.len) _ = g.glyph(g.ctx, face, nextCp(s, &i), &x, 0);
-            return x / e.s;
+            return x * e.ts / e.s;
         }
         const n = std.unicode.utf8CountCodepoints(s) catch s.len;
         return @as(f32, @floatFromInt(n)) * e.face_pt[@intFromEnum(face)] * 0.55;
@@ -192,6 +195,18 @@ pub const Emitter = struct {
         var x = @round(x_pt * e.s);
         const y = @round(baseline * e.s);
         var i: usize = 0;
+        if (e.ts != 1) {
+            // scaled: lay the glyphs out at atlas size from 0, then scale them about the origin
+            const x0 = x_pt * e.s;
+            const y0 = baseline * e.s;
+            var lx: f32 = 0;
+            while (i < s.len) {
+                if (x0 + lx * e.ts > c[2]) break;
+                const q = g.glyph(g.ctx, face, nextCp(s, &i), &lx, 0) orelse continue;
+                e.push(.{ .rect = .{ x0 + q.x0 * e.ts, y0 + q.y0 * e.ts, (q.x1 - q.x0) * e.ts, (q.y1 - q.y0) * e.ts }, .uv = .{ q.u0, q.v0, q.u1, q.v1 }, .clip = c, .color = color, .kind = @intFromEnum(Kind.glyph), .radius = 0 });
+            }
+            return;
+        }
         while (i < s.len) {
             if (x > c[2]) break;
             const q = g.glyph(g.ctx, face, nextCp(s, &i), &x, y) orelse continue;

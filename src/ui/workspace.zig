@@ -118,6 +118,10 @@ pub const Prefs = struct {
     workspaces: []const Workspace = &.{},
     /// D81: context menu style, "list" or "radial".
     menu_style: []const u8 = "",
+    /// D164 round 2: the Specimen look last used ("classic", "observatory", "greenhouse",
+    /// "athanor") and the Athanor journey ("scene" or "counter"); a new Specimen opens in it.
+    specimen_look: []const u8 = "",
+    specimen_journey: []const u8 = "",
     /// The newest default rule that wrote this file. Files from before D122 (0) whose active
     /// workspace is the old default (3DAW Default) move to Arrange + Session once; files from
     /// before D172 that saved "radial" (the old default style) open as a list once.

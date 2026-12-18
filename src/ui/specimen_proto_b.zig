@@ -70,7 +70,7 @@ pub fn screen(c: *const Ctx, k: usize) void {
         2 => network(c),
         3 => learn(c),
         4 => journey(c),
-        else => P.rackScreen(c, .{ .panel = &rackPanel, .cabinet = alpha(hex("#bfefff"), 90), .socket = alpha(deep, 200), .ink = ink, .dim = dim, .on_cab = ink, .on_cab_dim = dim, .accent = lime }),
+        else => P.rackScreen(c, .{ .panel = &rackPanel, .cabinet = alpha(hex("#bfefff"), 90), .socket = alpha(deep, 200), .ink = ink, .dim = dim, .on_cab = ink, .on_cab_dim = dim, .accent = lime, .variant = .ring }),
     }
 }
 
@@ -117,20 +117,22 @@ fn genome(c: *const Ctx) void {
     const L = rect(r.x + 24, top, 360, r.h - 80);
     glass(c, L, 26);
     const ocx = L.x + L.w / 2;
-    const ocy = L.y + 170;
-    orbit(c, ocx, ocy, 150, 46, false);
-    prim.shape(c.e, rect(ocx - 70, ocy + 96, 140, 22), alpha(hex("#ffffff"), 120), .{ .corner = @splat(.round), .size = @splat(11), .material = .gel, .mat = 1 }, c.r);
-    P.orb3d(c, ocx, ocy, 96, .{ .col = hex("#21b3a8"), .level = 0.45 + 0.4 * c.grow, .core = alpha(lime, 120), .bubbles = 0.5, .sa = hex("#c4ff4a"), .sb = hex("#5fd4ff") });
-    orbit(c, ocx, ocy, 150, 46, true);
-    P.textC(c, .sm, fmt(&nb, "#{d}  x  #{d}", .{ c.seed_a, c.seed_b }), ocx, ocy + 140, ink);
-    P.textC(c, .micro, "12 branches orbit it; their size = how far each has grown", ocx, ocy + 156, dim);
+    // proportional to the height (D164 round 2: works at a normal panel size)
+    const orr = std.math.clamp((L.h - 330) * 0.42, 52, 96);
+    const ocy = L.y + orr + 70;
+    orbit(c, ocx, ocy, orr * 1.56, orr * 0.48, false);
+    prim.shape(c.e, rect(ocx - 70, ocy + orr, 140, 22), alpha(hex("#ffffff"), 120), .{ .corner = @splat(.round), .size = @splat(11), .material = .gel, .mat = 1 }, c.r);
+    P.orb3d(c, ocx, ocy, orr, .{ .col = hex("#21b3a8"), .level = 0.45 + 0.4 * c.grow, .core = alpha(lime, 120), .bubbles = 0.5, .sa = hex("#c4ff4a"), .sb = hex("#5fd4ff") });
+    orbit(c, ocx, ocy, orr * 1.56, orr * 0.48, true);
+    P.textC(c, .sm, fmt(&nb, "#{d}  x  #{d}", .{ c.seed_a, c.seed_b }), ocx, ocy + orr + 44, ink);
+    P.textC(c, .micro, "12 branches orbit it; their size = how far each has grown", ocx, ocy + orr + 60, dim);
     const weather = [_]struct { n: []const u8, f: []const u8, v: f32, col: Rgba }{
         .{ .n = "Climate", .f = "Atonality", .v = c.aton, .col = coral },
         .{ .n = "Sunlight", .f = "Grow All", .v = c.grow, .col = sun },
         .{ .n = "Pollen", .f = "Mutate", .v = c.mutate, .col = violet },
         .{ .n = "Graft", .f = "Morph A>B", .v = c.morph, .col = sky },
     };
-    var y = ocy + 182;
+    var y = ocy + orr + 78;
     for (weather) |w| {
         P.text(c, .xs_medium, w.n, L.x + 22, y + 10, ink);
         P.text(c, .micro, w.f, L.x + 22, y + 23, dim);
@@ -138,7 +140,7 @@ fn genome(c: *const Ctx) void {
         prim.shape(c.e, tr, alpha(deep, 180), .{ .corner = @splat(.round), .size = @splat(8) }, c.r);
         prim.shape(c.e, rect(tr.x, tr.y, @max(16, tr.w * w.v), tr.h), w.col, .{ .corner = @splat(.round), .size = @splat(8), .material = .gel, .mat = 1 }, c.r);
         P.textR(c, .micro, fmt(&nb, "{d:.0}%", .{w.v * 100}), L.x + L.w - 20, y + 16, ink);
-        y += 36;
+        y += 32;
     }
     y += 4;
     P.text(c, .micro, "SEED TRAY (snapshot slots)", L.x + 22, y + 8, dim);
@@ -496,13 +498,15 @@ fn network(c: *const Ctx) void {
     var ys: [64]f32 = undefined;
     for (&ys, 0..) |*q, i| q.* = 0.9 - 0.8 * std.math.pow(f32, fi(i) / 63, 1.6);
     prim.plot(c.e, pr.inset(10), &ys, hex("#7fc8ff"), .{ .mode = .fill, .fill = 0.25, .width = 2.5, .glow = 4 }, c.r);
-    const knobs = [_][]const u8{ "Depth", "Curve", "Smooth", "Range" };
+    const knobs = [_][]const u8{ "Depth", "Curve (later)", "Smooth (later)", "Range (later)" };
     for (knobs, 0..) |kn, i| {
         const kx = R.x + 46 + fi(i) * 70;
         const ky = R.y + 206;
-        prim.orb(c.e, kx, ky, 20, hex("#d6f6ff"), .{ .look = .aero, .level = 0.3 + 0.15 * fi(i) }, c.r);
-        prim.arc(c.e, kx, ky, 26, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * (0.3 + 0.15 * fi(i)), hex("#7fc8ff"), .{ .thickness = 3, .round_caps = true }, c.r);
+        const kv = P.knobValue(c, i);
+        prim.orb(c.e, kx, ky, 20, hex("#d6f6ff"), .{ .look = .aero, .level = kv }, c.r);
+        prim.arc(c.e, kx, ky, 26, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * kv, if (i == 0) hex("#7fc8ff") else alpha(ink, 60), .{ .thickness = 3, .round_caps = true }, c.r);
         P.textC(c, .micro, kn, kx, ky + 42, ink);
+        if (i == 0) P.depthKnob(c, kx, ky, 26, ink);
     }
     var yy = R.y + 270;
     const notes = [_][]const u8{
@@ -702,6 +706,7 @@ fn journey(c: *const Ctx) void {
         .{ .t = "5  It drops onto a lane", .f = "a clip recalling the slot, or audio", .x = r.x + 40, .y = r.y + 230, .col = coral },
     };
     P.stepButtons(c, r.x + r.w - 212, r.y + 22, lime, deep);
+    P.floatButtons(c, r.x + r.w - 430, r.y + 22, coral, deep);
     if (c.v.lab.play.step >= 3) {
         // the fruit floated onto the Specimen's MIDI clip, and (step 5) onto the harvest lane
         const lx = ar.x + head_w;

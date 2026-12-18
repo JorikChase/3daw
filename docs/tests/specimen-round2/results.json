@@ -1,0 +1,143 @@
+{
+ "part": "specimen-round2",
+ "date": "2026-12-18",
+ "passed": 18,
+ "total": 18,
+ "checks": [
+  {
+   "step": "access",
+   "id": "header.classic",
+   "pass": true,
+   "detail": "Classic, Observatory, Greenhouse, Athanor in the Lab's header"
+  },
+  {
+   "step": "access",
+   "id": "rightclick.menu",
+   "pass": true,
+   "detail": "menu: ['Athanor', 'Athanor journey', 'Classic Lab', 'Customize', 'Greenhouse', 'Large', 'Next look  ⌥⇧⌘Y', 'Observatory', 'Report an issue…']"
+  },
+  {
+   "step": "access",
+   "id": "rightclick.greenhouse",
+   "pass": true,
+   "detail": "proto 9"
+  },
+  {
+   "step": "access",
+   "id": "cycle.athanor",
+   "pass": true,
+   "detail": "⌘⌥⇧Y -> proto 17"
+  },
+  {
+   "step": "access",
+   "id": "palette.observatory",
+   "pass": true,
+   "detail": "palette -> proto 1"
+  },
+  {
+   "step": "access",
+   "id": "large",
+   "pass": true,
+   "detail": "large True"
+  },
+  {
+   "step": "depth",
+   "id": "drag_sets_depth",
+   "pass": true,
+   "detail": "depth 0.5 -> 0.8333333730697632"
+  },
+  {
+   "step": "depth",
+   "id": "one_step",
+   "pass": true,
+   "detail": "undo steps 5 -> 6"
+  },
+  {
+   "step": "journey",
+   "id": "float.new_track",
+   "pass": true,
+   "detail": "tracks 2 -> 3: ['Keys', 'Bottle 1', 'Main']"
+  },
+  {
+   "step": "journey",
+   "id": "float.plays_the_notes",
+   "pass": true,
+   "detail": "notes on the new track: 8"
+  },
+  {
+   "step": "journey",
+   "id": "float.one_step",
+   "pass": true,
+   "detail": "undo steps 7 -> 8"
+  },
+  {
+   "step": "counter",
+   "id": "brewing_raises_match",
+   "pass": true,
+   "detail": "match 0.38 -> 0.81"
+  },
+  {
+   "step": "counter",
+   "id": "serve",
+   "pass": true,
+   "detail": "served 1, tracks 3 -> 4"
+  },
+  {
+   "step": "rack",
+   "id": "observatory.place_and_act",
+   "pass": true,
+   "detail": "rack [1, 2, 3, 6, 4, 5, 9, 11, 8, 7, 0, 10, 11, 0, 0, 7], solo 16"
+  },
+  {
+   "step": "rack",
+   "id": "greenhouse.place_and_act",
+   "pass": true,
+   "detail": "rack [4, 10, 5, 9, 13, 14, 7, 15, 16, 12, 0, 0, 12, 0, 0, 0], solo 0"
+  },
+  {
+   "step": "rack",
+   "id": "athanor.place_and_act",
+   "pass": true,
+   "detail": "rack [4, 10, 5, 9, 13, 14, 7, 15, 16, 12, 8, 0, 12, 0, 0, 0], solo 16"
+  },
+  {
+   "step": "prefs",
+   "id": "last_look_saved",
+   "pass": true,
+   "detail": "prefs: specimen_look = \"greenhouse\",\n    .specimen_journey ="
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Every view is one click away: the Lab's header (Classic, Observatory, Greenhouse, Athanor and the look's six screens, plus Large), its right-click menu (looks, both Athanor journeys, next look, Large), ⌘⌥⇧Y (next look) and the ⇧Space palette ('Specimen: …'). A new Specimen opens in the look last used, saved per user with the workspace prefs.",
+  "A normal-size panel draws each screen at its design size (1040 x 600 pt) scaled to fit, text included; larger panels lay out wider; Large shows the Lab's area full size.",
+  "Float onto MIDI is real: a new MIDI track whose Specimen carries the bottle (its snapshot slot) and plays the Specimen's first clip, in one undo step. The shop counter's Serve bottles the brew and floats it.",
+  "The route depth dial drags the selected route's depth (one undo step per drag); Curve, Smooth and Range are marked 'later'.",
+  "The racks are three variants (Observatory a list, Greenhouse a ring, Athanor a cabinet) with more place types (loops, layers, bounces, kits, samples, plug-in slots later); the rack's contents are still view state."
+ ],
+ "shots": [
+  "01-classic-with-switcher.png",
+  "02-rightclick-menu.png",
+  "03-palette.png",
+  "04-observatory-genome-normal-size.png",
+  "05-greenhouse-genome-normal-size.png",
+  "06-athanor-genome-normal-size.png",
+  "07-observatory-depth-dial.png",
+  "08-athanor-journey-one-scene.png",
+  "09-athanor-shop-counter.png",
+  "10-athanor-shop-counter-served.png",
+  "11-observatory-rack.png",
+  "12-greenhouse-rack.png",
+  "13-athanor-rack.png"
+ ],
+ "data": {
+  "wall_seconds": 40.8,
+  "app_log_tail": "info: 3DAW 4c96dea-20261218 starting; macOS 27.2.1; pid 614\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.745 (build 745); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic not_asked, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-614/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:49755/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

@@ -89,7 +89,193 @@ pub const State = struct {
     /// tracks there were before it.
     pending_add: u64 = 0,
     pending_tracks: u32 = 0,
+    /// D164 round 2: the look last used (a `proto` code, screen 0; 0 = Classic) and the Athanor
+    /// journey (1 one scene, 2 the shop counter), saved per user with the workspace prefs.
+    pref: u8 = 0,
+    pref_jalt: u8 = 1,
+    /// The Lab's area is shown full size (Large).
+    large: bool = false,
+    /// D165 "float onto MIDI": a new MIDI track whose Specimen carries the bottle (a snapshot
+    /// slot, else the sound as it is) and plays the Specimen's first clip. Built over a few frames
+    /// (track, instrument, params + clip, notes) under one undo key.
+    fl_stage: u8 = 0,
+    fl_key: u64 = 0,
+    fl_src_dev: Id = 0,
+    fl_slot: ?u8 = null,
+    fl_track: Id = 0,
+    fl_tracks: u32 = 0,
+    fl_clip: ?struct { id: Id, start: core.Tick, length: core.Tick } = null,
+    fl_notes: [512]core.project.NewNote = undefined,
+    fl_count: u16 = 0,
+    /// The route depth dial being dragged: its slot and where the drag started.
+    depth_slot: u8 = 0,
+    depth_y0: f32 = 0,
+    depth_v0: f32 = 0,
 };
+
+/// The look names a user's prefs keep (`State.pref`).
+pub const pref_names = [_][]const u8{ "classic", "observatory", "greenhouse", "athanor" };
+pub fn prefName(v: *const View) []const u8 {
+    return pref_names[if (v.lab.pref == 0) 0 else proto.lookOf(v.lab.pref) + 1];
+}
+pub fn setPrefName(v: *View, name: []const u8, journey: []const u8) void {
+    for (pref_names, 0..) |n, k| if (std.mem.eql(u8, n, name)) {
+        v.lab.pref = if (k == 0) 0 else proto.encode(k - 1, 0);
+    };
+    v.lab.pref_jalt = if (std.mem.eql(u8, journey, "counter")) 2 else 1;
+}
+fn remember(v: *View) void {
+    v.lab.pref = if (v.lab.proto == 0) 0 else proto.encode(proto.lookOf(v.lab.proto), 0);
+    if (v.lab.play.jalt != 0) v.lab.pref_jalt = v.lab.play.jalt;
+}
+
+/// The area showing the Lab in the current workspace, if any.
+pub fn labArea(v: *const View) ?u16 {
+    const av = @import("areas_view.zig");
+    const t = av.tree(v);
+    for (t.nodes[0..t.n_nodes], 0..) |n, i| if (n.live and t.isArea(@intCast(i)) and n.editor == .specimen_lab) return @intCast(i);
+    return null;
+}
+/// Show the Lab: the focused area becomes it when no area shows it yet.
+fn ensureVisible(v: *View) ?u16 {
+    if (labArea(v)) |i| return i;
+    const av = @import("areas_view.zig");
+    const t = av.tree(v);
+    var pick: ?u16 = if (t.focus < t.n_nodes and t.nodes[t.focus].live and t.isArea(t.focus)) t.focus else null;
+    if (pick == null) {
+        // the largest area that is not a bar
+        var best: f32 = 0;
+        var s: @import("area_tree.zig").Solution = .{};
+        av.solve(v, &s);
+        for (t.nodes[0..t.n_nodes], 0..) |n, i| {
+            if (!n.live or !t.isArea(@intCast(i))) continue;
+            switch (n.editor) {
+                .control_bar, .status_bar, .time_ruler, .edit_tools, .cmdline => continue,
+                else => {},
+            }
+            if (!s.shown[i]) continue;
+            const rr = s.rect[i];
+            if (rr.w * rr.h > best) {
+                best = rr.w * rr.h;
+                pick = @intCast(i);
+            }
+        }
+    }
+    const i = pick orelse return null;
+    _ = av.apply(v, i, .{ .set_editor = .specimen_lab }) catch return null;
+    return i;
+}
+
+/// D164 round 2: open a look from anywhere (header, ⇧Space palette, right-click, ⌘⌥⇧Y).
+/// `n`: 0 Classic, 1 Observatory, 2 Greenhouse, 3 Athanor, 4 Athanor journey one scene,
+/// 5 Athanor journey shop counter, 6 cycle Classic -> Observatory -> Greenhouse -> Athanor.
+pub fn setLook(v: *View, n: u8) void {
+    _ = ensureVisible(v);
+    v.lab.proto_env = true;
+    const cur = v.lab.proto;
+    switch (n) {
+        0 => v.lab.proto = 0,
+        1...3 => v.lab.proto = proto.encode(n - 1, if (cur == 0) 0 else proto.screenOf(cur)),
+        4, 5 => {
+            v.lab.proto = proto.encode(2, 4);
+            v.lab.play.jalt = n - 3;
+        },
+        else => v.lab.proto = if (cur == 0) proto.encode(0, 0) else if (proto.lookOf(cur) == 2) 0 else proto.encode(proto.lookOf(cur) + 1, proto.screenOf(cur)),
+    }
+    remember(v);
+}
+/// D165: float a bottle onto MIDI (see `State.fl_stage`). `slot` = the bottle's snapshot slot.
+pub fn startFloat(v: *View, slot: ?u8, key_in: u64) void {
+    if (v.lab.fl_stage != 0) return;
+    const p = v.project orelse return;
+    const loc = p.findDevice(v.lab.dev) orelse return;
+    const src_tr = &p.tracks.items[loc.track];
+    v.lab.fl_src_dev = v.lab.dev;
+    v.lab.fl_slot = slot;
+    v.lab.fl_clip = if (src_tr.midi_clips.items.len > 0) .{ .id = src_tr.midi_clips.items[0].id, .start = src_tr.midi_clips.items[0].start, .length = src_tr.midi_clips.items[0].length } else null;
+    v.lab.fl_count +%= 1;
+    const key = if (key_in != 0) key_in else nextKey(v);
+    v.lab.fl_key = key;
+    var nb: [24]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "Bottle {d}", .{if (slot) |sl| sl + 1 else v.lab.fl_count}) catch "Bottle";
+    v.edit(.{ .add_track = .{ .name = core.Name.from(name), .color = 0x3fa58c, .kind = .midi } }, key);
+    v.lab.fl_tracks = @intCast(p.tracks.items.len);
+    v.lab.fl_stage = 1;
+}
+fn advanceFloat(v: *View, p: *const core.Project) void {
+    const key = v.lab.fl_key;
+    switch (v.lab.fl_stage) {
+        1 => if (p.tracks.items.len > v.lab.fl_tracks) {
+            var newest: ?*const core.Track = null;
+            for (p.tracks.items) |*tr| if (tr.kind == .midi and (newest == null or tr.id > newest.?.id)) {
+                newest = tr;
+            };
+            const tr = newest orelse {
+                v.lab.fl_stage = 0;
+                return;
+            };
+            v.lab.fl_track = tr.id;
+            v.edit(.{ .set_instrument = .{ .track = tr.id, .kind = .specimen } }, key);
+            v.lab.fl_stage = 2;
+        },
+        2 => {
+            const ti = p.trackIndex(v.lab.fl_track) orelse {
+                v.lab.fl_stage = 0;
+                return;
+            };
+            const tr = &p.tracks.items[ti];
+            var nd: ?*const core.Device = null;
+            for (tr.devices.items) |*d| if (d.kind == .specimen) {
+                nd = d;
+            };
+            const d = nd orelse return; // not there yet
+            const sloc = p.findDevice(v.lab.fl_src_dev) orelse {
+                v.lab.fl_stage = 0;
+                return;
+            };
+            const src = &p.tracks.items[sloc.track].devices.items[sloc.device];
+            const want: *const [core.fx.max_params]f32 = if (v.lab.fl_slot) |sl| (if (src.slots[sl].used) &src.slots[sl].fx else &src.fx) else &src.fx;
+            for (0..core.fx.specs(.specimen).len) |k| if (d.fx[k] != want[k]) {
+                v.edit(.{ .set_fx_param = .{ .device = d.id, .param = @intCast(k), .value = want[k] } }, key);
+            };
+            if (v.lab.fl_clip) |cl| {
+                v.edit(.{ .add_midi_clip = .{ .track = tr.id, .start = cl.start, .length = cl.length, .name = core.Name.from("floated") } }, key);
+                v.lab.fl_stage = 3;
+            } else {
+                v.req(.{ .label_step = .{ .key = key, .label = "float_onto_midi" } });
+                v.lab.fl_stage = 0;
+            }
+        },
+        3 => {
+            const ti = p.trackIndex(v.lab.fl_track) orelse {
+                v.lab.fl_stage = 0;
+                return;
+            };
+            const tr = &p.tracks.items[ti];
+            if (tr.midi_clips.items.len == 0) return; // not there yet
+            const sloc = p.findDevice(v.lab.fl_src_dev) orelse {
+                v.lab.fl_stage = 0;
+                return;
+            };
+            const src_tr = &p.tracks.items[sloc.track];
+            var n: usize = 0;
+            if (v.lab.fl_clip) |cl| for (src_tr.notes.items) |nt| if (nt.clip == cl.id and n < v.lab.fl_notes.len) {
+                v.lab.fl_notes[n] = .{ .tick = nt.tick, .length = nt.length, .key = nt.key, .velocity = nt.velocity };
+                n += 1;
+            };
+            if (n > 0) v.edit(.{ .add_notes = .{ .clip = tr.midi_clips.items[0].id, .notes = v.lab.fl_notes[0..n] } }, key);
+            v.req(.{ .label_step = .{ .key = key, .label = "float_onto_midi" } });
+            v.lab.fl_stage = 0;
+        },
+        else => {},
+    }
+}
+
+/// Large: the Lab's area full size, and back.
+pub fn toggleLarge(v: *View) void {
+    const i = ensureVisible(v) orelse return;
+    _ = @import("areas_view.zig").apply(v, i, .maximize) catch {};
+}
 
 fn protoCode(k: u8) u16 {
     return code(.proto, k);
@@ -228,7 +414,9 @@ fn btn(v: *View, e: *draw.Emitter, r: Rect, label: []const u8, on: bool, col: Rg
     v.node(target, r, clip);
 }
 
-pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
+pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r_full: Rect) void {
+    const r_in = r_full;
+    const r: Rect = .{ .x = r_in.x, .y = r_in.y + proto.strip_h, .w = r_in.w, .h = @max(0, r_in.h - proto.strip_h) };
     const t = &v.tok;
     const l = &t.look;
     const ink = t.text_primary;
@@ -238,6 +426,7 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
     var L = layout(r);
     layoutBands(&L, v.lab.open_band);
     v.lab.L = L;
+    if (v.lab.fl_stage != 0) advanceFloat(v, p);
     if (v.lab.pending_add != 0) {
         // the track added last frame gets its Specimen (same undo step) and the selection
         if (p.tracks.items.len > v.lab.pending_tracks) {
@@ -264,10 +453,16 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
     v.lab.dev = d.id;
     v.lab.track = sp.track;
     if (!v.lab.proto_env) {
+        // the look last used (saved per user), unless a test asks for one
         v.lab.proto_env = true;
-        v.lab.proto = proto.fromEnv();
+        const env = proto.fromEnv();
+        v.lab.proto = if (env != 0) env else v.lab.pref;
+        v.lab.play.jalt = v.lab.pref_jalt;
     }
-    if (v.lab.proto != 0) return proto.draw_(v, e, p, d, r, &protoCode);
+    if (labArea(v)) |ai| v.lab.large = @import("areas_view.zig").tree(v).maximized == ai;
+    if (v.lab.proto != 0) return proto.draw_(v, e, p, d, r_in, &protoCode);
+    v.lab.play.live = @splat(false);
+    proto.switcher(v, e, r_in, 0, &protoCode);
     const fx = &d.fx;
     // ---- the ring
     const st = L.stage;
@@ -390,17 +585,6 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
         btn(v, e, a, acts[k], on, if (k == 3) hex("#ff4f4f") else acc, pc, .{ .lab = code(.act, k) });
     }
     if (v.lab.msg_len > 0) e.text(.micro, v.lab.msg[0..v.lab.msg_len], pc.x, L.msg_y, dim, pc);
-    // D164 phase 2: the three looks of the Specimen (Observatory, Greenhouse, Athanor)
-    for (0..proto.n_look) |k| {
-        const lr = lookChip(&L, k);
-        btn(v, e, lr, proto.looks[k], false, proto.lookAccent(k), pc, .{ .lab = code(.proto, proto.Id.look0 + k) });
-    }
-}
-
-/// The classic Lab's look chips (bottom of the panel).
-pub fn lookChip(L: *const Layout, k: usize) Rect {
-    const w = (L.panel.w - 8) / 3;
-    return .{ .x = L.panel.x + @as(f32, @floatFromInt(k)) * (w + 4), .y = L.panel.y + L.panel.h - 26, .w = w, .h = 22 };
 }
 
 // ------------------------------------------------------------------ input
@@ -439,7 +623,26 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
     if (h == .proto) {
         const key = nextKey(v);
         v.lab.key = key;
+        if (i == proto.Id.large) return toggleLarge(v);
+        if (i == proto.Id.float or i == proto.Id.serve) {
+            // serving first bottles the brew (proto.press), then floats it
+            v.lab.proto = proto.press(v, v.lab.proto, @intCast(i), device(v), key);
+            startFloat(v, v.lab.play.last_slot, key);
+            return;
+        }
+        if (i == proto.Id.depth) {
+            // drag the selected route's depth (one undo step per drag)
+            const d = device(v) orelse return;
+            const slot = proto.selectedRoute(&d.fx, &v.lab.play) orelse return;
+            v.lab.depth_slot = @intCast(slot);
+            v.lab.depth_y0 = y;
+            v.lab.depth_v0 = G.routeOf(&d.fx, slot).depth;
+            v.lab.drag = c;
+            v.drag = .lab_drag;
+            return;
+        }
         v.lab.proto = proto.press(v, v.lab.proto, @intCast(i), device(v), key);
+        remember(v);
         // a note medallion / branch row plays its branch while held (as the classic Lab's branches)
         if (i >= proto.Id.note0 and i < proto.Id.note0 + 12) if (device(v)) |d| {
             const mode: G.BranchMode = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(d.fx[S.branch_mode]), 0, 4))));
@@ -527,6 +730,14 @@ pub fn pointerDrag(v: *View, x: f32, y: f32) void {
     const i: usize = c & 0xff;
     const L = &v.lab.L;
     const key = v.lab.key;
+    if (hitOf(c) == .proto and i == proto.Id.depth) {
+        // 120 pt of travel = the whole range; the depth never reaches 0 by dragging (that
+        // would switch the route off: remove it from the grid instead)
+        var nv = std.math.clamp(v.lab.depth_v0 + (v.lab.depth_y0 - y) / 120, -1, 1);
+        if (@abs(nv) < 0.01) nv = if (v.lab.depth_v0 >= 0) 0.01 else -0.01;
+        set(v, S.route(v.lab.depth_slot, S.route_depth), nv, key);
+        return;
+    }
     switch (hitOf(c)) {
         .star => {
             const w = toWorld(L, x, y);
@@ -593,7 +804,9 @@ fn breed(v: *View, d: *const core.Device, key: u64) void {
 
 // ------------------------------------------------------------------ MCP tree (D13)
 
-pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, area_id: []const u8, r: Rect) !void {
+pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, area_id: []const u8, r_full: Rect) !void {
+    // the classic Lab sits below the look switcher (D164 round 2)
+    const r: Rect = .{ .x = r_full.x, .y = r_full.y + proto.strip_h, .w = r_full.w, .h = @max(0, r_full.h - proto.strip_h) };
     const put = View.put;
     const F = std.fmt.bufPrint;
     var idb: [48]u8 = undefined;
@@ -614,7 +827,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             rn += part.len;
         }
         const rack_s = rbuf[0..rn];
-        try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen design study", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"proto\":{d},\"gene\":{d},\"seals\":{d},\"src\":{d},\"route_gene\":{d},\"routes_src\":{d},\"brew_steps\":{d},\"poured\":{},\"grind\":{d},\"bottles\":{d},\"pick\":{d},\"rack\":[{s}],\"page\":{d},\"mute\":{d},\"solo\":{d},\"choke_sel\":{d},\"span_sel\":{d},\"jalt\":{d},\"rack_sel\":{d},\"step\":{d},\"note\":{d}}}", .{ sp.dev.id, v.lab.proto, v.lab.play.gene, v.lab.play.seals, v.lab.play.src, v.lab.play.route_gene, v.lab.play.routes[v.lab.play.src], v.lab.play.n_path, v.lab.play.poured, v.lab.play.grind, v.lab.play.bottles, v.lab.play.pick, rack_s, v.lab.play.page, v.lab.play.mute, v.lab.play.solo, v.lab.play.choke[v.lab.play.rack_sel], v.lab.play.span[v.lab.play.rack_sel], v.lab.play.jalt, v.lab.play.rack_sel, v.lab.play.step, v.lab.play.note }) });
+        try put(w, first, filter, .{ .id = "lab", .parent = area_id, .role = "group", .name = "Specimen design study", .rect = r, .visible = true, .value = try F(&vb, "{{\"device\":{d},\"proto\":{d},\"gene\":{d},\"seals\":{d},\"src\":{d},\"route_gene\":{d},\"routes_src\":{d},\"brew_steps\":{d},\"poured\":{},\"grind\":{d},\"bottles\":{d},\"pick\":{d},\"rack\":[{s}],\"page\":{d},\"mute\":{d},\"solo\":{d},\"choke_sel\":{d},\"span_sel\":{d},\"jalt\":{d},\"rack_sel\":{d},\"step\":{d},\"note\":{d},\"match\":{d:.3},\"served\":{d},\"large\":{},\"pref\":\"{s}\"}}", .{ sp.dev.id, v.lab.proto, v.lab.play.gene, v.lab.play.seals, v.lab.play.src, v.lab.play.route_gene, v.lab.play.routes[v.lab.play.src], v.lab.play.n_path, v.lab.play.poured, v.lab.play.grind, v.lab.play.bottles, v.lab.play.pick, rack_s, v.lab.play.page, v.lab.play.mute, v.lab.play.solo, v.lab.play.choke[v.lab.play.rack_sel], v.lab.play.span[v.lab.play.rack_sel], v.lab.play.jalt, v.lab.play.rack_sel, v.lab.play.step, v.lab.play.note, proto.orderMatch(sp.dev, v.lab.play.order), v.lab.play.served, v.lab.large, prefName(v) }) });
         const pl = &v.lab.play;
         for (0..256) |k| if (pl.live[k]) try put(w, first, filter, .{ .id = try F(&idb, "lab.proto.{d}", .{k}), .parent = "lab", .role = "button", .name = proto.nodeName(@intCast(k)), .rect = pl.nodes[k], .visible = true, .actions = "[\"click\"]" });
         return;
@@ -648,7 +861,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         try put(w, first, filter, .{ .id = try F(&idb, "lab.slot.{d}", .{k}), .parent = "lab", .role = "button", .name = "Snapshot slot", .rect = s, .visible = true, .value = if (sp.dev.slots[k].used) "{\"used\":true}" else "{\"used\":false}", .actions = "[\"click\",\"shift_click\"]" });
         if (sp.dev.slots[k].used) try put(w, first, filter, .{ .id = try F(&idb, "lab.slot.{d}.clear", .{k}), .parent = "lab", .role = "button", .name = "Clear slot", .rect = L.clears[k], .visible = true, .actions = "[\"click\"]" });
     }
-    for (0..proto.n_look) |k| try put(w, first, filter, .{ .id = try F(&idb, "lab.look.{d}", .{k}), .parent = "lab", .role = "button", .name = proto.looks[k], .rect = lookChip(&L, k), .visible = true, .actions = "[\"click\"]" });
+    for (0..256) |k| if (v.lab.play.live[k]) try put(w, first, filter, .{ .id = try F(&idb, "lab.proto.{d}", .{k}), .parent = "lab", .role = "button", .name = proto.nodeName(@intCast(k)), .rect = v.lab.play.nodes[k], .visible = true, .actions = "[\"click\"]" });
     const act_ids = [_][]const u8{ "breed", "export", "import", "rec", "render" };
     for (L.acts, 0..) |a, k| try put(w, first, filter, .{ .id = try F(&idb, "lab.act.{s}", .{act_ids[k]}), .parent = "lab", .role = "button", .name = acts[k], .rect = a, .visible = true, .actions = "[\"click\"]" });
 }

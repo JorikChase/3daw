@@ -57,7 +57,7 @@ pub fn screen(c: *const Ctx, k: usize) void {
         2 => network(c),
         3 => learn(c),
         4 => journey(c),
-        else => P.rackScreen(c, .{ .panel = &panel, .cabinet = hex("#0f1a24"), .socket = hex("#05090d"), .ink = ink, .dim = dim, .on_cab = ink, .on_cab_dim = dim, .accent = cyan }),
+        else => P.rackScreen(c, .{ .panel = &panel, .cabinet = hex("#0f1a24"), .socket = hex("#05090d"), .ink = ink, .dim = dim, .on_cab = ink, .on_cab_dim = dim, .accent = cyan, .variant = .list }),
     }
 }
 
@@ -602,14 +602,15 @@ fn network(c: *const Ctx) void {
     for (&ys, 0..) |*q, i| q.* = 0.9 - 0.8 * std.math.pow(f32, fi(i) / 63, 1.8);
     prim.plot(c.e, pr.inset(4), &ys, amber, .{ .mode = .fill, .fill = 0.15, .width = 2 }, c.r);
     P.text(c, .micro, "source in -> gene out", pr.x + 4, pr.y + pr.h - 4, dim);
-    const knobs = [_][]const u8{ "Depth", "Curve", "Smooth", "Range" };
+    const knobs = [_][]const u8{ "Depth", "Curve (later)", "Smooth (later)", "Range (later)" };
     for (knobs, 0..) |kn, i| {
         const kx = pr.x + pr.w + 36 + fi(i % 2) * 64;
         const ky = pr.y + 20 + fi(i / 2) * 56;
-        const v = 0.35 + 0.15 * fi(i);
+        const v = P.knobValue(c, i);
         P.dot(c, kx, ky, 16, hex("#121c26"));
-        prim.arc(c.e, kx, ky, 18, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * v, amber, .{ .thickness = 3, .round_caps = true }, c.r);
+        prim.arc(c.e, kx, ky, 18, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * v, if (i == 0) amber else faint, .{ .thickness = 3, .round_caps = true }, c.r);
         P.textC(c, .micro, kn, kx, ky + 30, dim);
+        if (i == 0) P.depthKnob(c, kx, ky, 20, ink);
     }
     badge(c, pr.x + pr.w + 18, pr.y + 4, 3, "");
     yy = pr.y + pr.h + 22;
@@ -859,6 +860,7 @@ fn journey(c: *const Ctx) void {
         .{ .t = "5  Back on the timeline", .fn_ = "= a clip or a slot recall", .d = "drop it on a lane: a MIDI clip\nthat recalls that slot, or the\nrendered audio" },
     };
     P.stepButtons(c, r.x + r.w - 212, r.y + 22, cyan, ink);
+    P.floatButtons(c, r.x + r.w - 430, r.y + 22, lime, hex("#04070a"));
     for (frames, 0..) |f, i| {
         const fr = rect(r.x + 20 + fi(i) * (fw + 12), sy, fw, fh);
         panel(c, fr, "");

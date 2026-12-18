@@ -166,20 +166,28 @@ fn genome(c: *const Ctx) void {
     // ---- left: the cauldron on its stand, the four dials, the sealed jars (snapshots)
     const lx = r.x + 24;
     const lw: f32 = 270;
+    // proportional to the height (D164 round 2: works at a normal panel size)
+    const col_h = r.h - 72 - 96;
+    const orb_r = std.math.clamp(col_h * 0.17, 48, 92);
     const ocx = lx + lw / 2;
-    const ocy = top + 120;
-    for (0..5) |i| P.blob(c, ocx - 36 + fi(i) * 18, ocy + 122, 14 - fi(i % 2) * 4, alpha(if (i % 2 == 0) ember else gold, 200));
-    ink(c, .{ ocx - 80, ocy + 132 }, .{ ocx + 80, ocy + 132 }, 2, inkC, 1);
-    ink(c, .{ ocx - 62, ocy + 40 }, .{ ocx - 84, ocy + 134 }, 2.2, inkC, 2);
-    ink(c, .{ ocx + 62, ocy + 40 }, .{ ocx + 84, ocy + 134 }, 2.2, inkC, 3);
-    ink(c, .{ ocx, ocy + 90 }, .{ ocx, ocy + 134 }, 2.2, inkC, 4);
+    const ocy = top + orb_r + 24;
+    const foot = ocy + orb_r * 1.35;
+    for (0..5) |i| P.blob(c, ocx - 36 + fi(i) * 18, foot - 10, 14 - fi(i % 2) * 4, alpha(if (i % 2 == 0) ember else gold, 200));
+    ink(c, .{ ocx - 80, foot }, .{ ocx + 80, foot }, 2, inkC, 1);
+    ink(c, .{ ocx - orb_r * 0.67, ocy + orb_r * 0.45 }, .{ ocx - 84, foot + 2 }, 2.2, inkC, 2);
+    ink(c, .{ ocx + orb_r * 0.67, ocy + orb_r * 0.45 }, .{ ocx + 84, foot + 2 }, 2.2, inkC, 3);
+    ink(c, .{ ocx, ocy + orb_r }, .{ ocx, foot + 2 }, 2.2, inkC, 4);
     const strata = [_]prim.Stratum{ .{ .color = verdigris, .frac = 0.25 + 0.15 * c.dna[0] }, .{ .color = ember, .frac = 0.25 + 0.15 * c.dna[7] }, .{ .color = amethyst, .frac = 0.5 } };
-    P.orb3d(c, ocx, ocy, 92, .{ .col = hex("#b5642e"), .level = 0.42 + 0.35 * c.grow, .core = alpha(gold, 120), .strata = &strata, .bubbles = 0.45, .shadow = false });
-    P.textC(c, .micro, "the cauldron: the sound as it plays now", ocx, ocy + 152, tan);
-    dial(c, lx + 62, top + 330, 30, c.aton, ember, "Heat", "Atonality");
-    dial(c, lx + lw - 62, top + 330, 30, c.grow, gold, "Time", "Grow All");
-    dial(c, lx + 62, top + 440, 30, c.mutate, amethyst, "Chaos", "Mutate");
-    dial(c, lx + lw - 62, top + 440, 30, c.morph, verdigris, "Blend", "Morph A>B");
+    P.orb3d(c, ocx, ocy, orb_r, .{ .col = hex("#b5642e"), .level = 0.42 + 0.35 * c.grow, .core = alpha(gold, 120), .strata = &strata, .bubbles = 0.45, .shadow = false });
+    P.textC(c, .micro, "the cauldron: the sound as it plays now", ocx, foot + 18, tan);
+    const jar_top = r.y + r.h - 110;
+    const dr = std.math.clamp((jar_top - foot - 40) / 5.2, 18, 30);
+    const d1 = foot + 30 + dr;
+    const d2 = d1 + dr * 2 + 44;
+    dial(c, lx + 62, d1, dr, c.aton, ember, "Heat", "Atonality");
+    dial(c, lx + lw - 62, d1, dr, c.grow, gold, "Time", "Grow All");
+    dial(c, lx + 62, d2, dr, c.mutate, amethyst, "Chaos", "Mutate");
+    dial(c, lx + lw - 62, d2, dr, c.morph, verdigris, "Blend", "Morph A>B");
     const jy = r.y + r.h - 96;
     P.text(c, .micro, "SEALED JARS  (snapshot slots)", lx + 8, jy - 6, cream);
     for (0..6) |i| {
@@ -226,7 +234,7 @@ fn shelf(c: *const Ctx, r: Rect, b: usize) void {
         P.paperTag(c, cr);
         c.e.text(.micro, gn.name, cr.x + 6, cr.y + 13, inkC, c.r);
         const vt = P.geneText(c, k, c.dna[k], &nb);
-        c.e.text(.xs_medium, vt, cr.x + cr.w - c.e.measure(.xs_medium, vt) - 22, cr.y + 13, tk.mix(geneCol(k), inkC, 0.3), c.r);
+        if (c.e.measure(.micro, gn.name) + c.e.measure(.xs_medium, vt) + 34 < cr.w) c.e.text(.xs_medium, vt, cr.x + cr.w - c.e.measure(.xs_medium, vt) - 22, cr.y + 13, tk.mix(geneCol(k), inkC, 0.3), c.r);
         const sr = rect(cr.x + cr.w - 17, cr.y + 3, 13, 13);
         if (sealed(c, k)) P.blob(c, sr.x + 6.5, sr.y + 6.5, 6, seal) else P.inkCircle(c, sr.x + 6.5, sr.y + 6.5, 5, 1, alpha(inkC, 150), k);
         P.hot(c, Id.seal0 + @as(u8, @intCast(k)), sr);
@@ -526,15 +534,16 @@ fn network(c: *const Ctx) void {
     for (&ys, 0..) |*q, i| q.* = 0.9 - 0.8 * std.math.pow(f32, fi(i) / 47, 1.7);
     inkPlot(c, pr.inset(6), &ys, ember, true);
     P.text(c, .micro, "source in -> gene out", pr.x + 4, pr.y + pr.h + 12, faded);
-    const knobs = [_][]const u8{ "Depth", "Curve", "Smooth", "Range" };
+    const knobs = [_][]const u8{ "Depth", "Curve (later)", "Smooth (later)", "Range (later)" };
     for (knobs, 0..) |kn, i| {
         const kx = pr.x + pr.w + 40 + fi(i % 2) * 70;
         const ky = pr.y + 22 + fi(i / 2) * 62;
-        const val = 0.35 + 0.15 * fi(i);
+        const val = P.knobValue(c, i);
         P.blob(c, kx, ky, 17, alpha(parchment2, 255));
-        prim.arc(c.e, kx, ky, 15, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * val, alpha(ember, 220), .{ .thickness = 4, .round_caps = true }, c.r);
+        prim.arc(c.e, kx, ky, 15, prim.dial_a0, prim.dial_a0 + (prim.dial_a1 - prim.dial_a0) * val, alpha(if (i == 0) ember else faded, 220), .{ .thickness = 4, .round_caps = true }, c.r);
         P.inkCircle(c, kx, ky, 17, 1.1, inkC, i + 400);
         P.textC(c, .micro, kn, kx, ky + 30, inkC);
+        if (i == 0) P.depthKnob(c, kx, ky, 18, inkC);
     }
     const notes = [_][]const u8{ "16 valves, fixed slots: realtime-safe", "each valve is a device param (undo, automation)", "a red seal blocks every valve into its gene" };
     var ny = L.y + L.h - 44;
@@ -604,6 +613,7 @@ fn brew(c: *const Ctx) void {
     // ---- bottles (the family)
     const B = rect(M.x + M.w + 14, top, r.x + r.w - 24 - (M.x + M.w + 14), th);
     sheet(c, B, fmt(&nb, "Bottles  ({d})", .{pl.bottles}));
+    button(c, rect(B.x + B.w - 138, B.y + 10, 122, 22), "Float onto MIDI", pl.bottles > 0, verdigris, Id.float);
     const bw = (B.w - 24) / 4;
     for (0..8) |i| {
         const x = B.x + 12 + bw * (fi(i % 4) + 0.5);
@@ -884,7 +894,7 @@ fn stepBtns(c: *const Ctx) void {
 }
 
 /// A numbered waypoint medallion with its step and the real function behind it.
-fn waypoint(c: *const Ctx, x: f32, y: f32, n: usize, t: []const u8, f: []const u8, right: bool) void {
+fn waypoint(c: *const Ctx, x: f32, y: f32, n: usize, t: []const u8, f: []const u8, right: bool, id: u8) void {
     var nb: [4]u8 = undefined;
     const on = c.v.lab.play.step == n - 1;
     if (on) P.blob(c, x, y, 22, alpha(gold, 160));
@@ -896,6 +906,8 @@ fn waypoint(c: *const Ctx, x: f32, y: f32, n: usize, t: []const u8, f: []const u
     P.paperTag(c, lr);
     c.e.text(.xs_medium, t, lr.x + 8, lr.y + 14, inkC, c.r);
     c.e.text(.micro, f, lr.x + 8, lr.y + 27, if (on) seal else sepia, c.r);
+    // each marker does its step (D179: the journey is playable)
+    P.hot(c, id, rect(@min(x - 14, lr.x), lr.y, @max(x + 14, lr.x + lr.w) - @min(x - 14, lr.x), lr.h));
 }
 
 fn quad(a: [2]f32, q: [2]f32, b: [2]f32, t: f32) [2]f32 {
@@ -1028,12 +1040,12 @@ fn journeyScene(c: *const Ctx) void {
         prev = q;
     }
     if (pl.step >= 3) P.orb3d(c, land[0], land[1], 12, .{ .col = verdigris, .level = 0.6, .helix = false });
-    waypoint(c, orb_p[0] + 6, orb_p[1] - 62, 1, "It breathes", "the orb shows the sound playing", true);
-    waypoint(c, fx + 40, base_y - 120, 2, "Open the athanor", "double-click: the Lab on this device", true);
-    waypoint(c, mx, base_y - 128, 3, "Grind & steer", "herbs = branches; the map; learn", true);
-    waypoint(c, sx - 24, base_y - 236, 4, "Distil & bottle", "fit to the sample; store a slot", false);
-    waypoint(c, land[0] + 300, bench.y - 34, 5, "Float onto MIDI", "the clip now plays the bottle", true);
-    waypoint(c, kr.x - 12, kr.y + kr.h * 0.62, 6, "Or into the rack", "a free place, on its own key", false);
+    waypoint(c, orb_p[0] + 6, orb_p[1] - 62, 1, "It breathes", "click: hear it", true, Id.note0);
+    waypoint(c, fx + 40, base_y - 120, 2, "Open the athanor", "click: the genome on the bench", true, 0);
+    waypoint(c, mx, base_y - 128, 3, "Grind & steer", "click: herbs, the map, learn", true, 3);
+    waypoint(c, sx - 24, base_y - 236, 4, "Distil & bottle", "click: bottle it (a snapshot)", false, Id.bottle);
+    waypoint(c, land[0] + 300, bench.y - 34, 5, "Float onto MIDI", "click: a new MIDI track plays it", true, Id.float);
+    waypoint(c, kr.x - 12, kr.y + kr.h * 0.62, 6, "Or into the rack", "click: the rack", false, 5);
 }
 
 // ------------------------------------------------------------------ 5C: the shop counter
@@ -1076,7 +1088,7 @@ fn journeyCounter(c: *const Ctx) void {
                 0 => true,
                 1 => x < x0 + w * 0.7,
                 2 => P.unit(h) < 0.8,
-                else => x > x0 + w * 0.7 and pl.step >= 4,
+                else => (x - x0 - 14) / 46 < fi(pl.served),
             };
             if (!has) continue;
             P.vial(c, x, py - jar_h, 22, jar_h, .{ .level = 0.4 + 0.5 * P.unit(h), .col = tcols[i], .kind = if (i == 1) .flame else .strain, .seed = h % 997, .gens = 12 });
@@ -1095,70 +1107,64 @@ fn journeyCounter(c: *const Ctx) void {
     P.inkRect(c, ctr, 1.6, inkC, 20);
     const top_y = ctr.y + ctr.h - 78;
     ink(c, .{ ctr.x, top_y }, .{ ctr.x + ctr.w, top_y + 1 }, 1.2, inkC, 21);
-    // the ledger (the genome), open on the counter
-    const lg = rect(ctr.x + 20, top_y - 70, 200, 90);
-    P.paper(c, lg, parchment, 4);
-    for (0..G.n_dna) |k| {
-        const yy = lg.y + 10 + fi(k % 6) * 12;
-        const xx = lg.x + 10 + fi(k / 6) * 96;
-        c.e.text(.micro, P.short[k], xx, yy + 8, inkC, c.r);
-        P.wash(c, rect(xx + 28, yy + 2, 56 * c.dna[k], 6), geneCol(k), 3, 0.3);
+    // ---- the serving game (D179): order tickets, herbs, taste, stir, serve
+    if (!pl.poured) {
+        pl.target = P.orders[pl.order].dna;
+        pl.poured = true;
     }
-    // mortar, cauldron, bottles, the bell (render), the rack cabinet
-    const mx = ctr.x + 290;
-    P.wash(c, rect(mx - 36, top_y - 34, 72, 40), hex("#9a8a78"), 18, 0.4);
-    ink(c, .{ mx + 4, top_y - 20 }, .{ mx + 30, top_y - 70 }, 5, hex("#7a6a58"), 22);
-    const cx = ctr.x + ctr.w * 0.42;
-    P.orb3d(c, cx, top_y - 56, 54, .{ .col = hex("#b5642e"), .level = 0.55, .core = alpha(gold, 140), .bubbles = 0.5 });
-    for (0..5) |i| P.vial(c, cx + 110 + fi(i) * 28, top_y - 70, 18, 70, .{ .level = 0.7, .col = branchHue(i * 2), .kind = .flame, .seed = 300 + i, .gens = 12, .sealed = true });
-    const bell = [2]f32{ cx + 290, top_y - 16 };
-    P.wash(c, rect(bell[0] - 22, bell[1] - 30, 44, 30), gold, 18, 0.3);
-    P.inkRect(c, rect(bell[0] - 26, bell[1], 52, 6), 1, inkC, 23);
-    P.text(c, .micro, "the bell: render", bell[0] - 34, bell[1] + 22, cream);
-    const kr = rect(ctr.x + ctr.w - 170, top_y - 110, 150, 120);
-    P.wash(c, kr, hex("#6b4226"), 8, 0.5);
-    P.inkRect(c, kr, 1.4, inkC, 24);
-    for (0..6) |i| {
-        const ox = kr.x + 28 + fi(i % 3) * 47;
-        const oy = kr.y + 32 + fi(i / 3) * 52;
-        if (i == 4 or i == 5) {
-            var q: f32 = 0;
-            while (q < 1) : (q += 1.0 / 12.0) ink(c, .{ ox + 13 * @cos(q * std.math.tau), oy + 13 * @sin(q * std.math.tau) }, .{ ox + 13 * @cos(q * std.math.tau + 0.25), oy + 13 * @sin(q * std.math.tau + 0.25) }, 1, cream, i);
-        } else P.orb3d(c, ox, oy, 13, .{ .col = branchHue(i * 3 + 1), .level = 0.6, .helix = false, .bubbles = 0 });
+    // the order tickets, pinned to the counter's edge (each a drink of its own)
+    const tw: f32 = @min(170, (ctr.w - 40) * 0.17);
+    for (P.orders, 0..) |o, k| {
+        const tr = rect(ctr.x + 16 + fi(k % 2) * (tw + 8), ctr.y + 12 + fi(k / 2) * ((top_y - ctr.y - 20) / 2), tw, (top_y - ctr.y - 20) / 2 - 6);
+        const on = pl.order == k;
+        P.paperTag(c, tr);
+        if (on) P.inkRect(c, tr.inset(-3), 2, gold, k + 60);
+        var nb2: [24]u8 = undefined;
+        c.e.text(.micro, fmt(&nb2, "order {d}", .{k + 1}), tr.x + 8, tr.y + 13, sepia, c.r);
+        c.e.text(.xs_medium, o.name, tr.x + 8, tr.y + 28, inkC, c.r);
+        if (tr.h > 44) c.e.text(.micro, o.wants, tr.x + 8, tr.y + 42, faded, c.r);
+        P.hot(c, Id.order0 + @as(u8, @intCast(k)), tr);
     }
-    P.text(c, .micro, "the rack", kr.x + 4, kr.y - 6, cream);
-    // the moves between wall and counter
-    const take = [2]f32{ x0 + 14, spec_shelf - 30 };
-    var prev = take;
-    for (1..25) |i| {
-        const q = quad(take, .{ take[0] - 40, top_y - 160 }, .{ cx - 60, top_y - 90 }, fi(i) / 24);
-        if (i % 2 == 0) ink(c, prev, q, 2.4, gold, 600 + i);
-        prev = q;
+    // herbs: the 12 branch directions in small jars along the counter
+    const hx0 = ctr.x + 16 + 2 * (tw + 8) + 10;
+    const hw = (ctr.w * 0.32) / 12;
+    for (0..12) |b| {
+        const x = hx0 + hw * (fi(b) + 0.5);
+        P.vial(c, x, top_y - 66, @min(16, hw * 0.6), 58, .{ .level = 0.35 + 0.55 * G.branchDist(c.grow, b), .col = branchHue(b), .kind = if (b % 2 == 0) .strain else .crystal, .seed = b * 9 + 1, .gens = 12 });
+        P.textC(c, .micro, P.note_names[b], x, top_y + 12, cream);
+        P.hot(c, Id.herb0 + @as(u8, @intCast(b)), rect(x - hw / 2, top_y - 70, hw, 88));
     }
-    const back = [2]f32{ phx + 20, spec_shelf - 40 };
-    prev = .{ cx + 150, top_y - 80 };
-    for (1..25) |i| {
-        const q = quad(.{ cx + 150, top_y - 80 }, .{ phx + 140, top_y - 160 }, back, fi(i) / 24);
-        if (i % 2 == 0) ink(c, prev, q, 2.4, verdigris, 650 + i);
-        prev = q;
-    }
-    if (pl.step >= 3) P.vial(c, back[0], spec_shelf - (sh - 40), 22, sh - 40, .{ .level = 0.8, .col = verdigris, .kind = .flame, .seed = 5, .sealed = true, .selected = true });
-    // the steps, as notes pinned along the counter front
+    c.e.text(.micro, "herbs (each pushes the sound along its branch)", hx0, ctr.y + 14, cream, c.r);
+    // the cauldron: the brew as it is, and how close it is to the order
+    const cx2 = hx0 + ctr.w * 0.32 + 50;
+    P.orb3d(c, cx2, top_y - 44, @min(48, (top_y - ctr.y) * 0.45), .{ .col = hex("#b5642e"), .level = 0.55, .core = alpha(gold, 140), .bubbles = 0.5 });
+    const m = P.orderMatch(c.dev, pl.order);
+    var nb3: [48]u8 = undefined;
+    // the taste gauge
+    const gx = cx2 + 60;
+    const gr = rect(gx, ctr.y + 18, @max(80, ctr.x + ctr.w - 20 - gx), 14);
+    P.wash(c, gr, alpha(parchment2, 255), 7, 0.2);
+    P.wash(c, rect(gr.x, gr.y, @max(10, gr.w * m), gr.h), tk.mix(ember, verdigris, m), 7, 0.3);
+    P.inkRect(c, gr, 1, inkC, 70);
+    c.e.text(.xs_medium, fmt(&nb3, "taste: {d:.0}% like {s}", .{ m * 100, P.orders[pl.order].name }), gr.x, gr.y + 32, cream, c.r);
+    c.e.text(.micro, fmt(&nb3, "served {d}  ·  average {d:.0}%", .{ pl.served, if (pl.served > 0) pl.score / fi(pl.served) * 100 else 0 }), gr.x, gr.y + 48, tan, c.r);
+    button(c, rect(gr.x, top_y - 34, 70, 26), "Stir", true, ember, Id.stir);
+    button(c, rect(gr.x + 78, top_y - 34, 88, 26), "Serve", true, verdigris, Id.serve);
+    // what each move is
     const notes = [_][2][]const u8{
-        .{ "1  Its orb on the shelf", "the sound playing, at the shelf's start" },
-        .{ "2  Take a jar down", "open: the Lab on this device" },
-        .{ "3  Work the counter", "grind, steer, learn, seal genes" },
-        .{ "4  Bottle it", "store a slot (one undo step)" },
-        .{ "5  Put it on a shelf", "at the playhead: a clip plays it" },
-        .{ "6  Or into the rack", "a free place on its own key" },
+        .{ "1  Pick an order", "its drink is the target" },
+        .{ "2  Add herbs", "branch directions: one undo step each" },
+        .{ "3  Stir", "a step toward the order" },
+        .{ "4  Taste", "how close the sound is" },
+        .{ "5  Serve", "bottle it, onto a shelf (a MIDI track)" },
+        .{ "6  Next order", "every drink is its own" },
     };
     const nw = (ctr.w - 40) / 6;
     for (notes, 0..) |n, i| {
-        const nr = rect(ctr.x + 20 + fi(i) * nw, top_y + 14, nw - 10, 52);
-        if (nr.h < 30) break;
+        const nr = rect(ctr.x + 20 + fi(i) * nw, top_y + 20, nw - 10, ctr.y + ctr.h - top_y - 28);
+        if (nr.h < 26) break;
         P.paperTag(c, nr);
-        if (pl.step == i) P.inkRect(c, nr.inset(-3), 2, gold, i + 30);
-        c.e.text(.xs_medium, n[0], nr.x + 8, nr.y + 16, inkC, c.r);
-        c.e.text(.micro, n[1], nr.x + 8, nr.y + 30, sepia, c.r);
+        c.e.text(.xs_medium, n[0], nr.x + 8, nr.y + 15, inkC, c.r);
+        if (nr.h > 32) c.e.text(.micro, n[1], nr.x + 8, nr.y + 29, sepia, c.r);
     }
 }

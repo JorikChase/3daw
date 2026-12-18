@@ -71,6 +71,8 @@ pub const Panel = enum {
     help,
     /// D177 J2: the top bar's File menu (always a list).
     file,
+    /// D164 round 2: the Specimen Lab (its looks and journeys).
+    specimen,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -98,6 +100,7 @@ pub const Panel = enum {
             .report_only => "Report",
             .help => "Help",
             .file => "File",
+            .specimen => "Specimen",
         };
     }
 };
@@ -135,6 +138,8 @@ pub const Act = union(enum) {
     pr_color,
     browser_fold: bool,
     look: u8,
+    /// D164 round 2: lab_ui.setLook (0 Classic … 6 cycle), 7 = Large.
+    specimen_look: u8,
     menu_style: Style,
     /// D106 Settings: metronome on/off and level (dB).
     metronome: bool,
@@ -300,6 +305,7 @@ pub fn panelAt(v: *const View, target: vw.Target, x: f32, y: f32) ?struct { pane
         .piano_grid, .piano_area, .piano_vel_lane, .piano_note, .piano_note_r => .piano,
         .area_header, .area_body => |i| fromEditor(v, i),
         .overview => .overview,
+        .lab => .specimen,
         .session_slot => .session,
         .info_body => .info,
         else => return null, // an item: its own right-click behaviour stays
@@ -323,6 +329,7 @@ fn fromEditor(v: *const View, i: u16) Panel {
         .tool => .tool,
         .groove_pool => .groove_pool,
         .control_bar => .control_bar,
+        .specimen_lab => .specimen,
         else => .area,
     };
 }
@@ -468,6 +475,18 @@ fn buildItems(v: *View) void {
             for (std.enums.values(lb.PlugGroup)) |pg| _ = add(s, grp, pg.label(), .{ .plug_group = @intFromEnum(pg) }, v.lv_br.plug_group == pg);
         },
         .overview => _ = add(s, top, "Fit song", .fit_song, null),
+        .specimen => {
+            const proto = @import("specimen_proto.zig");
+            const cur = v.lab.proto;
+            const names = [_][]const u8{ "Classic Lab", "Observatory", "Greenhouse", "Athanor" };
+            for (names, 0..) |nm, k| _ = add(s, top, nm, .{ .specimen_look = @intCast(k) }, if (k == 0) cur == 0 else cur != 0 and proto.lookOf(cur) == k - 1);
+            const j = add(s, top, "Athanor journey", .sub, null);
+            const on_j = cur != 0 and proto.lookOf(cur) == 2 and proto.screenOf(cur) == 4;
+            _ = add(s, j, "One scene", .{ .specimen_look = 4 }, on_j and v.lab.play.jalt == 1);
+            _ = add(s, j, "The shop counter", .{ .specimen_look = 5 }, on_j and v.lab.play.jalt == 2);
+            _ = add(s, top, "Next look  ⌥⇧⌘Y", .{ .specimen_look = 6 }, null);
+            _ = add(s, top, if (v.lab.large) "Restore size" else "Large", .{ .specimen_look = 7 }, null);
+        },
         else => {},
     }
     // the one Customize entry: Look, Density, Show, Layout, Save to workspace
@@ -649,6 +668,7 @@ fn run(v: *View, a: Act) void {
         .pr_fit => if (L.panel.w > 0 and v.bottom == .piano) zoom.prFitClip(v, piano.parts(L), p),
         .browser_fold => |on| v.ws.browser.open = @splat(on),
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
+        .specimen_look => |k| if (k == 7) @import("lab_ui.zig").toggleLarge(v) else @import("lab_ui.zig").setLook(v, k),
         .menu_style => |st| setStyle(v, st),
         .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
         .track_freeze, .track_unfreeze, .track_flatten => if (v.sel_track) |tid| v.req(.{ .track_render = .{ .track = tid, .op = switch (a) {

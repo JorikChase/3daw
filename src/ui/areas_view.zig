@@ -899,6 +899,8 @@ pub fn prefsKey(v: *const View) u64 {
     h.update(std.mem.asBytes(&v.track_scale));
     h.update(std.mem.asBytes(&v.ws.list.items.len));
     h.update(std.mem.asBytes(&v.ctx.style));
+    h.update(std.mem.asBytes(&v.lab.pref));
+    h.update(std.mem.asBytes(&v.lab.pref_jalt));
     return h.final();
 }
 
@@ -921,7 +923,8 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .default_rev = wsp.default_rev });
+    const lab = @import("lab_ui.zig");
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene" });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -947,6 +950,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.list.deinit(v.gpa);
     v.ws.list = fresh;
     v.ws.active = 0;
+    @import("lab_ui.zig").setPrefName(v, prefs.specimen_look, prefs.specimen_journey);
     if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st0| {
         const st: vw.ctx_menu.Style = if (st0 == .radial and prefs.default_rev < wsp.list_menu_rev) .list else st0; // D172
         v.ctx.pref = st;
@@ -1192,6 +1196,11 @@ pub fn setDetachedFrame(v: *View, node: u16, w: f32, h: f32, screen: [2]f32) voi
 pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
     if (key == .escape and v.ws.menu.open) {
         v.ws.menu.open = false;
+        return true;
+    }
+    // D164 round 2: ⌘⌥⇧Y cycles the Specimen's looks (⌘⌥Y opens the Lab)
+    if (mods.cmd and mods.alt and mods.shift and !mods.ctrl and key == .y) {
+        @import("lab_ui.zig").setLook(v, 6);
         return true;
     }
     const w = cur(v);
