@@ -1479,6 +1479,28 @@ test "D152 a clip dragged partly / fully over another wins; moving it away does 
     try testing.expectEqual(h0, stateHash(&f.p));
 }
 
+test "D31 by keys: → on a selected clip moves its automation with it, as a drag does; one undo step per press" {
+    const gpa = testing.allocator;
+    var f = try F.init(gpa);
+    defer f.deinit();
+    const t0 = f.p.tracks.items[0].id;
+    const lane = (try f.p.apply(gpa, .{ .add_auto_lane = .{ .track = t0, .addr = .{ .owner = t0, .param = core.project.params.track_gain } } })).created;
+    _ = try f.p.apply(gpa, .{ .add_auto_points = .{ .lane = lane, .points = &.{ .{ .tick = 1 * tpq, .value = 0.2 }, .{ .tick = 3 * tpq, .value = 0.6 }, .{ .tick = 12 * tpq, .value = 0.9 } } } });
+    try f.frame();
+    const h0 = stateHash(&f.p);
+    try f.clickTitle(0, 2 * tpq, .{}); // A = 0..4
+    f.v.pointer = f.xy(0, 2 * tpq);
+    const g = arrsel.gridTicks(&f.v, 4);
+    try f.key(.right, .{});
+    try testing.expect(clipAt(&f, 0, g) != null);
+    var ticks: [3]Tick = undefined;
+    for (f.p.tracks.items[0].auto_points.items, 0..) |q, k| ticks[k] = q.tick;
+    std.mem.sort(Tick, &ticks, {}, std.sort.asc(Tick));
+    try testing.expectEqualSlices(Tick, &.{ 1 * tpq + g, 3 * tpq + g, 12 * tpq }, &ticks); // the point outside stays
+    try testing.expect(try f.h.undo(gpa, &f.p));
+    try testing.expectEqual(h0, stateHash(&f.p));
+}
+
 test "D152 a clip moved with the arrows onto another cuts it; ⌥-drag copies win the same way (D144)" {
     const gpa = testing.allocator;
     var f = try F.init(gpa);

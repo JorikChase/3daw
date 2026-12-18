@@ -1302,7 +1302,14 @@ fn moveSel(v: *View, p: *const core.Project, d: Tick, rows: i32, has_range: bool
                 return true;
             };
         } else if (dd == 0) return true;
-        send(v, .{ .op = .move, .clips = cls, .tracks = src.items, .to = to, .delta = dd });
+        // D31: a clip's automation follows it on its own track, by keys as by a drag, in the
+        // same undo step (click-through test 2026-12-18: → left the automation behind)
+        v.drag_serial +%= 1;
+        const key = v.dragKey(5, cls[0]);
+        send(v, .{ .op = .move, .clips = cls, .tracks = src.items, .to = to, .delta = dd, .group = key });
+        if (rows == 0) for (cls) |id| if (clipSpan(p, id)) |sp| {
+            @import("autoedit_ui.zig").followClip(v, p, sp.track, sp.start, sp.end - sp.start, dd, key);
+        };
         if (v.arr.on) setRange(v, .{ .start = r.start + dd, .end = r.end + dd });
         if (v.arr.on and cls.len == 1) v.arr.from_clip = true; // still the clicked clip's span
         if (to.len > 0) {
