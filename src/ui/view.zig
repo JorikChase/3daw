@@ -2551,6 +2551,7 @@ pub const View = struct {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
             .n => if (!mods.shift) return v.req(.{ .file_action = .new }), // D177 J2: Live's New Live Set
             .o => if (!mods.shift) return v.req(.{ .file_action = .open }),
+            .f => if (!mods.shift and live_br.focusSearch(v)) return, // Live: ⌘F searches the browser
             else => {},
         };
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
