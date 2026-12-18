@@ -63,6 +63,28 @@ pub const Rect = struct {
     }
 };
 
+pub fn lumOf(c: tk.Rgba) f32 {
+    return (0.2126 * @as(f32, @floatFromInt(c & 255)) + 0.7152 * @as(f32, @floatFromInt((c >> 8) & 255)) + 0.0722 * @as(f32, @floatFromInt((c >> 16) & 255))) / 255;
+}
+
+/// Dark backing under light text, light under dark.
+pub fn backingVariant(text: tk.Rgba) u32 {
+    return if (lumOf(text) > 0.5) backing_dark else backing_light;
+}
+
+/// A D187 text backing: core rect x0..x1, y0..y1 (px), feathered by `feather` px.
+pub fn backingInstance(x0: f32, y0: f32, x1: f32, y1: f32, feather: f32, variant: u32, text: tk.Rgba, s: f32) Instance {
+    return .{
+        .rect = .{ x0 - feather, y0 - feather, x1 - x0 + 2 * feather, y1 - y0 + 2 * feather },
+        .uv = .{ (x1 - x0) / 2, (y1 - y0) / 2, s, feather },
+        .clip = .{ 0, 0, 1e9, 1e9 },
+        .color = text, // the shader's contrast target
+        .kind = @intFromEnum(Kind.glass) | pane_flag,
+        .radius = @min((y1 - y0) / 2, 5 * s),
+        .extra = @floatFromInt(variant),
+    };
+}
+
 pub const Glyph = struct { x0: f32, y0: f32, x1: f32, y1: f32, u0: f32, v0: f32, u1: f32, v1: f32 };
 
 pub const Face = enum(u8) { sm = 0, xs_medium = 1, micro = 2, xl = 3 };
@@ -118,6 +140,18 @@ pub const PlotData = struct {
 /// D123: which slider knob is glass this frame, and how far (0…1 each).
 pub const GlassKnob = struct { rect: Rect = .{}, grow: f32 = 0, glass: f32 = 0 };
 
+/// D187 floating glass (float_glass.zig, aero_pane.wgsl): Kind.glass with this bit is a pane or
+/// a text backing; `extra` = variant (low 4 bits) + edge style (bits 4-5).
+pub const pane_flag: u32 = 1 << 24;
+pub const backing_dark: u32 = 5; // under light text: veils the backdrop dark until 4.5:1
+pub const backing_light: u32 = 6; // under dark text: veils it light
+
+pub const GlassPane = struct {
+    idx: usize, // the pane's instance index in `out`
+    rect: [4]f32, // its shape, px (x0, y0, x1, y1)
+    backs: u16 = 0,
+};
+
 pub const Emitter = struct {
     out: []Instance,
     n: usize = 0,
@@ -135,6 +169,9 @@ pub const Emitter = struct {
     /// D123: the slider knob being dragged (or still turning back to white), so a slider drawn
     /// in exactly this rect draws its knob as the glass bubble (glass_slider.zig).
     glass_knob: GlassKnob = .{},
+    /// D187: the floating glass pane being drawn (float_glass.zig). Text whose run lies inside it
+    /// gets a soft contrast backing, inserted right after the pane so it joins the pane's glass run.
+    glass_pane: ?GlassPane = null,
 
     pub fn px(e: *const Emitter, r: Rect) [4]f32 {
         return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };
@@ -212,6 +249,49 @@ pub const Emitter = struct {
             const q = g.glyph(g.ctx, face, nextCp(s, &i), &x, y) orelse continue;
             e.push(.{ .rect = .{ q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0 }, .uv = .{ q.u0, q.v0, q.u1, q.v1 }, .clip = c, .color = color, .kind = @intFromEnum(Kind.glyph), .radius = 0 });
         }
+        if (e.glass_pane != null) e.textBacking(face, @round(x_pt * e.s), @min(x, c[2]), y, color);
+    }
+
+    /// D187: a soft backing under a text run inside the current glass pane. Runs on the same row
+    /// that touch or nearly touch merge into one backing; at most 96 per pane.
+    pub fn textBacking(e: *Emitter, face: Face, x0: f32, x1: f32, base: f32, color: tk.Rgba) void {
+        const gp = if (e.glass_pane) |*g| g else return;
+        if (x1 <= x0) return;
+        const fp = e.face_pt[@intFromEnum(face)] * e.s;
+        const pad = 3 * e.s;
+        const feather = 6 * e.s;
+        const b = [4]f32{ x0 - pad, base - fp * 0.92 - pad, x1 + pad, base + fp * 0.28 + pad };
+        const cy = (b[1] + b[3]) / 2;
+        if (cy < gp.rect[1] or cy > gp.rect[3] or b[0] > gp.rect[2] or b[2] < gp.rect[0]) return;
+        const r = [4]f32{ @max(b[0], gp.rect[0]), @max(b[1], gp.rect[1]), @min(b[2], gp.rect[2]), @min(b[3], gp.rect[3]) };
+        const lum = lumOf(color);
+        const variant = backingVariant(color);
+        // merge with the previous backing on the same row
+        if (gp.backs > 0) {
+            const prev = &e.out[gp.idx + gp.backs];
+            const p0 = prev.rect[0] + feather;
+            const p1 = prev.rect[0] + prev.rect[2] - feather;
+            const py0 = prev.rect[1] + feather;
+            const py1 = prev.rect[1] + prev.rect[3] - feather;
+            if (@as(u32, @intFromFloat(prev.extra)) == variant and @abs((py0 + py1) / 2 - cy) < fp * 0.4 and r[0] < p1 + 14 * e.s and r[2] > p0 - 14 * e.s) {
+                const n0 = @min(p0, r[0]);
+                const n1 = @max(p1, r[2]);
+                const m0 = @min(py0, r[1]);
+                const m1 = @max(py1, r[3]);
+                // keep the harder contrast target: the dimmer light text, the brighter dark text
+                const pc = prev.color;
+                const keep = if (variant == backing_dark) (if (lumOf(pc) < lum) pc else color) else (if (lumOf(pc) > lum) pc else color);
+                prev.* = backingInstance(n0, m0, n1, m1, feather, variant, keep, e.s);
+                return;
+            }
+        }
+        if (gp.backs >= 96 or e.n >= e.out.len) return;
+        const at = gp.idx + 1 + gp.backs;
+        if (at > e.n) return;
+        std.mem.copyBackwards(Instance, e.out[at + 1 .. e.n + 1], e.out[at..e.n]);
+        e.out[at] = backingInstance(r[0], r[1], r[2], r[3], feather, variant, color, e.s);
+        e.n += 1;
+        gp.backs += 1;
     }
 };
 

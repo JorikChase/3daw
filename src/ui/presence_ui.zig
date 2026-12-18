@@ -7,6 +7,7 @@ const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const palette = @import("palette.zig");
@@ -273,8 +274,9 @@ pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     };
     const r = Rect{ .x = std.math.clamp(ax, 4, @max(4, L.w - w - 4)), .y = if (ay + 24 > L.h) @max(0, ay - 44) else ay, .w = w, .h = 20 };
     d.rect = r;
-    e.rect(r, t.surface_raised, 3, full);
+    if (!fglass.panel(v, e, r, 3)) e.rect(r, t.surface_raised, 3, full); // D187: Clear glass tooltip
     vw.textFit(e, .xs_medium, text, r.x + 8, r.y + 14, t.text_primary, w - 16, full);
+    fglass.end(e);
 }
 
 /// Frames a pointer (or focus) rests before the tip shows: about 0.4 s at 60 Hz.

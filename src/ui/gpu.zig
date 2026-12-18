@@ -663,6 +663,17 @@ pub const Gpu = struct {
         }
     };
 
+    /// D187: Clear panes (no frost) and text backings (their own 5-tap blur) never read the
+    /// half-res blurred backdrop, so a run of only those skips both blur passes.
+    fn runNeedsBlur(run: []const Instance) bool {
+        for (run) |in| {
+            if (in.kind & draw.pane_flag == 0) return true; // R22 glass
+            const v = @as(u32, @intFromFloat(in.extra)) & 15;
+            if (v != 1 and v < 5) return true; // the R28b study's frosted variants
+        }
+        return false;
+    }
+
     /// Where glass instances [first..n) can sample: their rects grown by the refraction reach
     /// (the measured profile pulls up to ~52 pt) plus the backdrop blur (3σ), clamped.
     fn glassReach(instances: []const Instance, first: usize, w: u32, h: u32, grow_extra_px: f32) ?Scissor {
@@ -673,11 +684,26 @@ pub const Gpu = struct {
         for (instances[first..]) |in| {
             if (draw.kindOf(in.kind) != .glass) continue;
             const ppt = @max(in.uv[2], 0.25);
-            const m = (56 + 3 * glass_lut.backdrop_sigma_pt) * ppt + grow_extra_px;
-            x0 = @min(x0, in.rect[0] - m);
-            y0 = @min(y0, in.rect[1] - m);
-            x1 = @max(x1, in.rect[0] + in.rect[2] + m);
-            y1 = @max(y1, in.rect[1] + in.rect[3] + m);
+            var r = in.rect;
+            var m = (56 + 3 * glass_lut.backdrop_sigma_pt) * ppt + grow_extra_px;
+            if (in.kind & draw.pane_flag != 0) {
+                // D187 panes reach only as far as they sample: the shape (not the shadow-padded
+                // quad) plus the lens (≤ 12.8 pt; Clear has no frost); text backings blur 3 pt
+                // read only their own pixels. The R28b study variants with wide frost keep R22's.
+                const v = @as(u32, @intFromFloat(in.extra)) & 15;
+                if (v == 1 or v >= 5) {
+                    if (v == 1) {
+                        const cx = in.rect[0] + in.rect[2] / 2;
+                        const cy = in.rect[1] + in.rect[3] / 2;
+                        r = .{ cx - in.uv[0], cy - in.uv[1], 2 * in.uv[0], 2 * in.uv[1] };
+                    }
+                    m = (if (v == 1) 14 * ppt else 3 * ppt) + grow_extra_px;
+                }
+            }
+            x0 = @min(x0, r[0] - m);
+            y0 = @min(y0, r[1] - m);
+            x1 = @max(x1, r[0] + r[2] + m);
+            y1 = @max(y1, r[1] + r[3] + m);
         }
         if (x1 < x0) return null;
         const fw: f32 = @floatFromInt(w);
@@ -712,6 +738,12 @@ pub const Gpu = struct {
         for (instances[first..], first..) |in, i| {
             if (draw.kindOf(in.kind) != .glass) continue;
             if (glassReach(instances[i .. i + 1], 0, w, h, grow_extra_px)) |r| {
+                // D187: text backings lie inside their pane's region: don't blur them twice
+                var inside = false;
+                for (out.r[0..out.n]) |o| if (r.x0 >= o.x0 and r.y0 >= o.y0 and r.x1 <= o.x1 and r.y1 <= o.y1) {
+                    inside = true;
+                };
+                if (inside) continue;
                 out.r[out.n] = r;
                 out.n += 1;
             }
@@ -851,7 +883,8 @@ pub const Gpu = struct {
                 var re = run;
                 while (re < n and draw.kindOf(instances[re].kind) == .glass) re += 1;
                 const regs = glassRegions(instances[0..re], run, width, height, 0);
-                const scene_regs = glassRegions(instances[0..re], run, width, height, blur_reach);
+                const blur = runNeedsBlur(instances[run..re]);
+                const scene_regs = if (blur) glassRegions(instances[0..re], run, width, height, blur_reach) else regs;
                 g.uiPass(enc, view, !first, clear, g.bind_group, start, run - start);
                 if (g.encoding_tex) |frame_tex| {
                     for (scene_regs.r[0..scene_regs.n]) |r| {
@@ -867,11 +900,13 @@ pub const Gpu = struct {
                 } else {
                     // not copyable: draw the scene once more, into the backdrop, inside the run's
                     // reach (earlier glass is drawn there without its own backdrop)
-                    const u = glassReach(instances[0..re], run, width, height, blur_reach) orelse Scissor{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
+                    const u = glassReach(instances[0..re], run, width, height, if (blur) blur_reach else 0) orelse Scissor{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
                     g.uiPassScissored(enc, gl.scene_view, false, clear, g.bind_group, 0, run, u);
                 }
-                regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
-                regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
+                if (blur) {
+                    regionPass(enc, gl.half_a_view, gl.blur_pipe, gl.blur_groups[0], scene_regs, hv);
+                    regionPass(enc, gl.half_b_view, gl.blur_pipe, gl.blur_groups[1], regs, hv);
+                }
                 g.uiPass(enc, view, true, clear, gl.group, run, re - run);
                 first = false;
                 start = re;

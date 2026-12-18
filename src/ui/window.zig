@@ -343,19 +343,25 @@ const GpuWindow = struct {
         if (t0 -% w.reduce_checked > 2_000_000_000) {
             w.reduce_checked = t0;
             w.view.anim.os_reduce = objc.reduceMotion();
+            w.view.os_reduce_transparency = objc.reduceTransparency(); // D187: solid panels
         }
         const reqs = w.view.update(p, status, presence);
-        if (@import("aero_float.zig").config()) |cfg| { // R28b prototype: TDAW_AERO_GLASS only
-            const n0 = w.view.n_instances;
-            var e = w.view.emitter(w.view.instances[n0..]);
-            @import("aero_float.zig").emit(&e, cfg, w.view.layout().arr, sz.w, sz.h, w.view.pointer);
-            w.view.n_instances += e.n;
-            if (@import("aero_float.zig").benchDue()) { // TDAW_AERO_GLASS_BENCH: GPU ms with vs without the panes
-                const pl = w.view.plot.slice();
-                const with = w.benchList(w.view.drawList(), pl, 120);
-                const without = w.benchList(w.view.instances[0..n0], pl, 120);
-                std.debug.print("R28b bench: {d:.3} ms with panes, {d:.3} ms without ({d} px)\n", .{ with, without, w.gpu.width });
+        if (glassBenchDue()) { // TDAW_GLASS_BENCH=<file>: frame ms with vs without the glass panes
+            const list = w.view.drawList();
+            const pl = w.view.plot.slice();
+            var solid: std.ArrayList(draw.Instance) = .empty;
+            defer solid.deinit(w.gpa);
+            var panes: u32 = 0;
+            for (list) |in| {
+                if (draw.kindOf(in.kind) == .glass and in.kind & draw.pane_flag != 0) {
+                    if (@as(u32, @intFromFloat(in.extra)) & 15 < 5) panes += 1;
+                    continue;
+                }
+                solid.append(w.gpa, in) catch break;
             }
+            const with = w.benchList(list, pl, 120);
+            const without = w.benchList(solid.items, pl, 120);
+            std.debug.print("glass bench: {d:.3} ms with {d} pane(s), {d:.3} ms without, {d} px wide\n", .{ with, panes, without, w.gpu.width });
         }
         objc.setCursor(w.view.cursor());
         w.auxAfter();
@@ -592,3 +598,13 @@ const GpuWindow = struct {
         w.gpu.ramp_rows = .{ @floatFromInt(@intFromEnum(rainbow)), @floatFromInt(@intFromEnum(spectrogram)) };
     }
 };
+
+var glass_bench_frames: u32 = 0;
+/// TDAW_GLASS_BENCH=<file>: true once each time that file appears (checked every 30th frame, then
+/// deleted), so a test script can time the glass after it has set up the screen (D187 perf pass).
+fn glassBenchDue() bool {
+    const path = std.c.getenv("TDAW_GLASS_BENCH") orelse return false;
+    glass_bench_frames += 1;
+    if (glass_bench_frames % 30 != 0) return false;
+    return std.c.unlink(path) == 0;
+}

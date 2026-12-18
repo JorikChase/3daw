@@ -6,6 +6,7 @@
 const std = @import("std");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const wg = @import("layout/widgets.zig");
@@ -66,8 +67,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .hv = if (o.dropped > 0) 200 else 176,
             .clip = true,
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 64 }, .z = 30, .capture = true },
-            .custom = drawFill,
-            .custom_ctx = k.keep(Fill, .{ .color = t.surface_raised }),
+            .custom = fglass.drawKit, // D187: Clear glass, else solid
+            .custom_ctx = k.keep(fglass.Kit, fglass.kit(v, t.surface_raised, 8)),
         });
         defer k.end();
         line(k, "3DAW did not quit normally last time.", .sm, t.text_primary);

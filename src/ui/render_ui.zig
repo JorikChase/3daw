@@ -13,6 +13,7 @@ const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const wg = @import("layout/widgets.zig");
@@ -317,8 +318,8 @@ fn chooser(v: *View, comptime menu: Menu, text: []const u8, ctl: Ctl, opts: []co
             .w = .fixed,
             .wv = 190,
             .floating = .{ .parent_anchor = .{ 0, 1 }, .self_anchor = .{ 0, 0 }, .offset = .{ label_w + 6, 2 }, .z = 30, .capture = true },
-            .custom = drawFill,
-            .custom_ctx = k.keep(Fill, .{ .color = t.surface_inset }),
+            .custom = fglass.drawKit, // D187: Clear glass, else solid
+            .custom_ctx = k.keep(fglass.Kit, fglass.kit(v, t.surface_inset, 6)),
         });
         for (opts, 0..) |o, i| chip(v, k.fmt("{s}.{s}", .{ menuId(menu), o.id }), ctl, @intCast(i), o.text, i == cur, o.ok, 182);
         k.end();
@@ -376,8 +377,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .clip = true,
             // a sheet hanging from the top bar (no separate window)
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 44 }, .z = 20, .capture = true },
-            .custom = drawFill,
-            .custom_ctx = k.keep(Fill, .{ .color = t.surface_raised }),
+            .custom = fglass.drawKit, // D187: Clear glass, else solid
+            .custom_ctx = k.keep(fglass.Kit, fglass.kit(v, t.surface_raised, 6)),
         });
         defer k.end();
         k.box(.{ .w = .grow, .h = .fixed, .hv = 24, .cross = .center });
