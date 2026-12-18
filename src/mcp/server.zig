@@ -1071,6 +1071,14 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "menu_style", .name = a.style } };
         }
     }.f),
+    hand("ui_glass", "Glass", "D187 setting: floating panels (menus, palette, dialogs, floating areas, tooltips) as Clear glass or solid. Saved with the workspace prefs; macOS Reduce Transparency also makes them solid.", struct {
+        mode: []const u8,
+        pub const docs = .{ .mode = "on | off" };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "glass", .name = a.mode } };
+        }
+    }.f),
     hand("ui_drag", "Drag", "Pointer down at `from`, moves in `steps`, up at `to`, through the OS input queue (source mcp), with optional modifiers held. Each end is a UI-tree node id (string, or {id}) or a point {x,y}; node targets are scrolled into view first.", DragArgs, .{}, struct {
         fn f(_: DragArgs) Request {
             unreachable; // parsed by hand in parseToolCall (string-or-object endpoints)

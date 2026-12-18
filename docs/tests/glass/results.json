@@ -1,0 +1,299 @@
+{
+ "part": "glass",
+ "date": "2026-12-18",
+ "passed": 25,
+ "total": 25,
+ "checks": [
+  {
+   "step": "setup",
+   "id": "song.clips",
+   "pass": true,
+   "detail": "103 clip nodes"
+  },
+  {
+   "step": "classic",
+   "id": "theme.set",
+   "pass": true,
+   "detail": "Classic"
+  },
+  {
+   "step": "classic",
+   "id": "menu.list.open",
+   "pass": true,
+   "detail": "context menu items in the tree"
+  },
+  {
+   "step": "classic",
+   "id": "menu.list.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.180 ms per pane"
+  },
+  {
+   "step": "classic",
+   "id": "menu.radial.glass",
+   "pass": true,
+   "detail": "10 glass pills in one run, 0.018 ms per pill"
+  },
+  {
+   "step": "classic",
+   "id": "palette.glass",
+   "pass": true,
+   "detail": "1 pane, 0.402 ms (budget 0.5 ms at 2x)"
+  },
+  {
+   "step": "classic",
+   "id": "render.open",
+   "pass": true,
+   "detail": "render dialog nodes"
+  },
+  {
+   "step": "classic",
+   "id": "render.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.776 ms per pane"
+  },
+  {
+   "step": "alien-studio",
+   "id": "theme.set",
+   "pass": true,
+   "detail": "Alien Studio"
+  },
+  {
+   "step": "alien-studio",
+   "id": "menu.list.open",
+   "pass": true,
+   "detail": "context menu items in the tree"
+  },
+  {
+   "step": "alien-studio",
+   "id": "menu.list.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.226 ms per pane"
+  },
+  {
+   "step": "alien-studio",
+   "id": "menu.radial.glass",
+   "pass": true,
+   "detail": "10 glass pills in one run, 0.024 ms per pill"
+  },
+  {
+   "step": "alien-studio",
+   "id": "palette.glass",
+   "pass": true,
+   "detail": "1 pane, 0.462 ms (budget 0.5 ms at 2x)"
+  },
+  {
+   "step": "alien-studio",
+   "id": "render.open",
+   "pass": true,
+   "detail": "render dialog nodes"
+  },
+  {
+   "step": "alien-studio",
+   "id": "render.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.852 ms per pane"
+  },
+  {
+   "step": "3die",
+   "id": "theme.set",
+   "pass": true,
+   "detail": "3die · Lemon Signal"
+  },
+  {
+   "step": "3die",
+   "id": "menu.list.open",
+   "pass": true,
+   "detail": "context menu items in the tree"
+  },
+  {
+   "step": "3die",
+   "id": "menu.list.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.194 ms per pane"
+  },
+  {
+   "step": "3die",
+   "id": "menu.radial.glass",
+   "pass": true,
+   "detail": "10 glass pills in one run, 0.017 ms per pill"
+  },
+  {
+   "step": "3die",
+   "id": "palette.glass",
+   "pass": true,
+   "detail": "1 pane, 0.404 ms (budget 0.5 ms at 2x)"
+  },
+  {
+   "step": "3die",
+   "id": "render.open",
+   "pass": true,
+   "detail": "render dialog nodes"
+  },
+  {
+   "step": "3die",
+   "id": "render.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.785 ms per pane"
+  },
+  {
+   "step": "float",
+   "id": "float.glass",
+   "pass": true,
+   "detail": "1 pane(s), 0.487 ms per pane"
+  },
+  {
+   "step": "off",
+   "id": "glass.off.solid",
+   "pass": true,
+   "detail": "0 panes with glass off"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Frame cost with vs without the glass (offscreen, 120 renders each):\n\n| Case | Panes | With (ms) | Without (ms) | Per pane (ms) |\n|---|---|---|---|---|\n| classic: list menu | 1 | 2.620 | 2.440 | 0.180 |\n| classic: radial menu | 10 | 2.615 | 2.433 | 0.018 |\n| classic: palette | 1 | 2.866 | 2.464 | 0.402 |\n| classic: render dialog | 1 | 3.240 | 2.464 | 0.776 |\n| alien-studio: list menu | 1 | 6.257 | 6.031 | 0.226 |\n| alien-studio: radial menu | 10 | 6.284 | 6.042 | 0.024 |\n| alien-studio: palette | 1 | 6.517 | 6.055 | 0.462 |\n| alien-studio: render dialog | 1 | 6.917 | 6.065 | 0.852 |\n| 3die: list menu | 1 | 2.973 | 2.779 | 0.194 |\n| 3die: radial menu | 10 | 2.960 | 2.790 | 0.017 |\n| 3die: palette | 1 | 3.344 | 2.940 | 0.404 |\n| 3die: render dialog | 1 | 3.631 | 2.846 | 0.785 |\n| classic: floating area | 1 | 2.842 | 2.355 | 0.487 |\n| classic: palette, glass off | 0 | 2.518 | 2.519 | 0.000 |"
+ ],
+ "shots": [
+  "01-classic-menu-list.png",
+  "02-classic-menu-radial.png",
+  "03-classic-palette.png",
+  "04-classic-render-dialog.png",
+  "05-classic-tooltip.png",
+  "06-alien-studio-menu-list.png",
+  "07-alien-studio-menu-radial.png",
+  "08-alien-studio-palette.png",
+  "09-alien-studio-render-dialog.png",
+  "10-alien-studio-tooltip.png",
+  "11-3die-menu-list.png",
+  "12-3die-menu-radial.png",
+  "13-3die-palette.png",
+  "14-3die-render-dialog.png",
+  "15-3die-tooltip.png",
+  "16-classic-floating-area.png",
+  "17-classic-palette-glass-off.png"
+ ],
+ "data": {
+  "bench": [
+   {
+    "case": "classic: list menu",
+    "with_ms": 2.62,
+    "without_ms": 2.44,
+    "panes": 1,
+    "per_pane_ms": 0.18,
+    "px": 2880
+   },
+   {
+    "case": "classic: radial menu",
+    "with_ms": 2.615,
+    "without_ms": 2.433,
+    "panes": 10,
+    "per_pane_ms": 0.018,
+    "px": 2880
+   },
+   {
+    "case": "classic: palette",
+    "with_ms": 2.866,
+    "without_ms": 2.464,
+    "panes": 1,
+    "per_pane_ms": 0.402,
+    "px": 2880
+   },
+   {
+    "case": "classic: render dialog",
+    "with_ms": 3.24,
+    "without_ms": 2.464,
+    "panes": 1,
+    "per_pane_ms": 0.776,
+    "px": 2880
+   },
+   {
+    "case": "alien-studio: list menu",
+    "with_ms": 6.257,
+    "without_ms": 6.031,
+    "panes": 1,
+    "per_pane_ms": 0.226,
+    "px": 2880
+   },
+   {
+    "case": "alien-studio: radial menu",
+    "with_ms": 6.284,
+    "without_ms": 6.042,
+    "panes": 10,
+    "per_pane_ms": 0.024,
+    "px": 2880
+   },
+   {
+    "case": "alien-studio: palette",
+    "with_ms": 6.517,
+    "without_ms": 6.055,
+    "panes": 1,
+    "per_pane_ms": 0.462,
+    "px": 2880
+   },
+   {
+    "case": "alien-studio: render dialog",
+    "with_ms": 6.917,
+    "without_ms": 6.065,
+    "panes": 1,
+    "per_pane_ms": 0.852,
+    "px": 2880
+   },
+   {
+    "case": "3die: list menu",
+    "with_ms": 2.973,
+    "without_ms": 2.779,
+    "panes": 1,
+    "per_pane_ms": 0.194,
+    "px": 2880
+   },
+   {
+    "case": "3die: radial menu",
+    "with_ms": 2.96,
+    "without_ms": 2.79,
+    "panes": 10,
+    "per_pane_ms": 0.017,
+    "px": 2880
+   },
+   {
+    "case": "3die: palette",
+    "with_ms": 3.344,
+    "without_ms": 2.94,
+    "panes": 1,
+    "per_pane_ms": 0.404,
+    "px": 2880
+   },
+   {
+    "case": "3die: render dialog",
+    "with_ms": 3.631,
+    "without_ms": 2.846,
+    "panes": 1,
+    "per_pane_ms": 0.785,
+    "px": 2880
+   },
+   {
+    "case": "classic: floating area",
+    "with_ms": 2.842,
+    "without_ms": 2.355,
+    "panes": 1,
+    "per_pane_ms": 0.487,
+    "px": 2880
+   },
+   {
+    "case": "classic: palette, glass off",
+    "with_ms": 2.518,
+    "without_ms": 2.519,
+    "panes": 0,
+    "per_pane_ms": 0.0,
+    "px": 2880
+   }
+  ],
+  "wall_seconds": 47.5,
+  "app_log_tail": " 0.1.746 (build 746); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-26984/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\nglass bench: 2.620 ms with 1 pane(s), 2.440 ms without, 2880 px wide\nglass bench: 2.615 ms with 10 pane(s), 2.433 ms without, 2880 px wide\nglass bench: 2.866 ms with 1 pane(s), 2.464 ms without, 2880 px wide\nglass bench: 3.240 ms with 1 pane(s), 2.464 ms without, 2880 px wide\nglass bench: 6.257 ms with 1 pane(s), 6.031 ms without, 2880 px wide\nglass bench: 6.284 ms with 10 pane(s), 6.042 ms without, 2880 px wide\nglass bench: 6.517 ms with 1 pane(s), 6.055 ms without, 2880 px wide\nglass bench: 6.917 ms with 1 pane(s), 6.065 ms without, 2880 px wide\nglass bench: 2.973 ms with 1 pane(s), 2.779 ms without, 2880 px wide\nglass bench: 2.960 ms with 10 pane(s), 2.790 ms without, 2880 px wide\nglass bench: 3.344 ms with 1 pane(s), 2.940 ms without, 2880 px wide\nglass bench: 3.631 ms with 1 pane(s), 2.846 ms without, 2880 px wide\nglass bench: 2.842 ms with 1 pane(s), 2.355 ms without, 2880 px wide\nglass bench: 2.518 ms with 0 pane(s), 2.519 ms without, 2880 px wide\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

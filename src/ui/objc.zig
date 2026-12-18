@@ -48,6 +48,13 @@ pub fn reduceMotion() bool {
     return msg(bool, ws, "accessibilityDisplayShouldReduceMotion", .{});
 }
 
+/// D187: System Settings ▸ Accessibility ▸ Display ▸ Reduce transparency.
+pub fn reduceTransparency() bool {
+    const ws = msg(id, cls("NSWorkspace"), "sharedWorkspace", .{});
+    if (ws == null) return false;
+    return msg(bool, ws, "accessibilityDisplayShouldReduceTransparency", .{});
+}
+
 pub fn nsString(s: [*:0]const u8) id {
     return msg(id, cls("NSString"), "stringWithUTF8String:", .{s});
 }

@@ -12,6 +12,7 @@ const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const at = @import("area_tree.zig");
@@ -921,7 +922,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .default_rev = wsp.default_rev });
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .default_rev = wsp.default_rev });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -952,6 +953,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
         v.ctx.pref = st;
         v.ctx.style = st;
     }
+    v.glass_off = std.mem.eql(u8, prefs.glass, "off"); // D187
     for (v.ws.list.items, 0..) |w, k| if (w.id.eql(prefs.active)) {
         v.ws.active = k;
     };
@@ -1448,16 +1450,18 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
         const n = &t.nodes[i];
         const legacy_host = isLegacy(n.editor) and hosts(v, i);
         // shadow + frame (floating only: a detached window is its own frame)
-        if (!f.detached) e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), 2, .{ .w = v.w, .h = v.h });
+        // D187: a floating area is Clear glass (its editor draws on top); detached = own window
+        const glassy = !f.detached and !legacy_host and fglass.panel(v, e, r, 4);
+        if (!f.detached and !glassy) e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), 2, .{ .w = v.w, .h = v.h });
         if (!legacy_host) {
-            e.rect(r, tok.surface_panel, 0, r);
+            if (!glassy) e.rect(r, tok.surface_panel, 0, r);
             v.node(.{ .area_body = i }, r, r);
             const c = content(v, &s, i);
             if (isLegacy(n.editor)) eds.placeholder(v, e, i, c, n.editor) else eds.drawEditor(v, e, L, p, i, c, n.editor, &s);
         }
         // header strip: title, dock / detach / close
         const hr = Rect{ .x = r.x, .y = r.y, .w = r.w, .h = header_h };
-        e.rect(hr, tok.area_header, 0, hr);
+        if (!glassy) e.rect(hr, tok.area_header, 0, hr);
         e.rect(.{ .x = r.x, .y = r.y + header_h - 1, .w = r.w, .h = 1 }, tok.line_divider, 0, hr);
         v.node(.{ .float_header = i }, hr, hr);
         var tb: [64]u8 = undefined;
@@ -1475,7 +1479,8 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
             v.node(.{ .float_button = @as(u32, i) << 4 | @as(u32, @intCast(k)) }, br, hr);
             bx -= 4;
         }
-        if (!f.detached) {
+        fglass.end(e);
+        if (!f.detached and !glassy) {
             // D76 Console: a floating area is a framed overlay module with a neon rim
             if (tok.look.skinned()) @import("skin.zig").frame(e, tok, r, .overlay, .{ .color = tok.look.neon(.eq), .fill = false }, .{ .w = v.w, .h = v.h }) else outline(e, r, tok.line_divider, .{ .w = v.w, .h = v.h });
         }
@@ -2164,6 +2169,11 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
         return w.print("{{\"ok\":true,\"active\":\"{s}\"}}", .{cur(v).id.slice()});
     }
     if (std.mem.eql(u8, op, "area_list")) return writeAreas(v, w);
+    if (std.mem.eql(u8, op, "glass")) { // D187 setting
+        if (!std.mem.eql(u8, c.name, "on") and !std.mem.eql(u8, c.name, "off")) return error.BadMode;
+        vw.ctx_menu.setGlass(v, std.mem.eql(u8, c.name, "on"));
+        return w.print("{{\"ok\":true,\"glass\":\"{s}\"}}", .{if (v.glass_off) "off" else "on"});
+    }
     if (std.mem.eql(u8, op, "menu_style")) { // D81 setting
         const st = std.meta.stringToEnum(vw.ctx_menu.Style, c.name) orelse return error.BadStyle;
         vw.ctx_menu.setStyle(v, st);

@@ -1,6 +1,6 @@
 # R28b — Liquid Aero: floating glass panes over the base UI (engineering note)
 
-**Status: exploration for discussion, not a decision.** Follows Jorik's note on the R28 moodboard:
+**Status: decided as D187 (2026-12-17) and built (2026-12-18, §10).** Originally an exploration for discussion. Follows Jorik's note on the R28 moodboard:
 a *cleaner, more modern liquid-glass spin* on Frutiger Aero, "where the glass and the UI is so
 native you have floating dispersive and blurry panels like they were floating over the base UI".
 Sources are numbered `[n]` and listed in §9; the moodboard
@@ -239,6 +239,9 @@ measurable.
 
 ### 7.1 How to run
 
+*(Historical: the `TDAW_AERO_GLASS` prototype was removed when D187 was built, §10; the
+renders below are from it. The real glass is tested by `scripts/usertest_glass.py`.)*
+
 ```bash
 TDAW_AERO_GLASS=all HOME=<scratch home> zig-out/bin/3daw --offscreen --no-audio --no-plugin-scan --port 7497
 ```
@@ -337,6 +340,73 @@ done here), `gpu.zig` shader concat (1 line, done), `web.zig` (1 line, done), `w
 `look.zig`/`tokens.zig` (pane tokens — *Default look* thread), `ctx_menu.zig`/radial (*Default
 look* thread), `render_ui.zig` (*Arrangement* thread), `help_ui.zig` (*? guides* thread),
 `src/ui/specimen*` (*Alchemy* thread).
+
+## 10. D187 as built (2026-12-18)
+
+Jorik's decision: floating panels (menus, command palette, dialogs, floating areas) and objects
+(tooltips, the bubble knob) are **Clear + dispersion** glass with a soft backing under text;
+the default look's own glass is **Brutal**, Alien Studio and Greenhouse use **Aero sky**; docked
+areas stay solid; Reduce Transparency falls back to solid.
+
+**How Clear and the look's style fit together.** The *body* is always Clear (`aero_pane.wgsl`
+variant 1): no frost, the edge lens with RGB dispersion, light dimming. The *edge* comes from
+the look (`float_glass.edgeOf`): **Brutal** = a hard 1 pt white border, a hard 6 pt offset
+shadow, corners ≤ 3 pt; **Aero sky** = a faint sky→aqua tint, the lit specular rim, a soft gloss
+band and a soft lifted shadow, corners ≥ 10 pt. Every non-Aero look (3die, Console, …) gets the
+Brutal edge. So the optics say "liquid glass" everywhere and the frame says which look you're in.
+
+**Code.**
+- `src/ui/float_glass.zig`: `panel(v, e, rect, radius)` draws the Clear pane and arms text
+  backings, or returns false (glass off or Reduce Transparency), and the caller draws its old
+  solid background. `drawKit`/`kit` do the same for layout-kit dialogs. The `TDAW_AERO_GLASS`
+  gate and `aero_float.zig` are gone.
+- `draw.zig`: `Emitter.glass_pane` and `textBacking`. Any text run inside the current pane
+  inserts a feathered backing right after the pane, so the backings join the pane's glass run
+  (no extra backdrop copy). Runs on one row merge; the text's own colour sets the contrast target
+  in the shader (`Y_bg ≤ (Y_t+0.05)/4.6−0.05` under light text, `≥ 4.6(Y_t+0.05)−0.05` under dark).
+- Wired surfaces: list menus and radial pills (`ctx_menu.zig`; all pills plus their backings in
+  one run), the palette / collab / presence overlay frame (`palette.glass`), the render, audio
+  settings, crash-recovery and missing-media dialogs, the shortcuts overlay (`help_ui.zig`),
+  dwell tooltips (`presence_ui.zig`) and floating areas (`areas_view.zig`; detached windows
+  stay native). The bubble knob is already R22 glass (D123) and is unchanged.
+- Setting: Settings ▸ Glass ▸ *Clear glass panels* / *Solid panels*, saved in the workspace
+  prefs (`"glass": "on"|"off"`), MCP `ui_glass`. macOS Reduce Transparency is polled with
+  Reduce Motion every ~2 s (`objc.reduceTransparency`).
+
+**Performance pass.**
+- Pane reach is the shape + 14 pt lens, not the shadow-padded quad + R22's 56 pt + 3σ. That's
+  less than half the copied area.
+- Clear has no frost: 1 tap in the middle, 3 in the dispersive bezel (was 9 / 27).
+- Backings blur the sharp backdrop themselves (5 taps), so a run of Clear panes and backings
+  skips both half-res blur passes and copies no blur margin.
+- Regions inside an earlier region aren't blurred twice.
+- Luminance without `pow`.
+
+Measured by `scripts/usertest_glass.py` (`TDAW_GLASS_BENCH`: the same frame rendered 120 times
+offscreen with and without the glass instances, M1 MacBook Pro, 2880×1800 px):
+
+| Panel | Default (Brutal) | Alien Studio (Aero sky) | 3die (Brutal) |
+|---|---|---|---|
+| List menu | 0.18 ms | 0.23 ms | 0.19 ms |
+| Radial menu, per pill (10 pills, one run) | 0.018 ms | 0.024 ms | 0.017 ms |
+| ⌘K palette | 0.40 ms | 0.46 ms | 0.40 ms |
+| ⌘⇧R render dialog (≈760×360 pt) | 0.78 ms | 0.85 ms | 0.79 ms |
+| Floating area (420×360 pt) | 0.49 ms | — | — |
+| Glass off / Reduce Transparency | 0.000 ms | | |
+
+Budget ≤ 0.5 ms per panel at 2×: met for menus, radial pills, the palette, floating areas and
+tooltips. Not met for the full-size render dialog. Cost ≈ 0.18 ms fixed (the frame pass has to
+end so the backdrop can be copied) + ≈ 0.22 ms per 100k pt² of glass. The R28b prototype's
+frosted pane cost 0.86 ms at 212×196 pt.
+
+**Known limits.**
+- A floated editor paints its own opaque wells, so mostly its frame and header read as glass.
+- Greenhouse's panels live in the Alchemy thread's `src/ui/specimen_proto_b.zig`;
+  `float_glass.panelStyled(v, e, r, radius, .sky)` is the hook for them.
+- The web renderer (`3daw.js`) keeps R22's wider reach and blur passes: correct, just not
+  trimmed.
+- The offscreen display-asleep hang from §7.5 was already fixed on main (`vsync.zig` waits at
+  most 50 ms).
 
 ## 9. Sources
 

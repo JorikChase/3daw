@@ -6,6 +6,7 @@
 const std = @import("std");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const wg = @import("layout/widgets.zig");
@@ -80,8 +81,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .hv = 310 + @as(f32, @floatFromInt(n_meters)) * 18 + @as(f32, if (a.problem.len > 0) 40 else 0),
             .clip = true,
             .floating = .{ .to_root = true, .parent_anchor = .{ 0.5, 0 }, .self_anchor = .{ 0.5, 0 }, .offset = .{ 0, 80 }, .z = 20, .capture = true },
-            .custom = drawFill,
-            .custom_ctx = k.keep(Fill, .{ .color = t.surface_raised }),
+            .custom = fglass.drawKit, // D187: Clear glass, else solid
+            .custom_ctx = k.keep(fglass.Kit, fglass.kit(v, t.surface_raised, 6)),
         });
         defer k.end();
         wg.button(k, t, vw.LK.Opts{ .id = "dialog.audio.close", .tag = .dialog_close, .role = "button", .name = "Close", .actions = "[\"click\"]", .w = .fixed, .wv = 20, .h = .fixed, .hv = 20, .floating = .{ .parent_anchor = .{ 1, 0 }, .self_anchor = .{ 1, 0 }, .offset = .{ -10, 10 }, .z = 21 } }, "x", false, t.accent);

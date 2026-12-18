@@ -159,6 +159,21 @@ PROTO = [
  ("move-strip", "Moving (frame strip)", "Frost pane gliding across clips: the lens and dispersion follow what is underneath."),
 ]
 
+# D187 as built (2026-12-18): docs/tests/glass (usertest_glass.py), cropped
+BUILT = [
+ ("d187-default-menu", "Default look: list menu", "Clear body, Brutal edge (1 pt border, hard offset shadow); soft backings keep each label at 4.5:1 over the clips. 0.18 ms."),
+ ("d187-aero-menu", "Alien Studio: list menu", "The same Clear body with the Aero sky edge: sky tint, lit rim, gloss, soft shadow. 0.23 ms."),
+ ("d187-default-radial", "Default look: radial menu", "Ten Clear pills in one glass run (one backdrop copy): 0.02 ms per pill. The hot item stays solid."),
+ ("d187-aero-radial", "Alien Studio: radial menu", "Aero sky capsules over the clips."),
+ ("d187-3die-radial", "3die: radial menu", "Other looks use the Brutal edge."),
+ ("d187-default-palette", "Default look: ⌘K palette", "0.40 ms at 2× on the M1 (budget 0.5 ms)."),
+ ("d187-aero-palette", "Alien Studio: ⌘K palette", "0.46 ms."),
+ ("d187-3die-palette", "3die: ⌘K palette", "0.40 ms."),
+ ("d187-default-render", "Default look: ⌘⇧R render dialog", "The largest floating surface: 0.78 ms, over the 0.5 ms budget (cost grows with area)."),
+ ("d187-default-float", "Floating area", "The float's frame is glass; the editor inside keeps its own opaque wells. 0.49 ms."),
+ ("d187-glass-off", "Settings ▸ Glass ▸ Solid panels", "Also what Reduce Transparency gives: the old solid surfaces, no glass instance, 0.000 ms."),
+]
+
 PALETTE = [
  ("Sky high", "#bfe9ff"), ("Sky", "#3aa7e6"), ("Aqua", "#2fe6d6"), ("Deep water", "#0a6fae"),
  ("Abyss", "#053a63"), ("Well", "#03161f"), ("Grass", "#7ccf3a"), ("Leaf", "#86e05a"),
@@ -178,6 +193,10 @@ md = ["# R28 moodboard — Frutiger Aero for 3DAW",
 md += ["## Where 3DAW is now (our renders)", ""]
 for n, t, note in OURS:
     md.append(f"- **{t}** — [`{n}.png`](../alien-studio/shots/{n}.png) — {note}")
+if PROTO_DIR and (PROTO_DIR / "d187-default-menu.jpg").exists():
+    md += ["", "## Built: D187 glass in 3DAW (2026-12-18)", ""]
+    for n, t, note in BUILT:
+        md.append(f"- **{t}** — [`{n}.jpg`](../showcase/aero-glass/{n}.jpg) — {note}")
 if PROTO_DIR:
     md += ["", "## Now / prototypes (R28b, our renders)", ""]
     for n, t, note in PROTO:
@@ -198,16 +217,14 @@ md += ["## Questions for Jorik", "",
 "5. Glassy UI sounds (orb pop, gel tick): yes or no, and default on or off?",
 "6. Any reference here you want shown inline? (needs your approval and the owner's licence)",
 "",
-"### R28b — liquid Aero (discussion)",
+"### After D187 (glass built, 2026-12-18): still open",
 "",
-"7. Which pane look is closest: Frost, Clear + dispersion, Aero sky or Brutal glass? Or a mix (e.g. Frost body + Clear edge)?",
-"8. Where should floating glass appear first: floating areas (D68), context and radial menus, the ⌘K palette and dialogs, or only Alien Studio and Specimen?",
-"9. Docked areas stay opaque (Mica-like tint at most) so the base UI stays legible (D169): agreed?",
-"10. How much dispersion: a hairline rainbow at the rim only, or visible lensing of the clips under the edge?",
-"11. Should glass strength be a user setting (Clear / Tinted / Opaque like iOS 26.1), on top of macOS Reduce Transparency?",
-"12. Motion (D36): panes appear instantly in the default build; may they lift with a short spring inside Alien Studio only?",
-"13. Is the contrast veil (darkens only where text would drop under 4.5:1) acceptable, or do you prefer a fixed darker tint?",
-"14. Successors: should the Greenhouse follow Frutiger Eco and the Abyss mood Dark Aero/Metalheart, as the board suggests?",
+"7. Floating areas: the editor inside keeps its own opaque wells, so only the frame and header read as glass. Keep that, or let floated editors go see-through?",
+"8. The ⌘⇧R render dialog costs 0.78 ms (budget 0.5): accept it for big dialogs, or give large dialogs a lighter glass (no dispersion bezel)?",
+"9. Dispersion: a hairline rainbow at the rim now. Stronger, or keep it subtle?",
+"10. Motion (D36): may panes lift with a short spring inside Alien Studio only?",
+"11. Greenhouse: its panels live in the Alchemy thread's files; should that thread adopt the Aero sky edge (`float_glass.panelStyled(…, .sky)`) now?",
+"12. Successors: should the Greenhouse follow Frutiger Eco and the Abyss mood Dark Aero/Metalheart, as the board suggests?",
 ""]
 (ROOT / "R28-moodboard.md").write_text("\n".join(md))
 
@@ -224,6 +241,9 @@ sections.append(f'<section id="now"><h2>Where 3DAW is now</h2><p class="intro">O
 if PROTO_DIR:
     pr = "".join(f'<figure class="shot{" wide" if n in ("all-four", "move-strip") else ""}"><img alt="{e(t)}" src="data:image/jpeg;base64,{base64.b64encode((PROTO_DIR / f"{n}.jpg").read_bytes()).decode()}"><figcaption><b>{e(t)}</b> {e(note)}</figcaption></figure>' for n, t, note in PROTO if (PROTO_DIR / f"{n}.jpg").exists())
     sections.append(f'<section id="proto"><h2>Now / prototypes: floating liquid glass (R28b)</h2><p class="intro">Rendered by 3DAW itself (offscreen, <code>TDAW_AERO_GLASS</code>), over the real arrangement with busy clips so legibility shows. Nothing changes in the app unless that variable is set. Engineering: <code>docs/research/R28b-liquid-aero.md</code>.</p><div class="shots">{pr}</div></section>')
+if PROTO_DIR and (PROTO_DIR / "d187-default-menu.jpg").exists():
+    bt = "".join(f'<figure class="shot{" wide" if n == "d187-default-render" else ""}"><img alt="{e(t)}" src="data:image/jpeg;base64,{base64.b64encode((PROTO_DIR / f"{n}.jpg").read_bytes()).decode()}"><figcaption><b>{e(t)}</b> {e(note)}</figcaption></figure>' for n, t, note in BUILT if (PROTO_DIR / f"{n}.jpg").exists())
+    sections.insert(1, f'<section id="built"><h2>Built: D187 glass in 3DAW</h2><p class="intro">Jorik\'s decision (D187): floating panels and objects are Clear + dispersion glass with a soft backing under text; the default look\'s edge is Brutal glass, Alien Studio and Greenhouse get Aero sky; docked areas stay solid; Reduce Transparency and Settings ▸ Glass ▸ Solid panels fall back to solid at zero cost. Real renders from the 3DAW user test (<code>scripts/usertest_glass.py</code>, 25/25 checks), timed per panel at 2× on an M1 MacBook Pro.</p><div class="shots">{bt}</div></section>')
 sw = "".join(f'<div class="sw"><i style="background:{h}"></i><b>{e(n)}</b><code>{h}</code></div>' for n, h in PALETTE)
 sections.append(f'<section id="palette"><h2>Palette (derived)</h2><p class="intro">Sky and water carry the base; grass and sun are the only accents; white rims.</p><div class="sws">{sw}</div></section>')
 sections.append('''<section id="studies"><h2>Material studies (CSS, ours)</h2><p class="intro">Takeaways drawn live: one key light from the top left, a specular band, a pooled glow, a white rim. Hover the gel.</p>
@@ -234,7 +254,7 @@ sections.append('''<section id="studies"><h2>Material studies (CSS, ours)</h2><p
 </div></section>''')
 for gid, title, intro, cards in G:
     sections.append(f'<section id="{gid}"><h2>{e(title)}</h2><p class="intro">{e(intro)}</p><div class="grid">{"".join(card(*c) for c in cards)}</div></section>')
-nav = "".join(f'<a href="#{i}">{e(t)}</a>' for i, t in [("now","Now"),("proto","Prototypes"),("palette","Palette"),("studies","Studies")] + [(g[0], g[1]) for g in G] + [("q","Questions")])
+nav = "".join(f'<a href="#{i}">{e(t)}</a>' for i, t in [("now","Now"),("built","Built (D187)"),("proto","Prototypes"),("palette","Palette"),("studies","Studies")] + [(g[0], g[1]) for g in G] + [("q","Questions")])
 
 CSS = r'''
 *{box-sizing:border-box}html{scroll-behavior:smooth}

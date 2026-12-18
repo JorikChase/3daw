@@ -1,18 +1,9 @@
 #!/usr/bin/env python3
-"""R28b floating-glass prototype screenshots over MCP (docs/research/R28b-liquid-aero.md).
+"""R28b prototype screenshots (docs/research/R28b-liquid-aero.md §7) and the busy demo song.
 
-Launch a 3DAW with the prototype switched on, then run this to build a busy demo arrangement and
-save `ui_screenshot` PNGs (raw, the caller converts them):
-
-    TDAW_AERO_GLASS=all HOME=<scratch> zig-out/bin/3daw --offscreen --no-audio --no-plugin-scan --port 7497
-    python3 -I scripts/aero_glass_shots.py --port 7497 --out <dir> --name all
-
-    TDAW_AERO_GLASS=frost TDAW_AERO_GLASS_FOLLOW=1 ... (same launch)
-    python3 -I scripts/aero_glass_shots.py --port 7497 --out <dir> --name frost --at 760,330
-    python3 -I scripts/aero_glass_shots.py --port 7497 --out <dir> --name move --path 12 --no-song
-
-`--at x,y` puts a FOLLOW pane at that point (ui_hover); `--path N` saves N frames of the pane gliding
-across the clips on an eased arc (a frame strip / GIF source). Standard library only.
+The TDAW_AERO_GLASS prototype these shots needed was replaced by the real D187 glass
+(src/ui/float_glass.zig), so only `song()` is still used, by scripts/usertest_glass.py.
+Standard library only.
 """
 import argparse, base64, math, os, sys, tempfile, time
 

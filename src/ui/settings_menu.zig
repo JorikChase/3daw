@@ -315,6 +315,9 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     const menus = cm.add(s, nil, "Right-click menus", .sub, null);
     _ = cm.add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
     _ = cm.add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
+    const gl = cm.add(s, nil, "Glass", .sub, null); // D187
+    _ = cm.add(s, gl, "Clear glass panels", .{ .glass = true }, !v.glass_off);
+    _ = cm.add(s, gl, "Solid panels", .{ .glass = false }, v.glass_off);
 }
 
 fn runLayout(v: *View, x: Setting) void {

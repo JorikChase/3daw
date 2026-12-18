@@ -118,6 +118,8 @@ pub const Prefs = struct {
     workspaces: []const Workspace = &.{},
     /// D81: context menu style, "list" or "radial".
     menu_style: []const u8 = "",
+    /// D187: "off" = floating panels are solid; anything else = Clear glass.
+    glass: []const u8 = "",
     /// The newest default rule that wrote this file. Files from before D122 (0) whose active
     /// workspace is the old default (3DAW Default) move to Arrange + Session once; files from
     /// before D172 that saved "radial" (the old default style) open as a list once.

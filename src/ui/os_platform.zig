@@ -36,6 +36,10 @@ pub fn clearQueue() void {
 pub fn reduceMotion() bool {
     return false; // TODO: org.gnome.desktop.interface enable-animations / gtk-enable-animations
 }
+/// D187: no portable "reduce transparency" setting to read yet (Windows: UISettings.AdvancedEffectsEnabled).
+pub fn reduceTransparency() bool {
+    return false;
+}
 pub fn setCursor(_: T.Cursor) void {} // TODO: X11 cursor font / wp_cursor_shape_v1
 pub fn copyToClipboard(text: []const u8) void {
     if (main_win) |w| w.pw.copyToClipboard(text);

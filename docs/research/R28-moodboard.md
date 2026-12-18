@@ -14,6 +14,20 @@ downloaded or reproduced. The only pictures in the HTML are 3DAW's own renders
 - **Abyss (now)** — [`05-mood-abyss.png`](../alien-studio/shots/05-mood-abyss.png) — Closest to Dark Aero; needs an aurora and one key light.
 - **Orbs (now)** — [`04-voice-tune-and-orbs.png`](../alien-studio/shots/04-voice-tune-and-orbs.png) — The strongest part; take them to D165 3D with a Fresnel rim and refraction.
 
+## Built: D187 glass in 3DAW (2026-12-18)
+
+- **Default look: list menu** — [`d187-default-menu.jpg`](../showcase/aero-glass/d187-default-menu.jpg) — Clear body, Brutal edge (1 pt border, hard offset shadow); soft backings keep each label at 4.5:1 over the clips. 0.18 ms.
+- **Alien Studio: list menu** — [`d187-aero-menu.jpg`](../showcase/aero-glass/d187-aero-menu.jpg) — The same Clear body with the Aero sky edge: sky tint, lit rim, gloss, soft shadow. 0.23 ms.
+- **Default look: radial menu** — [`d187-default-radial.jpg`](../showcase/aero-glass/d187-default-radial.jpg) — Ten Clear pills in one glass run (one backdrop copy): 0.02 ms per pill. The hot item stays solid.
+- **Alien Studio: radial menu** — [`d187-aero-radial.jpg`](../showcase/aero-glass/d187-aero-radial.jpg) — Aero sky capsules over the clips.
+- **3die: radial menu** — [`d187-3die-radial.jpg`](../showcase/aero-glass/d187-3die-radial.jpg) — Other looks use the Brutal edge.
+- **Default look: ⌘K palette** — [`d187-default-palette.jpg`](../showcase/aero-glass/d187-default-palette.jpg) — 0.40 ms at 2× on the M1 (budget 0.5 ms).
+- **Alien Studio: ⌘K palette** — [`d187-aero-palette.jpg`](../showcase/aero-glass/d187-aero-palette.jpg) — 0.46 ms.
+- **3die: ⌘K palette** — [`d187-3die-palette.jpg`](../showcase/aero-glass/d187-3die-palette.jpg) — 0.40 ms.
+- **Default look: ⌘⇧R render dialog** — [`d187-default-render.jpg`](../showcase/aero-glass/d187-default-render.jpg) — The largest floating surface: 0.78 ms, over the 0.5 ms budget (cost grows with area).
+- **Floating area** — [`d187-default-float.jpg`](../showcase/aero-glass/d187-default-float.jpg) — The float's frame is glass; the editor inside keeps its own opaque wells. 0.49 ms.
+- **Settings ▸ Glass ▸ Solid panels** — [`d187-glass-off.jpg`](../showcase/aero-glass/d187-glass-off.jpg) — Also what Reduce Transparency gives: the old solid surfaces, no glass instance, 0.000 ms.
+
 ## Now / prototypes (R28b, our renders)
 
 - **All four over the arrangement** — [`all-four.jpg`](../showcase/aero-glass/all-four.jpg) — Frost, Clear + dispersion, Aero sky, Brutal: same content, same busy clips behind.
@@ -208,13 +222,11 @@ _Real-time blur, lensing, dispersion, rim light and legibility: the sources behi
 5. Glassy UI sounds (orb pop, gel tick): yes or no, and default on or off?
 6. Any reference here you want shown inline? (needs your approval and the owner's licence)
 
-### R28b — liquid Aero (discussion)
+### After D187 (glass built, 2026-12-18): still open
 
-7. Which pane look is closest: Frost, Clear + dispersion, Aero sky or Brutal glass? Or a mix (e.g. Frost body + Clear edge)?
-8. Where should floating glass appear first: floating areas (D68), context and radial menus, the ⌘K palette and dialogs, or only Alien Studio and Specimen?
-9. Docked areas stay opaque (Mica-like tint at most) so the base UI stays legible (D169): agreed?
-10. How much dispersion: a hairline rainbow at the rim only, or visible lensing of the clips under the edge?
-11. Should glass strength be a user setting (Clear / Tinted / Opaque like iOS 26.1), on top of macOS Reduce Transparency?
-12. Motion (D36): panes appear instantly in the default build; may they lift with a short spring inside Alien Studio only?
-13. Is the contrast veil (darkens only where text would drop under 4.5:1) acceptable, or do you prefer a fixed darker tint?
-14. Successors: should the Greenhouse follow Frutiger Eco and the Abyss mood Dark Aero/Metalheart, as the board suggests?
+7. Floating areas: the editor inside keeps its own opaque wells, so only the frame and header read as glass. Keep that, or let floated editors go see-through?
+8. The ⌘⇧R render dialog costs 0.78 ms (budget 0.5): accept it for big dialogs, or give large dialogs a lighter glass (no dispersion bezel)?
+9. Dispersion: a hairline rainbow at the rim now. Stronger, or keep it subtle?
+10. Motion (D36): may panes lift with a short spring inside Alien Studio only?
+11. Greenhouse: its panels live in the Alchemy thread's files; should that thread adopt the Aero sky edge (`float_glass.panelStyled(…, .sky)`) now?
+12. Successors: should the Greenhouse follow Frutiger Eco and the Abyss mood Dark Aero/Metalheart, as the board suggests?

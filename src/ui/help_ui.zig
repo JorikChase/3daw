@@ -20,6 +20,7 @@
 const std = @import("std");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const at = @import("area_tree.zig");
@@ -442,10 +443,12 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
     const b = g.box;
     // overlay glass (D26), drawn like the palette's: no backdrop blur yet, so the glass is
     // nearly opaque (palette.zig) over a soft shadow and a 1 px hairline
-    e.rect(.{ .x = b.x - 6, .y = b.y + 6, .w = b.w + 12, .h = b.h + 16 }, tk.withAlpha(t.overlay_shadow, @intFromFloat(60 * a)), t.overlay_radius + 6, full);
-    e.rect(b, fade(t.overlay_border, a), t.overlay_radius, full);
-    const glass_a: f32 = @floatFromInt(@max(t.overlay_glass >> 24, 245));
-    e.rect(b.inset(1), tk.withAlpha(t.overlay_glass, @intFromFloat(glass_a * a)), t.overlay_radius - 1, full);
+    if (!fglass.panel(v, e, b, t.overlay_radius)) { // D187: Clear glass, else the solid overlay
+        e.rect(.{ .x = b.x - 6, .y = b.y + 6, .w = b.w + 12, .h = b.h + 16 }, tk.withAlpha(t.overlay_shadow, @intFromFloat(60 * a)), t.overlay_radius + 6, full);
+        e.rect(b, fade(t.overlay_border, a), t.overlay_radius, full);
+        const glass_a: f32 = @floatFromInt(@max(t.overlay_glass >> 24, 245));
+        e.rect(b.inset(1), tk.withAlpha(t.overlay_glass, @intFromFloat(glass_a * a)), t.overlay_radius - 1, full);
+    }
     // header: "Shortcuts · <panel>" and the workspace name
     const title = "Keyboard shortcuts";
     e.text(.sm, title, b.x + pad, b.y + pad + 12, fade(t.text_primary, a), b);

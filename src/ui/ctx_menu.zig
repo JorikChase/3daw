@@ -19,6 +19,7 @@ const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const at = @import("area_tree.zig");
@@ -136,6 +137,8 @@ pub const Act = union(enum) {
     browser_fold: bool,
     look: u8,
     menu_style: Style,
+    /// D187 Settings ▸ Glass: floating panels as Clear glass (true) or solid.
+    glass: bool,
     /// D106 Settings: metronome on/off and level (dB).
     metronome: bool,
     metronome_db: i8,
@@ -650,6 +653,7 @@ fn run(v: *View, a: Act) void {
         .browser_fold => |on| v.ws.browser.open = @splat(on),
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
         .menu_style => |st| setStyle(v, st),
+        .glass => |on| setGlass(v, on),
         .track_color => |k| if (v.sel_track) |tid| v.edit(.{ .set_track_color = .{ .track = tid, .color = colourRgb(v, k) } }, 0),
         .track_freeze, .track_unfreeze, .track_flatten => if (v.sel_track) |tid| v.req(.{ .track_render = .{ .track = tid, .op = switch (a) {
             .track_freeze => .freeze,
@@ -862,6 +866,13 @@ fn buildSettings(v: *View) void {
 }
 
 /// The menu style setting (saved with the workspace prefs).
+/// D187: Settings ▸ Glass (saved with the workspace prefs).
+pub fn setGlass(v: *View, on: bool) void {
+    if (v.glass_off == !on) return;
+    v.glass_off = !on;
+    av.tree(v).touch();
+}
+
 pub fn setStyle(v: *View, st: Style) void {
     if (v.ctx.pref == st) return;
     v.ctx.pref = st;
@@ -1488,9 +1499,11 @@ fn emitList(v: *View, e: *draw.Emitter) void {
         const par = if (d == 0) nil else s.path[d - 1];
         if (d > 0 and par == nil) break;
         const r = levelRect(v, d);
-        e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 110), t.radius_sm, full);
-        e.rect(r, t.surface_raised, t.radius_sm, full);
-        outline(e, r, t.line_divider, full);
+        if (!fglass.panel(v, e, r, t.radius_sm)) { // D187: Clear glass, else solid
+            e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 110), t.radius_sm, full);
+            e.rect(r, t.surface_raised, t.radius_sm, full);
+            outline(e, r, t.line_divider, full);
+        }
         for (children(s, par, &buf), 0..) |k, j| {
             const it = &s.items[k];
             const ir = itemRect(v, d, j);
@@ -1593,6 +1606,30 @@ fn emitRadial(v: *View, e: *draw.Emitter) void {
     const tw = e.measure(.micro, title);
     e.rect(.{ .x = c[0] - tw / 2 - 7, .y = c[1] + dead_r + 5, .w = tw + 14, .h = 15 }, tk.withAlpha(t.surface_inset, 235), 7.5, full);
     e.text(.micro, title, c[0] - tw / 2, c[1] + dead_r + 15.5, t.text_secondary, full);
+    // D187: the plain pills are Clear glass, all in one glass run (one backdrop copy), each with
+    // a soft backing under its label; the hot pill and the open path stay solid (state)
+    const glassy = fglass.on(v);
+    if (glassy) {
+        const edge = fglass.edgeOf(v);
+        const tint: tk.Rgba = if (edge == .sky) tk.rgba(70, 170, 235, 36) else 0;
+        for ([_]bool{ false, true }) |backs| for (0..g.n) |d| {
+            const R = &g.rings[d];
+            for (0..R.n) |j| {
+                const k = R.items[j];
+                if (!R.shown(j) or !glassPill(s, g.n, d, k)) continue;
+                const pr = R.rects[j];
+                if (!backs) {
+                    e.push(fglass.paneInstance(.clear, edge, pr, fglass.radiusFor(edge, pill_h / 2), tint, e.s));
+                } else {
+                    const col = t.text_primary;
+                    const lw = e.measure(.xs_medium, s.items[k].text());
+                    const x0 = (pr.x + 14) * e.s;
+                    const x1 = (pr.x + @min(17 + lw + 3, pr.w - 4)) * e.s;
+                    e.push(draw.backingInstance(x0, (pr.y + 4) * e.s, x1, (pr.y + pr.h - 4) * e.s, 4 * e.s, draw.backingVariant(col), col, e.s));
+                }
+            }
+        };
+    }
     // the items; the rings inside the open path dim all but the open parent
     for (0..g.n) |d| {
         const R = &g.rings[d];
@@ -1611,11 +1648,13 @@ fn emitRadial(v: *View, e: *draw.Emitter) void {
                 e.rect(pr, fadeK(col, dim, true), pr.w / 2, full);
                 if (it.checked) |ch| if (ch) e.rect(.{ .x = pr.x + pr.w / 2 - 3.5, .y = pr.y + pr.h / 2 - 3.5, .w = 7, .h = 7 }, t.surface_raised, 3.5, full);
             } else {
-                e.rect(.{ .x = pr.x + 1, .y = pr.y + 2, .w = pr.w, .h = pr.h }, fade(tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), dim), pill_h / 2, full);
-                // a 1 pt rounded border under the pill (accent on the hot item and the open path)
                 const open_here = d + 1 < g.n and k == s.path[d];
-                e.rect(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, if (hot or open_here) t.accent else fade(tk.mix(t.line_divider, t.text_dim, 0.5), dim), pill_h / 2 + 1, full);
-                e.rect(pr, if (hot) t.surface_hover else fadeK(t.surface_raised, dim, true), pill_h / 2, full);
+                if (!(glassy and glassPill(s, g.n, d, k))) {
+                    e.rect(.{ .x = pr.x + 1, .y = pr.y + 2, .w = pr.w, .h = pr.h }, fade(tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), dim), pill_h / 2, full);
+                    // a 1 pt rounded border under the pill (accent on the hot item and the open path)
+                    e.rect(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, if (hot or open_here) t.accent else fade(tk.mix(t.line_divider, t.text_dim, 0.5), dim), pill_h / 2 + 1, full);
+                    e.rect(pr, if (hot) t.surface_hover else fadeK(t.surface_raised, dim, true), pill_h / 2, full);
+                }
                 if (it.checked) |ch| if (ch) e.rect(.{ .x = pr.x + 8, .y = pr.y + 8, .w = 6, .h = 6 }, fade(t.accent, dim), 3, pr);
                 const empty = it.isSub() and countChildren(s, k) == 0;
                 e.text(.xs_medium, it.text(), pr.x + 17, pr.y + 15, fade(if (empty) t.text_dim else t.text_primary, dim), pr);
@@ -1624,6 +1663,13 @@ fn emitRadial(v: *View, e: *draw.Emitter) void {
             v.node(.{ .ctx_item = k }, pr, full);
         }
     }
+}
+
+/// D187: a radial pill drawn as glass: a plain item, not a swatch, not hot, not on the open path.
+fn glassPill(s: *const State, n_rings: usize, d: usize, k: u8) bool {
+    const it = &s.items[k];
+    if (isSwatch(it) or k == s.hot) return false;
+    return !(d + 1 < n_rings and k == s.path[d]);
 }
 
 fn outline(e: *draw.Emitter, r: Rect, c: tk.Rgba, clip: Rect) void {

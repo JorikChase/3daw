@@ -1157,6 +1157,10 @@ pub const View = struct {
     /// The pointer went down with the right button (EQ band menu).
     right_down: bool = false,
     pointer: [2]f32 = .{ -1, -1 },
+    /// D187: Settings ▸ Glass off — floating panels are solid (float_glass.zig).
+    glass_off: bool = false,
+    /// D187: macOS Reduce Transparency (re-read every ~2 s with Reduce motion): solid panels.
+    os_reduce_transparency: bool = false,
 
     events: std.ArrayList(T.Event) = .empty,
     arenas: [2]std.heap.ArenaAllocator,
