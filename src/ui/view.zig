@@ -888,7 +888,7 @@ const Drag = union(enum) {
     comp: struct { playlist: Id, track: Id, t0: Tick, t1: Tick }, // takes_ui
     tempo: struct { x0: f32 = 0, y0: f32, bpm0: f64, last: f64 },
     gain: struct { track: Id, x0: f32, y0: f32 = 0, db0: f32, w: f32 },
-    send: struct { track: Id, ret: Id, x0: f32, db0: f32, w: f32, pre: bool },
+    send: struct { track: Id, ret: Id, x0: f32, y0: f32 = 0, db0: f32, w: f32, pre: bool },
     pan: struct { track: Id, x0: f32, y0: f32 = 0, p0: f32, w: f32 },
     /// D155: Width dragged (0..2, like the Pan box).
     width: struct { track: Id, x0: f32, y0: f32 = 0, w0: f32, w: f32 },
@@ -2097,7 +2097,7 @@ pub const View = struct {
         if (automation.intercept(v, L, p, target, x, y, mods)) return;
         if (takes.intercept(v, L, p, target, x, mods)) return;
         if (piano.intercept(v, L, p, target, x, y, mods, clicks)) return;
-        if (mixer.pointerDown(v, L, p, target, x, clicks)) return;
+        if (mixer.pointerDown(v, L, p, target, x, y, clicks)) return;
         if (areas.pointerDown(v, L, p, target, x, y, clicks)) {
             if (v.drag == .track_resize) v.drag.track_resize.all = mods.alt and live_hdr.on(v); // Live: ⌥-drag sizes every track
             return;
@@ -2352,7 +2352,7 @@ pub const View = struct {
                 v.edit(.{ .set_track_gain = .{ .track = d.track, .db = @round(db * 10) / 10 } }, v.dragKey(2, d.track));
                 v.gestureChange(pui.fromReal(.gain_db, @round(db * 10) / 10));
             },
-            .send => |d| mixer.dragSend(v, d, x, mods),
+            .send => |d| mixer.dragSend(v, d, x, y, mods),
             .pan => |d| {
                 const k: f32 = if (mods.shift) 0.1 else 1;
                 const pan = std.math.clamp(d.p0 + v.valueDelta(d.x0, d.y0, x, y) / d.w * 2 * k, -1, 1);

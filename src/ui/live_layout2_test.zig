@@ -679,3 +679,21 @@ test "D174 Main's wide header meter: L/R peak + RMS, a hold readout that latches
     try testing.expect(!f.v.main_meter.over);
     try testing.expect(f.v.main_meter.hold < 0.2);
 }
+
+test "header send: an upward drag raises it, as the volume and pan beside it (Live drags sends vertically)" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const t0 = f.tracks[0];
+    const c = f.centre(.{ .send = .{ .track = t0, .ret = f.ret } }) orelse return error.NoNode;
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    for (1..6) |k| try f.v.inject(.{ .pointer_move = .{ .x = c[0], .y = c[1] - @as(f32, @floatFromInt(k)) * 6 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] - 30 } });
+    try f.frame();
+    const ti = f.p.trackIndex(t0).?;
+    var db1: f32 = -999;
+    for (f.p.tracks.items[ti].sends) |s| if (s.target == f.ret) {
+        db1 = s.gain_db;
+    };
+    try testing.expect(db1 > -12 + 1); // the fixture's send is at -12 dB
+}
