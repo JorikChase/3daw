@@ -1873,6 +1873,32 @@ test "M4 piano roll: draw a note, a scale chord in one command; move, resize, ve
     try testing.expectEqual(@as(usize, 6) - visible, f.p.tracks.items[2].notes.items.len);
 }
 
+test "piano roll (Draw): a double-click on an empty spot places one note, not two stacked" {
+    const gpa = testing.allocator;
+    var m = try midiFixture(gpa);
+    defer m.f.deinit();
+    const f = &m.f;
+    piano.open(&f.v, &f.p, m.clip);
+    gpa.free(try f.frame(.{}));
+    gpa.free(try f.frame(.{}));
+    f.v.pr.tool = .draw;
+    const P = piano.parts(f.v.layout());
+    const x = piano.tickX(&f.v, P, 2 * tpq) + 3;
+    const y = piano.keyY(&f.v, P, 67) + 4;
+    // both presses arrive before the next frame draws the first note (a quick double-click)
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = y, .clicks = 1 } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
+    try f.ev(.{ .pointer_down = .{ .x = x, .y = y, .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = x, .y = y } });
+    const r = try f.frame(.{});
+    defer gpa.free(r);
+    var placed: usize = 0;
+    for (r) |q| if (q == .edit and q.edit.cmd == .add_notes) {
+        placed += q.edit.cmd.add_notes.notes.len;
+    };
+    try testing.expectEqual(@as(usize, 1), placed);
+}
+
 test "M5 piano roll: Cmd+A/C/V/D/U, Alt+J — select all, copy, paste at the playhead, duplicate, quantise, legato; audition on a key" {
     const gpa = testing.allocator;
     var m = try midiFixture(gpa);
