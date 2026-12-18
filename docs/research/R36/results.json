@@ -1,0 +1,38 @@
+{
+ "htdemucs/cpu": {
+  "seconds": 108.4,
+  "params_M": 41.98,
+  "rtf": 0.602
+ },
+ "htdemucs/mps": {
+  "seconds": 35.2,
+  "params_M": 41.98,
+  "rtf": 0.196
+ },
+ "onsets_mix": {
+  "recall": 0.997,
+  "n_est": 2782,
+  "median_abs_ms": 2.54,
+  "p95_abs_ms": 28.62
+ },
+ "onsets_sep_drums": {
+  "recall": 0.997,
+  "n_est": 1221,
+  "median_abs_ms": 1.27,
+  "p95_abs_ms": 28.8
+ },
+ "onsets_true_drums": {
+  "recall": 0.997,
+  "n_est": 719,
+  "median_abs_ms": 0.73,
+  "p95_abs_ms": 1.5
+ },
+ "basic_pitch": {
+  "seconds_inference_incl_load_resample": 3.67,
+  "model": "nmp.onnx",
+  "model_bytes": 230444,
+  "note": "post-processing to notes failed on a scipy API change (scipy.signal.gaussian); only the network pass is timed"
+ },
+ "machine": "Apple M1, 8 GB, macOS 27.2; torch 2.16, demucs 4.1.0, onnxruntime 1.32.0, Python 3.12 (uv venv, deleted after)",
+ "onnxruntime_dylib_bytes": 35272344
+}
