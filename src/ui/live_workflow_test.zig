@@ -629,7 +629,16 @@ test "clip context menu: right-click a clip → colour, split here, warp, rename
     try f.frame();
     try testing.expectEqual(@as(Tick, 16 * tpq), f.endOf(0));
     try rclick(&f, 2 * tpq);
+    // the hint is the key that renames (click-through 2026-12-18: it said F2, track 2's activator)
+    try testing.expect(for (f.v.ctx.items[0..f.v.ctx.n]) |it| {
+        if (std.mem.eql(u8, it.text(), "Rename  ⌘R")) break true;
+    } else false);
     try pick(&f, "Rename");
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .clip);
+    f.v.arr.rename = null;
+    try f.frame();
+    try f.v.inject(.{ .key = .{ .key = .r, .mods = .{ .cmd = true } } }); // the clip is still selected
+    try f.frame();
     try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .clip);
 }
 
