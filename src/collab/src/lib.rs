@@ -31,6 +31,16 @@
 //! AUTH_OK (acceptor) = same MAC with the ids swapped; AUTH_FAIL closes. Only then HELLO (version
 //! vector), UPDATE (Loro bytes), EPH (presence bytes), RESYNC. Every peer re-broadcasts what it
 //! imports. The blobs ALPN only serves endpoints that passed AUTH (either direction).
+//!
+//! ## Versions (R32, docs/SPEC.md §9 "Compatibility")
+//! Right after AUTH both sides send CAPS (kind 6) and wait for the other's CAPS before anything
+//! else: "3DCP", u16 proto_min, u16 proto_max, u16 compat epoch, [32] schema id (BLAKE3 of our
+//! declared rules), str version, str build, u32 n + n str capabilities; later fields are appended
+//! and readers ignore trailing bytes. Peers whose protocol ranges overlap and whose epochs match
+//! go on (whatever their schemas: the document carries each build's declared rules, validate.rs);
+//! otherwise both send REFUSE (kind 7) and close. A peer whose first frame after AUTH is not CAPS
+//! is a build from before this handshake: nothing of ours is imported or sent, except (to an old
+//! guest) a one-off notice document asking them to update 3DAW, then the link closes.
 
 mod validate;
 
@@ -61,6 +71,10 @@ const K_EPH: u8 = 3;
 const K_RESYNC: u8 = 4;
 /// Receiver -> sender after an import: the receiver's version vector (offline queue, polish §4).
 const K_ACK: u8 = 5;
+/// Version handshake (R32): both sides, right after AUTH, before HELLO.
+const K_CAPS: u8 = 6;
+/// The sender cannot work with the receiver's version: u8 refusal kind, str version. Then close.
+const K_REFUSE: u8 = 7;
 const K_AUTH: u8 = 0x10;
 const K_AUTH_OK: u8 = 0x11;
 const K_AUTH_FAIL: u8 = 0x12;
@@ -75,6 +89,25 @@ pub const E_LORO: i64 = -5;
 pub const E_REJECTED: i64 = -10;
 pub const E_TIMEOUT: i64 = -11;
 pub const E_IO: i64 = -12;
+/// The host runs a 3DAW from before the version handshake.
+pub const E_PEER_OLD: i64 = -13;
+/// The host's protocol or compatibility epoch does not overlap ours (see `c3d_refusals`).
+pub const E_INCOMPATIBLE: i64 = -14;
+
+/// Wire protocol range this build speaks, and the compatibility epoch. Bump PROTO_MAX for a new
+/// frame or handshake rule (keep PROTO_MIN while older ones still work); bump the epoch only when
+/// an existing field keeps its shape but changes meaning, which no rule can detect (SPEC §9).
+pub const PROTO_MIN: u16 = 1;
+pub const PROTO_MAX: u16 = 1;
+pub const COMPAT_EPOCH: u16 = 1;
+const CAPS_MAGIC: &[u8; 4] = b"3DCP";
+/// What this build can do, sent in CAPS (informational; a newer build may require some).
+const CAPABILITIES: [&str; 3] = ["schema-decl", "keep-unknown", "placeholders"];
+
+/// Refusal kinds (`c3d_refusals`).
+pub const R_PRE_HANDSHAKE: u8 = 1;
+pub const R_PEER_OLDER: u8 = 2;
+pub const R_PEER_NEWER: u8 = 3;
 
 type Msg = (u64, u8, Arc<Vec<u8>>); // (origin connection id, kind, payload); origin 0 = local
 
@@ -126,6 +159,50 @@ struct Shared {
     supervising: AtomicBool,
     /// Live media-serving connections (closed when going offline, like a dropped network).
     blob_conns: Mutex<Vec<Connection>>,
+    /// Union of every build's declared rules found in the document (validate.rs).
+    declared: Mutex<validate::Rules>,
+    /// Our own app version / build id / capabilities for CAPS (`c3d_set_caps`).
+    local_caps: Mutex<LocalCaps>,
+    /// CAPS of each live connection's peer.
+    peer_caps: Mutex<HashMap<EndpointId, PeerCaps>>,
+    /// Peers we could not work with (newest last, capped).
+    refusals: Mutex<Vec<Refusal>>,
+}
+
+#[derive(Clone)]
+struct LocalCaps {
+    version: String,
+    build: String,
+    proto_min: u16,
+    proto_max: u16,
+    epoch: u16,
+    /// Tests: behave like a build from before the handshake (no CAPS, no declaration).
+    legacy: bool,
+}
+
+impl Default for LocalCaps {
+    fn default() -> Self {
+        LocalCaps { version: "dev".into(), build: String::new(), proto_min: PROTO_MIN, proto_max: PROTO_MAX, epoch: COMPAT_EPOCH, legacy: false }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct PeerCaps {
+    proto_min: u16,
+    proto_max: u16,
+    epoch: u16,
+    schema: [u8; 32],
+    version: String,
+    build: String,
+    caps: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Refusal {
+    peer: [u8; 32],
+    kind: u8,
+    version: String,
+    at_ms: i64,
 }
 
 pub const LINK_NONE: i64 = 0;
@@ -202,6 +279,24 @@ impl ProtocolHandler for Handler {
             conn.close(1u32.into(), b"auth");
             return Ok(());
         }
+        match handshake(&sh, &mut send, &mut recv, &remote).await {
+            Hs::Ok => {}
+            Hs::Old => {
+                // A guest from before the handshake (R32). It already sent HELLO: answer with a
+                // notice document only (its title and chat ask to update), never our project.
+                let _ = write_frame(&mut send, K_UPDATE, &old_peer_notice()).await;
+                let _ = send.finish();
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                conn.close(4u32.into(), b"update 3DAW");
+                return Ok(());
+            }
+            Hs::Refused | Hs::Io => {
+                let _ = send.finish();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                conn.close(4u32.into(), b"version");
+                return Ok(());
+            }
+        }
         sh.authed.lock().unwrap().insert(remote);
         sh.conns.lock().unwrap().insert(remote, conn.clone());
         run_conn(sh.clone(), send, recv).await;
@@ -209,6 +304,159 @@ impl ProtocolHandler for Handler {
         conn.closed().await;
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------- versions (R32)
+
+enum Hs {
+    Ok,
+    /// The peer's first frame was not CAPS: a build from before the handshake.
+    Old,
+    Refused,
+    Io,
+}
+
+fn caps_payload(sh: &Shared) -> Vec<u8> {
+    let lc = sh.local_caps.lock().unwrap().clone();
+    let mut o = CAPS_MAGIC.to_vec();
+    o.extend_from_slice(&lc.proto_min.to_le_bytes());
+    o.extend_from_slice(&lc.proto_max.to_le_bytes());
+    o.extend_from_slice(&lc.epoch.to_le_bytes());
+    o.extend_from_slice(&schema_id(sh));
+    put_str(&mut o, &lc.version);
+    put_str(&mut o, &lc.build);
+    put_u32(&mut o, CAPABILITIES.len() as u32);
+    for c in CAPABILITIES {
+        put_str(&mut o, c);
+    }
+    o
+}
+
+fn parse_caps(b: &[u8]) -> Option<PeerCaps> {
+    if b.get(0..4)? != CAPS_MAGIC {
+        return None;
+    }
+    let mut r = Rd { b, p: 4 };
+    let u16_ = |r: &mut Rd| -> Option<u16> { Some(u16::from_le_bytes(r.take(2)?.try_into().ok()?)) };
+    let mut pc = PeerCaps { proto_min: u16_(&mut r)?, proto_max: u16_(&mut r)?, epoch: u16_(&mut r)?, ..Default::default() };
+    pc.schema.copy_from_slice(r.take(32)?);
+    pc.version = r.str()?.to_string();
+    pc.build = r.str()?.to_string();
+    for _ in 0..r.u32()?.min(256) {
+        pc.caps.push(r.str()?.to_string());
+    }
+    Some(pc) // fields appended by newer builds are ignored
+}
+
+/// 0 = we can work together, else the refusal kind (seen from our side).
+fn gate(lc: &LocalCaps, pc: &PeerCaps) -> u8 {
+    if pc.epoch != lc.epoch {
+        return if pc.epoch < lc.epoch { R_PEER_OLDER } else { R_PEER_NEWER };
+    }
+    if pc.proto_max < lc.proto_min {
+        return R_PEER_OLDER;
+    }
+    if pc.proto_min > lc.proto_max {
+        return R_PEER_NEWER;
+    }
+    0
+}
+
+fn schema_id(sh: &Shared) -> [u8; 32] {
+    match &*sh.rules.lock().unwrap() {
+        Some(r) => *blake3::hash(&r.encode_decl()).as_bytes(),
+        None => [0; 32],
+    }
+}
+
+fn refuse(sh: &Shared, peer: &EndpointId, kind: u8, version: &str) {
+    let mut v = sh.refusals.lock().unwrap();
+    if v.len() >= 64 {
+        v.remove(0);
+    }
+    v.push(Refusal { peer: *peer.as_bytes(), kind, version: version.to_string(), at_ms: now_ns() / 1_000_000 });
+}
+
+/// Exchange CAPS (both sides send first, then read). Nothing else is sent or imported before it
+/// passes. A pre-handshake peer is recognised by any other first frame.
+async fn handshake(sh: &Shared, send: &mut SendStream, recv: &mut RecvStream, remote: &EndpointId) -> Hs {
+    let lc = sh.local_caps.lock().unwrap().clone();
+    if lc.legacy {
+        return Hs::Ok; // a pre-handshake build: straight to HELLO
+    }
+    if write_frame(send, K_CAPS, &caps_payload(sh)).await.is_err() {
+        return Hs::Io;
+    }
+    match tokio::time::timeout(Duration::from_secs(10), read_frame(recv)).await {
+        Ok(Ok((K_CAPS, p))) => match parse_caps(&p) {
+            Some(pc) => {
+                let r = gate(&lc, &pc);
+                if r != 0 {
+                    let mut why = vec![r];
+                    put_str(&mut why, &lc.version);
+                    let _ = write_frame(send, K_REFUSE, &why).await;
+                    refuse(sh, remote, r, &pc.version);
+                    return Hs::Refused;
+                }
+                sh.peer_caps.lock().unwrap().insert(*remote, pc);
+                Hs::Ok
+            }
+            None => {
+                refuse(sh, remote, R_PEER_NEWER, "");
+                Hs::Refused
+            }
+        },
+        Ok(Ok(_)) => {
+            refuse(sh, remote, R_PRE_HANDSHAKE, "");
+            Hs::Old
+        }
+        _ => Hs::Io,
+    }
+}
+
+/// What a pre-handshake guest receives instead of the project: a document of its own (fixed peer
+/// id, so every redial sends the same ops) whose title and one chat message ask to update. It
+/// passes the old build's validation, so its join "succeeds" and the message shows.
+fn old_peer_notice() -> Vec<u8> {
+    let d = LoroDoc::new();
+    let _ = d.set_peer_id(0x3da0_5eed_0000_0001);
+    d.set_record_timestamp(false);
+    let _ = d.get_map("project").insert("name", "Update 3DAW to join");
+    let id = "3221225473";
+    let _ = d.get_map("idx:chat").insert(id, true);
+    let c = d.get_map(format!("chat:{id}").as_str());
+    let _ = c.insert("user", "3daw");
+    let _ = c.insert("name", "3DAW");
+    let _ = c.insert("ts", 0i64);
+    let _ = c.insert("text", "This session runs a newer 3DAW. Your version cannot join it safely, so nothing was shared. Update 3DAW to the latest version, then join again.");
+    d.commit();
+    d.export(ExportMode::all_updates()).unwrap_or_default()
+}
+
+/// Write our declared rules into the document once (`schema:<id>`, `idx:schema`), so every peer
+/// that receives our data also knows how to check it. Origin `sys:schema` (never undone).
+fn declare(sh: &Shared) {
+    if sh.local_caps.lock().unwrap().legacy {
+        return;
+    }
+    let blob = match &*sh.rules.lock().unwrap() {
+        Some(r) => r.encode_decl(),
+        None => return,
+    };
+    let id: String = blake3::hash(&blob).as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let _g = sh.edit.lock().unwrap();
+    if sh.doc.get_map("idx:schema").get(&id).is_some() {
+        return;
+    }
+    let lc = sh.local_caps.lock().unwrap().clone();
+    let m = sh.doc.get_map(format!("schema:{id}").as_str());
+    let _ = m.insert("rules", blob);
+    let _ = m.insert("version", lc.version.chars().take(64).collect::<String>());
+    let _ = m.insert("build", lc.build.chars().take(128).collect::<String>());
+    let _ = sh.doc.get_map("idx:schema").insert(&id, true);
+    sh.doc.set_next_commit_origin("sys:schema");
+    sh.doc.commit();
+    sh.version.fetch_add(1, Ordering::Release);
 }
 
 /// Blobs are served only to endpoints that passed the collab handshake.
@@ -264,6 +512,12 @@ fn json_span(d: &LoroDoc, from: &VersionVector, to: &VersionVector) -> Vec<loro:
 /// root containers are hidden. The repair is an ordinary change, so it reaches every peer and is
 /// outside every user's undo. Bytes Loro cannot import at all are still dropped (false).
 fn import_remote(sh: &Shared, payload: &[u8], trusted: bool) -> bool {
+    import_remote_with(sh, payload, trusted, true)
+}
+
+/// `repair_ok = false` (a joiner catching up, R32): offences are counted but never repaired, so
+/// joining can never write (and broadcast) a deletion. The Zig side ignores values it cannot read.
+fn import_remote_with(sh: &Shared, payload: &[u8], trusted: bool, repair_ok: bool) -> bool {
     let _g = sh.edit.lock().unwrap();
     let offences = {
         let mut shadow = sh.shadow.lock().unwrap();
@@ -278,10 +532,18 @@ fn import_remote(sh: &Shared, payload: &[u8], trusted: bool) -> bool {
             Ok(_) => {
                 let changes = json_span(&shadow, &before, &shadow.oplog_vv());
                 let mut seen = sh.seen.lock().unwrap();
-                seen.merge(validate::collect(&changes));
-                match (&*sh.rules.lock().unwrap(), trusted) {
+                let mut got = validate::collect(&changes);
+                let decls = std::mem::take(&mut got.decls);
+                seen.merge(got);
+                let own = sh.rules.lock().unwrap();
+                let mut declared = sh.declared.lock().unwrap();
+                for d in &decls {
+                    declared.merge(d);
+                }
+                match (&*own, trusted) {
                     (Some(r), false) => {
-                        let (offs, why) = validate::offences(r, &seen, &changes);
+                        let cx = validate::Ctx { own: r, decl: &declared, seen: &seen };
+                        let (offs, why) = validate::offences(&cx, &changes);
                         if !offs.is_empty() {
                             sh.rejected.fetch_add(1, Ordering::Release);
                             *sh.last_reject.lock().unwrap() = why;
@@ -300,7 +562,9 @@ fn import_remote(sh: &Shared, payload: &[u8], trusted: bool) -> bool {
         return false;
     }
     if let Some(pre) = pre {
-        repair(sh, &pre, &offences);
+        if repair_ok {
+            repair(sh, &pre, &offences);
+        }
     }
     if sh.doc.oplog_vv() != before {
         sh.version.fetch_add(1, Ordering::Release);
@@ -322,9 +586,12 @@ fn plain(v: Option<ValueOrContainer>) -> Option<LoroValue> {
 /// keeps the shadow in step.
 fn repair(sh: &Shared, pre: &LoroDoc, offences: &[validate::Offence]) {
     use validate::Offence;
+    let seen = sh.seen.lock().unwrap();
     let rules_g = sh.rules.lock().unwrap();
     let Some(rules) = rules_g.as_ref() else { return };
-    let seen = sh.seen.lock().unwrap();
+    let declared = sh.declared.lock().unwrap();
+    let cx = validate::Ctx { own: rules, decl: &declared, seen: &seen };
+    let rules = &cx;
     let doc = &sh.doc;
     let mut done: HashSet<String> = HashSet::new();
     for o in offences {
@@ -341,10 +608,10 @@ fn repair(sh: &Shared, pre: &LoroDoc, offences: &[validate::Offence]) {
                 let m = doc.get_map(name.as_str());
                 let Some((kind, id)) = validate::entity_kind(rules, name) else {
                     // project or idx map: restore the key or drop it
-                    restore_key(rules, &seen, pre, &m, name, key);
+                    restore_key(rules, pre, &m, name, key);
                     continue;
                 };
-                restore_key(rules, &seen, pre, &m, name, key);
+                restore_key(rules, pre, &m, name, key);
                 // an entity the bad update created is removed as a whole
                 let idx = format!("idx:{kind}");
                 let existed = pre.get_map(idx.as_str()).get(&id).is_some();
@@ -356,7 +623,7 @@ fn repair(sh: &Shared, pre: &LoroDoc, offences: &[validate::Offence]) {
                 if !done.insert(name.clone()) {
                     continue;
                 }
-                if !validate::is_order_list(name) {
+                if !validate::is_order_list(rules, name) {
                     doc.delete_root_container(ContainerID::new_root(name, loro::ContainerType::MovableList));
                     continue;
                 }
@@ -376,22 +643,23 @@ fn repair(sh: &Shared, pre: &LoroDoc, offences: &[validate::Offence]) {
             Offence::Nested => {}
         }
     }
-    drop(seen);
+    drop(declared);
     drop(rules_g);
+    drop(seen);
     doc.set_next_commit_origin("sys:repair");
     doc.commit();
 }
 
-fn restore_key(rules: &validate::Rules, seen: &validate::Seen, pre: &LoroDoc, m: &LoroMap, name: &str, key: &str) {
+fn restore_key(cx: &validate::Ctx, pre: &LoroDoc, m: &LoroMap, name: &str, key: &str) {
     if let Some(now) = plain(m.get(key)) {
-        if validate::map_value_ok(rules, seen, name, key, &now) {
+        if validate::map_value_ok(cx, name, key, &now) {
             return;
         }
     } else {
         return; // already gone
     }
     match plain(pre.get_map(name).get(key)) {
-        Some(prev) if validate::map_value_ok(rules, seen, name, key, &prev) => {
+        Some(prev) if validate::map_value_ok(cx, name, key, &prev) => {
             let _ = m.insert(key, prev);
         }
         _ => {
@@ -405,6 +673,7 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
     sh.peers.fetch_add(1, Ordering::Relaxed);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(u8, Arc<Vec<u8>>)>();
 
+    declare(&sh); // before HELLO: the peer gets our rules with (or before) any of our data
     let _ = out_tx.send((K_HELLO, Arc::new(sh.doc.oplog_vv().encode())));
     let _ = out_tx.send((K_EPH, Arc::new(sh.eph.encode_all())));
 
@@ -437,10 +706,14 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
         }
     });
 
+    // The peer's state when it said HELLO: until we hold all of it we are catching up, and a
+    // catch-up is never repaired (R32: joining never writes a deletion that would sync out).
+    let mut their_vv: Option<VersionVector> = None;
     while let Ok((kind, payload)) = read_frame(&mut recv).await {
         match kind {
             K_HELLO => {
                 if let Ok(vv) = VersionVector::decode(&payload) {
+                    their_vv = Some(vv.clone());
                     if let Ok(bytes) = sh.doc.export(ExportMode::updates(&vv)) {
                         let _ = out_tx.send((K_UPDATE, Arc::new(bytes)));
                     }
@@ -458,7 +731,8 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
                 let _ = out_tx.send((K_HELLO, Arc::new(sh.doc.oplog_vv().encode())));
             }
             K_UPDATE => {
-                if import_remote(&sh, &payload, false) {
+                let catching_up = their_vv.as_ref().is_none_or(|vv| !sh.doc.oplog_vv().includes_vv(vv));
+                if import_remote_with(&sh, &payload, false, !catching_up) {
                     sh.updates_in.fetch_add(1, Ordering::Release);
                     let _ = sh.tx.send((id, K_UPDATE, Arc::new(payload)));
                     let _ = out_tx.send((K_ACK, Arc::new(sh.doc.oplog_vv().encode())));
@@ -470,6 +744,7 @@ async fn run_conn(sh: Arc<Shared>, mut send: SendStream, mut recv: RecvStream) {
                     let _ = sh.tx.send((id, K_EPH, Arc::new(payload)));
                 }
             }
+            K_REFUSE => break, // the peer cannot work with our version (it records why)
             _ => {}
         }
     }
@@ -489,6 +764,20 @@ async fn dial(sh: &Arc<Shared>, ep: &Endpoint, addr: EndpointAddr, auth: Auth) -
         Ok(Ok((K_AUTH_OK, p))) if ct_eq(&p, &mac(&auth, &remote, &ep.id())) => {}
         Ok(Ok(_)) | Ok(Err(_)) => return Err(E_REJECTED),
         Err(_) => return Err(E_TIMEOUT),
+    }
+    match handshake(sh, &mut send, &mut recv, &remote).await {
+        Hs::Ok => {}
+        Hs::Old => {
+            conn.close(4u32.into(), b"version");
+            return Err(E_PEER_OLD);
+        }
+        Hs::Refused => {
+            let _ = send.finish();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            conn.close(4u32.into(), b"version");
+            return Err(E_INCOMPATIBLE);
+        }
+        Hs::Io => return Err(E_CONNECT),
     }
     sh.authed.lock().unwrap().insert(remote);
     sh.conns.lock().unwrap().insert(remote, conn.clone());
@@ -535,6 +824,7 @@ async fn supervise(sh: Arc<Shared>, ep: Endpoint) {
 
 fn forget_conn(sh: &Shared, remote: &EndpointId) {
     sh.conns.lock().unwrap().remove(remote);
+    sh.peer_caps.lock().unwrap().remove(remote);
 }
 
 // ---------------------------------------------------------------- byte codec
@@ -894,6 +1184,10 @@ pub extern "C" fn c3d_open(mode: u32, secret_key: *const u8, blob_dir: *const c_
         offline: AtomicBool::new(false),
         supervising: AtomicBool::new(false),
         blob_conns: Mutex::new(Vec::new()),
+        declared: Mutex::new(validate::Rules::default()),
+        local_caps: Mutex::new(LocalCaps::default()),
+        peer_caps: Mutex::new(HashMap::new()),
+        refusals: Mutex::new(Vec::new()),
     });
     let tx1 = sh.tx.clone();
     let shw = Arc::downgrade(&sh);
@@ -1465,6 +1759,131 @@ pub extern "C" fn c3d_set_rules(s: *mut Session, p: *const u8, len: usize) -> i6
         }
         None => E_ARG,
     }
+}
+
+/// Merge a declaration blob (`validate` declaration format) into our **own** rules: test-only, to
+/// simulate a newer build's schema (fields, enum values, kinds, lists) without changing core.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_extend_rules(s: *mut Session, p: *const u8, len: usize) -> i64 {
+    let s = sess!(s);
+    let Some(extra) = validate::Rules::parse_decl(unsafe { bytes(p, len) }) else { return E_ARG };
+    match &mut *s.sh.rules.lock().unwrap() {
+        Some(r) => {
+            r.merge(&extra);
+            0
+        }
+        None => E_ARG,
+    }
+}
+
+/// Our app version and build id, sent in CAPS and the schema declaration. NUL-terminated.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_set_caps(s: *mut Session, version: *const c_char, build: *const c_char) -> i64 {
+    let s = sess!(s);
+    let v = unsafe { cstr(version) }.unwrap_or("").chars().take(64).collect();
+    let b = unsafe { cstr(build) }.unwrap_or("").chars().take(128).collect();
+    let mut lc = s.sh.local_caps.lock().unwrap();
+    lc.version = v;
+    lc.build = b;
+    0
+}
+
+/// Tests: speak another protocol range / epoch, or (legacy = 1) behave like a build from before
+/// the version handshake.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_test_compat(s: *mut Session, proto_min: u16, proto_max: u16, epoch: u16, legacy: u32) -> i64 {
+    let s = sess!(s);
+    let mut lc = s.sh.local_caps.lock().unwrap();
+    lc.proto_min = proto_min;
+    lc.proto_max = proto_max;
+    lc.epoch = epoch;
+    lc.legacy = legacy != 0;
+    0
+}
+
+/// Write our schema declaration into the document now (normally done when a link opens).
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_declare(s: *mut Session) -> i64 {
+    declare(&sess!(s).sh);
+    0
+}
+
+/// 32-byte schema id (BLAKE3 of our declared rules).
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_schema_id(s: *mut Session, out: *mut u8) -> i64 {
+    let id = schema_id(&sess!(s).sh);
+    unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), out, 32) };
+    0
+}
+
+/// Live peers' CAPS: u32 n, per peer: [32] endpoint, u16 proto_min, u16 proto_max, u16 epoch,
+/// u8 same schema, str version, str build, u32 ncaps, n × str. Free with `c3d_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_peer_caps(s: *mut Session, out: *mut *mut u8, out_len: *mut usize) -> i64 {
+    let s = sess!(s);
+    let mine = schema_id(&s.sh);
+    let pcs = s.sh.peer_caps.lock().unwrap().clone();
+    let mut o = Vec::new();
+    put_u32(&mut o, pcs.len() as u32);
+    for (ep, pc) in &pcs {
+        o.extend_from_slice(ep.as_bytes());
+        o.extend_from_slice(&pc.proto_min.to_le_bytes());
+        o.extend_from_slice(&pc.proto_max.to_le_bytes());
+        o.extend_from_slice(&pc.epoch.to_le_bytes());
+        o.push((pc.schema == mine) as u8);
+        put_str(&mut o, &pc.version);
+        put_str(&mut o, &pc.build);
+        put_u32(&mut o, pc.caps.len() as u32);
+        for c in &pc.caps {
+            put_str(&mut o, c);
+        }
+    }
+    unsafe { out_vec(o, out, out_len) }
+}
+
+/// Peers refused for their version, oldest first: u32 n, per refusal: [32] endpoint, u8 kind
+/// (R_*), str version, i64 unix ms. Free with `c3d_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_refusals(s: *mut Session, out: *mut *mut u8, out_len: *mut usize) -> i64 {
+    let s = sess!(s);
+    let rs = s.sh.refusals.lock().unwrap().clone();
+    let mut o = Vec::new();
+    put_u32(&mut o, rs.len() as u32);
+    for r in &rs {
+        o.extend_from_slice(&r.peer);
+        o.push(r.kind);
+        put_str(&mut o, &r.version);
+        o.extend_from_slice(&r.at_ms.to_le_bytes());
+    }
+    unsafe { out_vec(o, out, out_len) }
+}
+
+/// One raw value of a root map, whatever this build knows about it (tests: unknown data is kept).
+/// Dump-format value into `out` (free with `c3d_free`); returns its length, 0 = no such key.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_raw_get(s: *mut Session, map: *const c_char, key: *const c_char, out: *mut *mut u8, out_len: *mut usize) -> i64 {
+    let s = sess!(s);
+    let (Some(map), Some(key)) = (unsafe { cstr(map) }, unsafe { cstr(key) }) else { return E_ARG };
+    let _g = s.sh.edit.lock().unwrap();
+    let Some(v) = plain(s.sh.doc.get_map(map).get(key)) else { return 0 };
+    let mut o = Vec::new();
+    put_value(&mut o, &v);
+    unsafe { out_vec(o, out, out_len) }
+}
+
+/// Ids in a movable list, as a dump `'L'` body (u32 n, n × str). Free with `c3d_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn c3d_raw_list(s: *mut Session, name: *const c_char, out: *mut *mut u8, out_len: *mut usize) -> i64 {
+    let s = sess!(s);
+    let Some(name) = (unsafe { cstr(name) }) else { return E_ARG };
+    let _g = s.sh.edit.lock().unwrap();
+    let ids = list_ids(&s.sh.doc.get_movable_list(name));
+    let mut o = Vec::new();
+    put_u32(&mut o, ids.len() as u32);
+    for id in &ids {
+        put_str(&mut o, id);
+    }
+    unsafe { out_vec(o, out, out_len) }
 }
 
 /// Number of remote updates rejected by validation; the last reason goes to `buf`.

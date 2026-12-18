@@ -3199,8 +3199,11 @@ pub const View = struct {
         const sel = v.sel_clip != null and v.sel_clip.? == c.id;
         const strip_h: f32 = 13;
         const framed = skin.framed(t);
+        // R32: a clip a newer 3DAW made (a value this build does not know): label it, no audio
+        const foreign = p.isForeign(c.id);
+        const label = if (foreign) "Needs a newer 3DAW" else c.name.slice();
         if (framed) {
-            console.clipChrome(v, e, r, col, sel, c.name.slice(), lc, strip_h);
+            console.clipChrome(v, e, r, col, sel, label, lc, strip_h);
         } else {
             if (sel) e.rect(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, t.focus_ring, t.radius_sm + 1, lc);
             e.rect(r, if (mode == .spectrogram) t.waveform_body else tk.mix(col, t.waveform_body, 0.74), t.radius_sm, lc);
@@ -3225,9 +3228,14 @@ pub const View = struct {
             name_right = gx - 4;
         }
         const nc = Rect{ .x = r.x + 3, .y = r.y, .w = name_right - r.x - 3, .h = strip_h };
-        if (!framed) e.text(.xs_medium, c.name.slice(), @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
+        if (!framed) e.text(.xs_medium, label, @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
+        if (foreign) {
+            e.rect(body, tk.mix(col, t.surface_inset, 0.85), t.radius_sm, lc);
+            if (body.h > 14) e.text(.micro, "silent here · move or delete only", @max(body.x, lc.x) + 4, body.y + 11, t.text_dim, body.intersect(lc));
+            return;
+        }
         const wm = warpView(p, tr, c);
         if (c.loop.active()) { // Live's clip loop: each pass draws as its own window
             var pb: [256]core.project.LoopPass = undefined;
@@ -3610,7 +3618,7 @@ pub const View = struct {
                     .id = try F(&idb, "{s}.clip.{d}", .{ tid, c.id }),
                     .parent = tid,
                     .role = "clip",
-                    .name = c.name.slice(),
+                    .name = if (p.isForeign(c.id)) "Needs a newer 3DAW" else c.name.slice(),
                     .rect = if (L.hdr_right) hclip(r, L.lanes) else r, // D117: never over the right-hand headers
                     .visible = vis(r, L.lanes),
                     .extra = try F(&b1, ",\"selected\":{},\"view_mode\":\"{s}\",\"view_override\":{s},\"offline\":{}", .{ v.sel_clip != null and v.sel_clip.? == c.id, modeId(v.clipMode(p, tr, c)), cov, std.mem.indexOfScalar(core.MediaId, v.offline, c.media) != null }),

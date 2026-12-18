@@ -1195,7 +1195,8 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
 
     const tracks = try a.alloc(Track, p.tracks.items.len);
     for (p.tracks.items, tracks, 0..) |*t, *gt, ti| {
-        const audible = !t.mute and (!any_solo or soloed[ti] or t.role == .ret or t.role == .main);
+        // R32: a "needs a newer 3DAW" track is silent here
+        const audible = !t.mute and !p.isForeign(t.id) and (!any_solo or soloed[ti] or t.role == .ret or t.role == .main);
         const pg = panLaw(t.role != .normal, t.pan);
         // Live's crossfader: an A/B-assigned track's output to Main follows Main's crossfader
         // (post-fader, like the fader itself; sends are not affected)
@@ -1207,6 +1208,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var clips: std.ArrayList(Clip) = .empty;
         for (t.clips.items) |*c| {
             if (c.lane != core.project.none) continue; // D69: alternate playlists don't play
+            if (p.isForeign(c.id)) continue; // R32 placeholder: silence
             if (c.loop.active()) { // Live's clip loop: one plain clip per pass
                 var buf: [1024]core.project.LoopPass = undefined;
                 const ps = core.project.audioPasses(gpa, p, c, &buf);
@@ -1239,7 +1241,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         if (t.role == .normal) {
             for (t.clips.items) |*c| {
                 const si = core.project.session.sceneIndex(p, c.lane) orelse continue;
-                if (slot_ix[si] >= 0 or t.kind != .audio) continue;
+                if (slot_ix[si] >= 0 or t.kind != .audio or p.isForeign(c.id)) continue;
                 var z = c.*;
                 z.start = 0;
                 const cc = (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false, null)) orelse continue;
@@ -1248,7 +1250,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             }
             for (t.midi_clips.items) |*c| {
                 const si = core.project.session.sceneIndex(p, c.lane) orelse continue;
-                if (slot_ix[si] >= 0 or t.kind != .midi) continue;
+                if (slot_ix[si] >= 0 or t.kind != .midi or p.isForeign(c.id)) continue;
                 const len: i64 = @intFromFloat(@round(core.time.tickToSample(c.length, p.tempo_bpm, sample_rate)));
                 if (len <= 0) continue;
                 slot_ix[si] = @intCast(sess.items.len);
@@ -1264,7 +1266,9 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var instrument: ?u16 = null;
         var inst_clap = false;
         var inst_fx: ?u16 = null;
-        for (t.devices.items) |d| switch (d.kind) {
+        // R32: a device this build does not know is left out: audio passes through it, and a
+        // track whose instrument it is stays silent
+        for (t.devices.items) |d| if (!p.isForeign(d.id)) switch (d.kind) {
             .eq => {
                 if (eqs.items.len == max_devices) {
                     g.dropped_devices += 1;

@@ -31,7 +31,14 @@ const Rect = draw.Rect;
 const Id = core.Id;
 const LK = vw.LK;
 
+/// R32: the project being drawn, only while the device panel / a tool area is emitted (so
+/// placeholders get their label; never a pointer kept past the draw).
+threadlocal var cur_project: ?*const core.Project = null;
+
+pub const foreign_label = "Needs a newer 3DAW";
+
 pub fn deviceName(d: *const core.Device) []const u8 {
+    if (cur_project) |p| if (p.isForeign(d.id)) return foreign_label;
     return switch (d.kind) {
         .eq => "EQ",
         .shaper => "Shaper",
@@ -260,6 +267,8 @@ fn reveal(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) vo
 // ------------------------------------------------------------------ panel
 
 pub fn emitPanel(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
+    cur_project = p;
+    defer cur_project = null;
     const t = &v.tok;
     const k = &v.lk;
     e.rect(.{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 }, t.line_divider, 0, .{ .x = L.panel.x, .y = L.panel.y - 1, .w = L.panel.w, .h = 1 });
@@ -360,6 +369,10 @@ fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) 
         const d = &tr.devices.items[i];
         const DL = devLayout(v, L, p, d.id);
         const box: LK.Opts = .{ .w = .fixed, .wv = w, .h = .fixed, .hv = rack.h, .clip = true, .tag = .{ .device_body = d.id } };
+        if (p.isForeign(d.id)) { // R32: made by a newer 3DAW
+            foreignBody(v, p, tr, d, box);
+            continue;
+        }
         if (vw.editors.toolShows(v, d.id)) { // D67: the full editor is in a tool area
             summaryBody(v, d, box);
             continue;
@@ -398,6 +411,8 @@ pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r
     const loc = p.findDevice(dev) orelse return false;
     const tr = &p.tracks.items[loc.track];
     const d = &tr.devices.items[loc.device];
+    cur_project = p;
+    defer cur_project = null;
     var DL = L;
     DL.panel = .{ .x = r.x, .y = r.y - Layout.panel_title_h, .w = r.w, .h = r.h + Layout.panel_title_h };
     const k = &v.lk;
@@ -408,7 +423,7 @@ pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r
         k.box(.{ .w = .grow, .h = .grow, .bg = v.tok.surface_panel });
         defer k.end();
         const box: LK.Opts = .{ .w = .fixed, .wv = r.w, .h = .fixed, .hv = r.h, .clip = true, .tag = .{ .device_body = d.id } };
-        switch (d.kind) {
+        if (p.isForeign(d.id)) foreignBody(v, p, tr, d, box) else switch (d.kind) {
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
@@ -842,6 +857,22 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
         const start = v.param_scroll * rows;
         k.textOpts(k.fmt("{d}-{d} of {d} (scroll)", .{ start + 1, @min(n, start + page), n }), .{ .face = .micro, .color = t.text_dim }, .{ .floating = .{ .parent_anchor = .{ 0, 1 }, .self_anchor = .{ 0, 1 }, .offset = .{ 12, -1 } } });
     }
+}
+
+/// R32: a device a newer 3DAW made (a kind or value this build does not know). Not editable
+/// here; it can be moved or deleted. Audio passes through it (an instrument is silent).
+fn foreignBody(v: *View, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, col: LK.Opts) void {
+    const t = &v.tok;
+    const k = &v.lk;
+    const did = deviceBox(v, tr, dev, col, .{ .dir = .column, .pad = .{ .l = 12, .r = 12, .t = 8 }, .gap = 8 });
+    defer k.end();
+    const what = p.foreignWhat(dev.id) orelse "";
+    k.text(foreign_label, .{ .face = .sm, .color = t.text_primary });
+    k.box(.{ .id = k.fmt("{s}.newer", .{did}), .role = "status", .name = foreign_label, .value = k.fmt("{{\"needs\":\"{s}\"}}", .{what}), .w = .grow, .h = .fit, .dir = .column, .gap = 6, .pad = .{ .l = 10, .r = 10, .t = 10, .b = 10 }, .bg = t.surface_raised, .radius = t.radius_sm });
+    defer k.end();
+    k.text(k.fmt("Made with a newer 3DAW ({s})", .{what}), .{ .face = .sm, .color = t.state_warn });
+    k.text(if (dev.instrument) "It is silent here." else "Audio passes through it unchanged here.", .{ .face = .micro, .color = t.text_secondary });
+    k.text("You can move or delete it. Its settings are kept for everyone; update 3DAW to edit it.", .{ .face = .micro, .color = t.text_secondary });
 }
 
 /// A plug-in device whose plug-in is not running: say so instead of showing editor controls.

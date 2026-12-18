@@ -18,7 +18,9 @@ pub const schema = @import("core").schema;
 const P = core.project;
 const Allocator = std.mem.Allocator;
 
-pub const Error = error{ OpenFailed, BadTicket, ConnectFailed, Rejected, Timeout, Io, Doc, NotShared, OutOfMemory, Corrupt } || P.ApplyError;
+/// `PeerTooOld`: the host runs a 3DAW from before version handshakes (R32); `Incompatible`: the
+/// host's protocol or compatibility epoch does not match ours (see `Session.refusals`).
+pub const Error = error{ OpenFailed, BadTicket, ConnectFailed, Rejected, Timeout, Io, Doc, NotShared, OutOfMemory, Corrupt, PeerTooOld, Incompatible } || P.ApplyError;
 
 pub const presence_colours = 8;
 
@@ -57,6 +59,37 @@ pub const Options = struct {
     network: Network = .n0,
     /// How long `join` waits for the host's state.
     join_timeout_ms: u32 = 15_000,
+    /// This app's version and build id, shown to peers (R32 handshake, status line).
+    version: []const u8 = "dev",
+    build: []const u8 = "",
+};
+
+/// A peer the session could not work with because of its version (R32).
+pub const Refusal = struct {
+    endpoint: [32]u8,
+    why: Why,
+    /// The peer's app version ("" for a build from before the handshake).
+    version: P.Name,
+    at_ms: i64,
+
+    pub const Why = enum {
+        /// No version handshake: a 3DAW from before it (it must update).
+        pre_handshake,
+        /// Its protocol / compatibility epoch is older than any we speak (it must update).
+        peer_older,
+        /// Newer than any we speak (we must update).
+        peer_newer,
+    };
+};
+
+/// A connected peer's version (from the handshake).
+pub const PeerVersion = struct {
+    endpoint: [32]u8,
+    version: P.Name,
+    build: P.Name,
+    proto_max: u16,
+    /// Same document schema as ours (else placeholders may appear on one side).
+    same_schema: bool,
 };
 
 /// Ephemeral presence of one peer (R6 M5, A5, A9). Not in the document, never undoable.
@@ -140,8 +173,9 @@ pub const Presence = struct {
     }
 
     fn decodeR(r: *schema.Reader) !Presence {
+        // append-only (R32): a newer version keeps these fields first; its tail is ignored
         const ver = try r.byte();
-        if (ver != 2 and ver != 3) return error.Corrupt;
+        if (ver < 2) return error.Corrupt;
         var p: Presence = .{};
         p.endpoint = (try r.take(32))[0..32].*;
         p.user_id = P.Name.from(try r.take(try r.byte()));
@@ -255,6 +289,8 @@ pub const Session = struct {
     last_media_ns: i64 = 0,
     /// Open undo groups per user (`beginGroup` nests).
     group_depth: u32 = 0,
+    /// R32: this build's document keys (to keep the ones it does not know).
+    known: schema.Known,
 
     /// Open a session for the project in `project_dir`, loading `project_dir/project.loro` if
     /// present. Use `seed` to put an existing solo Project into a fresh document, then `share`.
@@ -291,6 +327,8 @@ pub const Session = struct {
             ffi.E_TICKET => error.BadTicket,
             ffi.E_REJECTED => error.Rejected,
             ffi.E_TIMEOUT => error.Timeout,
+            ffi.E_PEER_OLD => error.PeerTooOld,
+            ffi.E_INCOMPATIBLE => error.Incompatible,
             else => error.ConnectFailed,
         };
     }
@@ -308,8 +346,12 @@ pub const Session = struct {
         defer gpa.free(blob_dir);
         const key: ?[*]const u8 = if (identity.secret_key) |*k| k else null;
         const h = ffi.c3d_open(@intFromEnum(opts.network), key, blob_dir) orelse return error.OpenFailed;
+        errdefer ffi.c3d_close(h);
         const tag: u64 = (ffi.c3d_peer_id(h) & 0x7fff_ffff) | 1;
+        var known = try schema.Known.init(gpa);
+        errdefer known.deinit();
         s.* = .{
+            .known = known,
             .gpa = gpa,
             .h = h,
             .dir = dir,
@@ -324,12 +366,18 @@ pub const Session = struct {
         const rules = try schema.rules(gpa);
         defer gpa.free(rules);
         if (ffi.c3d_set_rules(h, rules.ptr, rules.len) != 0) return error.Doc;
+        var vb: [80]u8 = undefined;
+        var bb: [144]u8 = undefined;
+        const vz = std.fmt.bufPrintZ(&vb, "{s}", .{opts.version[0..@min(opts.version.len, 64)]}) catch unreachable;
+        const bz = std.fmt.bufPrintZ(&bb, "{s}", .{opts.build[0..@min(opts.build.len, 128)]}) catch unreachable;
+        _ = ffi.c3d_set_caps(h, vz, bz);
         return s;
     }
 
     pub fn close(s: *Session) void {
         const gpa = s.gpa;
         ffi.c3d_close(s.h);
+        s.known.deinit();
         s.cur.deinit(gpa);
         s.side.deinit(gpa);
         var it = s.users.keyIterator();
@@ -416,7 +464,7 @@ pub const Session = struct {
         defer ffi.c3d_free(ptr, len);
         var d = try schema.Dump.parse(s.gpa, ptr[0..len]);
         defer d.deinit();
-        var side: schema.Side = .{};
+        var side: schema.Side = .{ .known = &s.known };
         errdefer side.deinit(s.gpa);
         const p = try schema.materialize(s.gpa, &d, &side);
         s.cur.deinit(s.gpa);
@@ -912,6 +960,138 @@ pub const Session = struct {
     }
 
     /// Post a chat message as the local user (stored in the document, not undoable).
+    // ------------------------------------------------------------ versions (R32)
+
+    /// Peers refused for their version (oldest first). Caller frees.
+    pub fn refusals(s: *Session, gpa: Allocator) Error![]Refusal {
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_refusals(s.h, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        const n = try r.int(u32);
+        const out = try gpa.alloc(Refusal, n);
+        errdefer gpa.free(out);
+        for (out) |*x| {
+            x.endpoint = (try r.take(32))[0..32].*;
+            const k = try r.byte();
+            x.why = switch (k) {
+                ffi.R_PRE_HANDSHAKE => .pre_handshake,
+                ffi.R_PEER_OLDER => .peer_older,
+                else => .peer_newer,
+            };
+            x.version = P.Name.from(try r.str());
+            x.at_ms = try r.int(i64);
+        }
+        return out;
+    }
+
+    /// Versions of the peers we are linked to directly. Caller frees.
+    pub fn peerVersions(s: *Session, gpa: Allocator) Error![]PeerVersion {
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_peer_caps(s.h, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        const n = try r.int(u32);
+        const out = try gpa.alloc(PeerVersion, n);
+        errdefer gpa.free(out);
+        for (out) |*x| {
+            x.endpoint = (try r.take(32))[0..32].*;
+            _ = try r.int(u16);
+            x.proto_max = try r.int(u16);
+            _ = try r.int(u16);
+            x.same_schema = try r.byte() != 0;
+            x.version = P.Name.from(try r.str());
+            x.build = P.Name.from(try r.str());
+            const nc = try r.int(u32);
+            for (0..nc) |_| _ = try r.str();
+        }
+        return out;
+    }
+
+    /// Write our schema declaration into the document now (done automatically when a link opens;
+    /// in-process tests that sync with `exportUpdates` call it).
+    pub fn declareSchema(s: *Session) void {
+        _ = ffi.c3d_declare(s.h);
+    }
+
+    /// 32-byte id of this build's document schema.
+    pub fn schemaId(s: *Session) [32]u8 {
+        var out: [32]u8 = undefined;
+        _ = ffi.c3d_schema_id(s.h, &out);
+        return out;
+    }
+
+    /// Tests: widen this session's own rules with a declaration blob (`schema.FutureRules`),
+    /// simulating a newer build's schema.
+    pub fn extendRules(s: *Session, blob: []const u8) Error!void {
+        if (ffi.c3d_extend_rules(s.h, blob.ptr, blob.len) != 0) return error.Doc;
+    }
+
+    /// Tests: apply raw document ops (`schema.Ops`) as a newer build would write them.
+    pub fn applyRaw(s: *Session, o: *const schema.Ops) Error!void {
+        try s.commit(o, "sys:raw");
+    }
+
+    /// One raw document value, known to this build or not. Caller frees `.str` / `.bytes` with
+    /// `freeRaw`. Null: no such key.
+    pub fn rawGet(s: *Session, gpa: Allocator, map: []const u8, key: []const u8) Error!?schema.Value {
+        const mz = try gpa.dupeZ(u8, map);
+        defer gpa.free(mz);
+        const kz = try gpa.dupeZ(u8, key);
+        defer gpa.free(kz);
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        const n = ffi.c3d_raw_get(s.h, mz, kz, &ptr, &len);
+        if (n < 0) return error.Doc;
+        if (n == 0) return null;
+        defer ffi.c3d_free(ptr, len);
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        return switch (try r.value()) {
+            .str => |x| .{ .str = try gpa.dupe(u8, x) },
+            .bytes => |x| .{ .bytes = try gpa.dupe(u8, x) },
+            else => |v| v,
+        };
+    }
+
+    pub fn freeRaw(gpa: Allocator, v: ?schema.Value) void {
+        const x = v orelse return;
+        switch (x) {
+            .str => |b| gpa.free(b),
+            .bytes => |b| gpa.free(b),
+            else => {},
+        }
+    }
+
+    /// Ids in a movable list (raw, whatever this build knows). Caller frees with `freeList`.
+    pub fn rawList(s: *Session, gpa: Allocator, name: []const u8) Error![][]u8 {
+        const nz = try gpa.dupeZ(u8, name);
+        defer gpa.free(nz);
+        var ptr: [*]u8 = undefined;
+        var len: usize = 0;
+        if (ffi.c3d_raw_list(s.h, nz, &ptr, &len) < 0) return error.Doc;
+        defer ffi.c3d_free(ptr, len);
+        var r: schema.Reader = .{ .b = ptr[0..len] };
+        const n = try r.int(u32);
+        const out = try gpa.alloc([]u8, n);
+        var done: usize = 0;
+        errdefer {
+            for (out[0..done]) |x| gpa.free(x);
+            gpa.free(out);
+        }
+        for (out) |*x| {
+            x.* = try gpa.dupe(u8, try r.str());
+            done += 1;
+        }
+        return out;
+    }
+
+    pub fn freeList(gpa: Allocator, l: [][]u8) void {
+        for (l) |x| gpa.free(x);
+        gpa.free(l);
+    }
+
     pub fn postChat(s: *Session, text: []const u8) Error!core.Id {
         const t = std.mem.trim(u8, text, " \t\r\n");
         if (t.len == 0) return error.BadValue;
@@ -1009,9 +1189,12 @@ pub fn slotOccupants(p: *const P.Project, ti: usize, scene: core.Id) usize {
 
 /// Test helpers (random commands, temp dirs, canonical compare) shared with tools/peer.zig.
 pub const testkit = @import("tests.zig");
+/// R32: a simulated newer build (tests, tools/compat_peer.zig).
+pub const compat_kit = @import("compat_kit.zig");
 
 test {
     _ = schema;
     _ = testkit;
     _ = @import("tests_polish.zig");
+    _ = @import("tests_compat.zig");
 }

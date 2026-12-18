@@ -80,7 +80,7 @@ Each report lives in `docs/research/`. "Status" means what happened to it.
 | R29 | Free stand-ins for missing premium plug-ins + `.als` swap layer | research done; build pending the owner's go |
 | R30 | Best open-source DAWs: what to adopt | decisions D181–D184; build items queued (§6) |
 | R31 | Distribution, lyrics, Resolve-style pages | owner questions open (§5) |
-| R32 | Multiplayer across versions | **important:** mixed builds can delete data; fix proposed (§5) |
+| R32 | Multiplayer across versions | built (D185): handshake, declared schemas, placeholders; SPEC §9 "Compatibility" |
 
 Related non-research docs:
 - `docs/plugcheck.md`: read-only plug-in check of Live sets.
@@ -93,13 +93,7 @@ Related non-research docs:
 
 Don't decide these yourself. Ask, then record the answer as a new D-line.
 
-1. **R32 multiplayer versions:**
-   - (a) ship a refuse-on-mismatch format handshake now (recommended);
-   - (b) whether mixed versions must edit together before the first public release;
-   - (c) how far back to support (recommended: the previous release);
-   - (d) whether to refuse or allow read-only on a mismatch.
-
-   Until (a) ships, every peer must run the same commit.
+1. **R32 multiplayer versions:** answered (D185) and built on `claude/mp-versions`: a version handshake, declared schemas, placeholders and lossless saves; mixed versions co-edit, pre-handshake builds are refused with a message. Rules for future changes: `docs/SPEC.md` §9 "Compatibility". Builds from before it still need the same commit as their peers.
 2. **R31:**
    - confirm 3DAW never handles money or acts as a distributor;
    - affiliate links: none, or disclosed;
@@ -156,7 +150,6 @@ Don't decide these yourself. Ask, then record the answer as a new D-line.
   - workflow presets (D160);
   - Serum 2 full-screen inside Alchemy;
   - EQ max-hold and resonance colouring (D175/D176);
-  - the R32 handshake once (1a) is approved.
 
 ## 7. All threads (work streams) and where they stand
 
