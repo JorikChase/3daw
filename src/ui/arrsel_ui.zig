@@ -1422,13 +1422,16 @@ fn extend(v: *View, p: *const core.Project, op: []const u8) bool {
     if (!v.arr.on) {
         // Live: with only a track selected (a new track, a header click) ↑/↓ select the track
         // above / below. Click-through test 2026-12-18: they did nothing without a marker.
-        const go_up = eq(u8, op, "select_up");
-        if (!go_up and !eq(u8, op, "select_down")) return false;
+        // ⇧↑/⇧↓ add the next track to the header selection (Live)
+        const ext = eq(u8, op, "extend_up") or eq(u8, op, "extend_down");
+        const go_up = eq(u8, op, "select_up") or eq(u8, op, "extend_up");
+        if (!ext and !go_up and !eq(u8, op, "select_down")) return false;
         const cur = v.sel_track orelse return false;
         const nt = stepTrack(v, p, cur, if (go_up) -1 else 1);
         if (nt != cur) {
-            if (@import("live_hdr_ui.zig").on(v)) @import("live_hdr_ui.zig").selectHeader(v, p, nt, .{}) else v.sel_track = nt;
-            _ = v.revealTrack(p, nt);
+            const lh = @import("live_hdr_ui.zig");
+            if (lh.on(v)) lh.selectHeader(v, p, nt, .{ .shift = ext }) else v.sel_track = nt;
+            if (!ext) _ = v.revealTrack(p, nt);
         }
         return true;
     }

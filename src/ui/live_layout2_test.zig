@@ -493,6 +493,14 @@ test "↑ / ↓ with only a track selected (no insert marker) select the track a
     defer ids.deinit(f.gpa);
     try lh.selected(&f.v, &ids, f.gpa);
     try testing.expectEqualSlices(Id, &.{f.tracks[2]}, ids.items); // the header selection follows
+    // ⇧↑ extends it (Live), as ⇧-click does
+    try f.key(.up, .{ .shift = true });
+    ids.clearRetainingCapacity();
+    try lh.selected(&f.v, &ids, f.gpa);
+    std.mem.sort(Id, ids.items, {}, std.sort.asc(Id));
+    var want = [_]Id{ f.tracks[1], f.tracks[2] };
+    std.mem.sort(Id, &want, {}, std.sort.asc(Id));
+    try testing.expectEqualSlices(Id, &want, ids.items);
 }
 
 test "D117 other workspaces keep their layout (headers left, one control row)" {
