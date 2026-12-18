@@ -452,10 +452,39 @@ pub fn pointerUp(v: *View, p: *const core.Project, x: f32, y: f32, mods: T.Mods)
     }
 }
 
+/// Live: ←/→/↑/↓ move the slot selection across tracks and scenes (from none: the first slot).
+fn stepSlot(v: *View, p: *const core.Project, key: T.Key) void {
+    const st = &v.sess;
+    if (st.n_cols == 0 or p.scenes.items.len == 0) return;
+    var col: usize = 0;
+    var row: usize = 0;
+    if (st.sel_slot != std.math.maxInt(u32)) {
+        const s = unpack(st.sel_slot);
+        row = @min(s.scene, p.scenes.items.len - 1);
+        col = for (st.cols[0..st.n_cols], 0..) |ti, k| {
+            if (ti == s.track) break k;
+        } else 0;
+        switch (key) {
+            .left => col -|= 1,
+            .right => col = @min(col + 1, st.n_cols - 1),
+            .up => row -|= 1,
+            .down => row = @min(row + 1, p.scenes.items.len - 1),
+            else => {},
+        }
+    }
+    _ = select(v, p, st.cols[col], row);
+}
+
 pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool {
-    if (!v.sess.focus or !visible(v)) return false;
+    // the keys come here when a click in the grid or the panel focus (Tab, ⌥1) put them here
+    // (click-through test 2026-12-18: after Tab they went nowhere)
+    if (!visible(v) or !(v.sess.focus or @import("arrsel_ui.zig").keyPanel(v) == .session)) return false;
     const sel = v.sess.sel;
     switch (key) {
+        .left, .right, .up, .down => if (!mods.cmd and !mods.alt and !mods.shift) {
+            stepSlot(v, p, key);
+            return true;
+        },
         .enter => if (sel != none and S.slotOf(p, sel) != null) {
             v.req(.{ .session = .{ .launch = .{ .clip = sel } } });
             return true;

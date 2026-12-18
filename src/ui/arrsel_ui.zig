@@ -1302,7 +1302,14 @@ fn moveSel(v: *View, p: *const core.Project, d: Tick, rows: i32, has_range: bool
                 return true;
             };
         } else if (dd == 0) return true;
-        send(v, .{ .op = .move, .clips = cls, .tracks = src.items, .to = to, .delta = dd });
+        // D31: a clip's automation follows it on its own track, by keys as by a drag, in the
+        // same undo step (click-through test 2026-12-18: → left the automation behind)
+        v.drag_serial +%= 1;
+        const key = v.dragKey(5, cls[0]);
+        send(v, .{ .op = .move, .clips = cls, .tracks = src.items, .to = to, .delta = dd, .group = key });
+        if (rows == 0) for (cls) |id| if (clipSpan(p, id)) |sp| {
+            @import("autoedit_ui.zig").followClip(v, p, sp.track, sp.start, sp.end - sp.start, dd, key);
+        };
         if (v.arr.on) setRange(v, .{ .start = r.start + dd, .end = r.end + dd });
         if (v.arr.on and cls.len == 1) v.arr.from_clip = true; // still the clicked clip's span
         if (to.len > 0) {
@@ -1412,7 +1419,25 @@ fn stepTrack(v: *const View, p: *const core.Project, tid: Id, dir: i32) Id {
 /// range), ⇧↑/⇧↓ add or drop a track; ↑/↓ move the selection (or marker) to the next track.
 fn extend(v: *View, p: *const core.Project, op: []const u8) bool {
     const eq = std.mem.eql;
-    if (!v.arr.on) return false;
+    if (!v.arr.on) {
+        // Live: with only a track selected (a new track, a header click) ↑/↓ select the track
+        // above / below. Click-through test 2026-12-18: they did nothing without a marker.
+        // ⇧↑/⇧↓ add the next track to the header selection (Live)
+        const ext = eq(u8, op, "extend_up") or eq(u8, op, "extend_down");
+        const go_up = eq(u8, op, "select_up") or eq(u8, op, "extend_up");
+        if (!ext and !go_up and !eq(u8, op, "select_down")) return false;
+        const cur = v.sel_track orelse return false;
+        const nt = stepTrack(v, p, cur, if (go_up) -1 else 1);
+        if (nt != cur) {
+            const lh = @import("live_hdr_ui.zig");
+            // the track may be selected without a header selection (a click on its volume field):
+            // anchor the range there first
+            if (ext and lh.on(v) and (!lh.selValid(v) or v.lh.anchor == none)) lh.selectHeader(v, p, cur, .{});
+            if (lh.on(v)) lh.selectHeader(v, p, nt, .{ .shift = ext }) else v.sel_track = nt;
+            if (!ext) _ = v.revealTrack(p, nt);
+        }
+        return true;
+    }
     const g = gridTicks(v, p.beats_per_bar);
     if (v.arr.tr_anchor == none) v.arr.tr_anchor = v.sel_track orelse return false;
     if (v.arr.tr_end == none) v.arr.tr_end = v.arr.tr_anchor;
@@ -1422,6 +1447,12 @@ fn extend(v: *View, p: *const core.Project, op: []const u8) bool {
         v.arr.t1 += g;
     } else if (eq(u8, op, "extend_up") or eq(u8, op, "extend_down")) {
         v.arr.tr_end = stepTrack(v, p, v.arr.tr_end, if (eq(u8, op, "extend_up")) -1 else 1);
+        // the header selection follows the tracks of the selection (⌘G groups them, Live)
+        const lh = @import("live_hdr_ui.zig");
+        if (lh.on(v)) {
+            lh.selectHeader(v, p, v.arr.tr_anchor, .{});
+            lh.selectHeader(v, p, v.arr.tr_end, .{ .shift = true });
+        }
     } else {
         const d: i32 = if (eq(u8, op, "select_up")) -1 else 1;
         const a = stepTrack(v, p, v.arr.tr_anchor, d);

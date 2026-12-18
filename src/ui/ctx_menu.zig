@@ -166,6 +166,11 @@ pub const Act = union(enum) {
     track_freeze,
     track_unfreeze,
     track_flatten,
+    /// Live's track menu: Rename, Group Tracks, Ungroup Tracks, Delete (the selected tracks).
+    track_rename,
+    track_group,
+    track_ungroup,
+    track_delete,
     // Sampler Rack pad menu (State.pad)
     pad_rename,
     pad_clear,
@@ -439,6 +444,15 @@ fn buildItems(v: *View) void {
                 // D130, as Live: Freeze Track on a normal track; a frozen one offers Unfreeze
                 // Track and Flatten
                 const tr = &p.tracks.items[ti];
+                // Live's track menu (click-through test 2026-12-18: grouping, renaming and deleting
+                // a track had no mouse path). The list menu only: the radial keeps its ring, whose
+                // pills would overlap with four more (D170 upgrade pending, D172)
+                if (tr.role != .main and s.style == .list) {
+                    _ = add(s, top, "Rename  ⌘R", .track_rename, null);
+                    _ = add(s, top, "Group Tracks  ⌘G", .track_group, null);
+                    if (tr.role == .group) _ = add(s, top, "Ungroup Tracks  ⇧⌘G", .track_ungroup, null);
+                    _ = add(s, top, "Delete  ⌘⌫", .track_delete, null);
+                }
                 if (tr.role == .normal) {
                     if (tr.freeze.media == 0) {
                         _ = add(s, top, "Freeze Track", .track_freeze, null);
@@ -680,6 +694,15 @@ fn run(v: *View, a: Act) void {
             .track_unfreeze => .unfreeze,
             else => .flatten,
         } } }),
+        .track_rename => {
+            v.sel_clip = null;
+            if (!vw.arrsel.run(v, "arr.rename")) av.say(v, "Select a track first", .{});
+        },
+        .track_group, .track_ungroup => _ = @import("trackorg_ui.zig").groupKey(v, p, .{ .cmd = true, .shift = a == .track_ungroup }),
+        .track_delete => if (v.sel_track) |tid| if (p.trackIndex(tid)) |ti| if (p.tracks.items[ti].role != .main) {
+            v.edit(.{ .remove_track = .{ .track = tid } }, 0);
+            v.sel_track = null;
+        },
         .clip_rename, .clip_color, .clip_duplicate, .clip_split, .clip_reverse, .clip_consolidate, .clip_warp, .clip_delete, .clip_loop => clipAct(v, p, a),
         .arr_item => |k| if (!vw.arrsel.run(v, arr_menu[k].action)) av.say(v, "{s}: select time or clips first", .{arr_menu[k].label}),
         .setting => |x| sm.run(v, x),
@@ -802,7 +825,7 @@ fn clipItems(v: *View, parent: u8) void {
         .midi => |l| p.tracks.items[l.track].midi_clips.items[l.index].loop.on,
     };
     _ = add(s, parent, "Loop", .clip_loop, lp_on);
-    _ = add(s, parent, "Rename  F2", .clip_rename, null);
+    _ = add(s, parent, "Rename  ⌘R", .clip_rename, null); // D115: ⌘R renames; F2 is track 2's activator
     const col = add(s, parent, "Colour", .sub, null);
     const cur: u32 = switch (any) {
         .audio => |l| p.tracks.items[l.track].clips.items[l.clip].color,

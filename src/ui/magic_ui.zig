@@ -842,10 +842,19 @@ pub fn flip(v: *View) void {
 }
 
 /// D108 keys while the pointer is over a 3MAGIC area.
+/// A 3MAGIC area is on screen (its last-drawn rect stays behind after a workspace switch).
+fn shown(v: *const View) bool {
+    const t = @import("areas_view.zig").tree(v);
+    for (t.nodes[0..t.n_nodes]) |*n| if (n.live and n.kind == .area and n.editor == .magic) return true;
+    return false;
+}
+
 pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
     const s = &v.magic;
     if (s.map == null or !s.rect.contains(v.pointer[0], v.pointer[1])) return false;
-    _ = mods;
+    // plain keys only, and only while 3MAGIC is shown (click-through test 2026-12-18: after a
+    // visit to 3MAGIC, ⇧⌘R over the arrangement was eaten as R = rotate)
+    if (mods.cmd or mods.ctrl or mods.alt or !shown(v)) return false;
     switch (key) {
         .r => s.dir +%= 1,
         .bracket_left, .bracket_right => flip(v),

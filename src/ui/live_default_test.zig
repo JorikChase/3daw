@@ -351,3 +351,26 @@ test "D122 save, rename, delete (user workspaces) and reset all to the default s
     for (r) |q| looked = looked or (q == .set_look and std.mem.eql(u8, q.set_look.id, wsp.live_default_look));
     try testing.expect(looked);
 }
+
+test "3MAGIC's R (rotate) stays in 3MAGIC: no chords, nothing after switching back (⇧⌘R opened no Render)" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    av.startup(&f.v, presetsDir(), null);
+    av.switchTo(&f.v, av.findWs(&f.v, "3magic").?);
+    _ = f.frame();
+    _ = f.frame();
+    if (f.v.magic.map == null) return error.SkipZigTest;
+    const r = f.v.magic.rect;
+    f.v.pointer = .{ r.x + r.w / 2, r.y + r.h / 2 };
+    const d0 = f.v.magic.dir;
+    f.key(.r, .{});
+    try testing.expect(f.v.magic.dir != d0); // R rotates in 3MAGIC
+    const d1 = f.v.magic.dir;
+    f.key(.r, .{ .cmd = true, .shift = true }); // a chord is not R
+    try testing.expectEqual(d1, f.v.magic.dir);
+    av.switchTo(&f.v, av.findWs(&f.v, wsp.live_default_id).?);
+    _ = f.frame();
+    f.v.pointer = .{ r.x + r.w / 2, r.y + r.h / 2 }; // where the 3MAGIC grid was drawn
+    f.key(.r, .{});
+    try testing.expectEqual(d1, f.v.magic.dir);
+}

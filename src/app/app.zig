@@ -750,6 +750,12 @@ pub const App = struct {
         };
     }
 
+    /// Save As names the set after its file, as Live does (click-through test 2026-12-18: the
+    /// title bar and the reopened file still said "Untitled-7").
+    fn saveAsName(path: []const u8) []const u8 {
+        return std.fs.path.stem(std.mem.trimEnd(u8, path, "/"));
+    }
+
     pub fn saveProject(app: *App, path: []const u8) !void {
         const gpa = app.gpa;
         const cwd = Io.Dir.cwd();
@@ -760,6 +766,7 @@ pub const App = struct {
             _ = try copyMediaTo(gpa, app.io, app.folder, path, app.project.media.items, hm, null);
         }
         io_mod.media_search.fingerprintAll(path, &app.project); // D120: to find them again
+        if (!same) app.project.name = core.Name.from(saveAsName(path));
         try io_mod.project_file.save(gpa, app.io, cwd, path, &app.project);
         const was_untitled = app.isUntitled();
         if (!same and !was_untitled) recovery_ctl.beforeSaveAs(app); // R27 H3: the old file keeps its history
@@ -980,6 +987,7 @@ pub const App = struct {
                 if (!l.same_folder) app.setFolder(l.path) catch |e| {
                     err = e;
                 };
+                if (err == null and !l.same_folder) app.project.name = l.project.name; // the title follows the new file
                 if (err == null) history_ctl.afterSave(app, l.path, l.same_folder, was_untitled); // R27 H3: Save As is a branch
                 if (err == null) recovery_ctl.markSaved(app, l.project.revision);
                 // D120: the fingerprints the save computed (not a change of the project)
@@ -3125,6 +3133,7 @@ const Long = struct {
                 l.old_folder = try gpa.dupe(u8, app.folder);
                 l.same_folder = std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), std.mem.trimEnd(u8, app.folder, "/"));
                 l.project = try app.project.clone(gpa);
+                if (!l.same_folder) l.project.name = core.Name.from(App.saveAsName(path)); // Save As: named after the file (Live)
                 if (!l.same_folder) l.history_media = app.historyMediaFor();
                 l.steps = @intCast(1 + (if (l.same_folder) 0 else app.project.media.items.len + l.history_media.len));
             },

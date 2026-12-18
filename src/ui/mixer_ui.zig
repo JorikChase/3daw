@@ -193,7 +193,7 @@ pub fn emitAddRow(v: *View, e: *draw.Emitter, L: Layout, add: Rect) void {
 }
 
 /// Pointer down on a mixer target: true when handled.
-pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, clicks: u8) bool {
+pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u8) bool {
     switch (target) {
         .fold => |id| toggleFold(v, id),
         .add_return => v.req(.add_return),
@@ -211,16 +211,18 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 k += 1;
             };
             const r = sendRectL(v, L, p, v.trackRow(L, i), k);
-            v.drag = .{ .send = .{ .track = s.track, .ret = s.ret, .x0 = x, .db0 = if (cur) |c| @max(send_min, c.gain_db) else send_min, .w = if (L.hdr_right) 120 else r.w, .pre = if (cur) |c| c.pre else false } };
+            v.drag = .{ .send = .{ .track = s.track, .ret = s.ret, .x0 = x, .y0 = y, .db0 = if (cur) |c| @max(send_min, c.gain_db) else send_min, .w = if (L.hdr_right) 120 else r.w, .pre = if (cur) |c| c.pre else false } };
         },
         else => return false,
     }
     return true;
 }
 
-pub fn dragSend(v: *View, d: anytype, x: f32, mods: T.Mods) void {
+/// Up or right raises the send, as the volume and pan next to it (Live drags its send knobs
+/// vertically; click-through test 2026-12-18: an upward drag did nothing).
+pub fn dragSend(v: *View, d: anytype, x: f32, y: f32, mods: T.Mods) void {
     const k: f32 = if (mods.shift) 0.1 else 1;
-    const db = std.math.clamp(d.db0 + (x - d.x0) / @max(d.w, 1) * (send_max - send_min) * k, send_min, send_max);
+    const db = std.math.clamp(d.db0 + v.valueDelta(d.x0, d.y0, x, y) / @max(d.w, 1) * (send_max - send_min) * k, send_min, send_max);
     v.edit(.{ .set_send = .{ .track = d.track, .target = d.ret, .db = @round(db * 10) / 10, .pre = d.pre } }, v.dragKey(40, d.track ^ d.ret));
 }
 

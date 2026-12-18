@@ -1260,6 +1260,9 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             }
             const tick = @max(0, floorT(v, xTick(v, P, x), mods));
             const k = lockKey(s, yKey(v, P, y));
+            // the second press of a double-click on the note the first one just placed (not drawn
+            // yet): one note, not two stacked (click-through test 2026-12-18)
+            if (clicks >= 2) if (s.pop_wait) |pw| if (pw.clip == cl.clip.id and pw.tick == tick and pw.key == k) return;
             var keys: [4]u8 = undefined;
             const ks = chordKeys(s, k, &keys);
             const key = v.dragKey(60, cl.clip.id);

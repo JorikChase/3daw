@@ -265,3 +265,21 @@ test "session view: ⌥ pressed or let go during a clip drag switches move ⇄ c
     const cp = S.slotClipId(&f.p, 0, f.scenes[2]);
     try testing.expect(cp != core.project.none and cp != f.clip_k);
 }
+
+test "session view by keys (Live): with the panel focused (⌥1, no click) the arrows walk the slots and ⏎ launches" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try testing.expect(!f.v.sess.focus);
+    try f.key(.digit1, .{ .alt = true }); // focus the Session view
+    try f.key(.down, .{}); // from no selection: the first slot (Keys, scene 1)
+    try testing.expectEqual(f.clip_k, f.v.sess.sel);
+    try f.key(.right, .{}); // Vox, scene 1: empty
+    try testing.expectEqual(core.project.none, f.v.sess.sel);
+    try testing.expectEqual(f.vox, f.v.sel_track.?);
+    try f.key(.down, .{}); // Vox, scene 2: Hook
+    try testing.expectEqual(f.clip_v, f.v.sess.sel);
+    try f.key(.right, .{}); // the last column: stays
+    try testing.expectEqual(f.clip_v, f.v.sess.sel);
+    try f.key(.enter, .{});
+    try testing.expectEqual(f.clip_v, f.last().launch.clip);
+}

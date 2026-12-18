@@ -444,6 +444,89 @@ test "D117 browser: Collections, Library, Places; chips, search, back / forward,
     try testing.expect(lb.emptyNote(.grooves).len > 0);
 }
 
+test "browser by keys (Live): ⌘F searches, ↓ goes to the results, Return loads onto the selected track" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const b = &f.v.ws.browser;
+    f.v.sel_track = f.tracks[1];
+    try f.click(.{ .live_br = .{ .kind = .cat, .k = @intFromEnum(lb.Cat.samples) } });
+    try f.key(.digit2, .{ .alt = true }); // ⌥2: the arrangement has the keys
+    const A = @import("arrsel_ui.zig");
+    try testing.expectEqual(A.Panel.arrangement, A.keyPanel(&f.v));
+    try f.key(.f, .{ .cmd = true });
+    try testing.expect(lb.typing(&f.v));
+    try testing.expectEqual(A.Panel.browser, A.keyPanel(&f.v));
+    try f.typeText("kic");
+    try testing.expectEqualStrings("kic", f.v.lv_br.search[0..f.v.lv_br.search_len]);
+    // the browser has items only through a palette provider: feed two, kept while the refresh
+    // key (provider + project revision) stays the same
+    try b.items.append(f.gpa, .{ .folder = 1, .section = .device, .key = 11, .title = "Reverb", .detail = "algorithmic" });
+    try b.items.append(f.gpa, .{ .folder = 3, .section = .sample, .key = 12, .title = "Kick 01", .detail = "" });
+    b.key = f.p.revision +% 1;
+    try f.key(.down, .{});
+    try testing.expect(!lb.typing(&f.v));
+    const sel = b.sel orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("Kick 01", b.items.items[sel].title);
+    f.other.clearRetainingCapacity();
+    try f.key(.enter, .{});
+    try testing.expect(for (f.other.items) |r| {
+        if (r == .palette_run and r.palette_run.key == 12 and r.palette_run.track == f.tracks[1]) break true;
+    } else false);
+}
+
+test "↑ / ↓ with only a track selected (no insert marker) select the track above / below (Live)" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    try f.key(.digit2, .{ .alt = true });
+    lh.selectHeader(&f.v, &f.p, f.tracks[1], .{});
+    f.v.arr.on = false;
+    try f.key(.up, .{});
+    try testing.expectEqual(f.tracks[0], f.v.sel_track.?);
+    try f.key(.up, .{}); // the top: stays
+    try testing.expectEqual(f.tracks[0], f.v.sel_track.?);
+    try f.key(.down, .{});
+    try f.key(.down, .{});
+    try testing.expectEqual(f.tracks[2], f.v.sel_track.?);
+    var ids: std.ArrayList(Id) = .empty;
+    defer ids.deinit(f.gpa);
+    try lh.selected(&f.v, &ids, f.gpa);
+    try testing.expectEqualSlices(Id, &.{f.tracks[2]}, ids.items); // the header selection follows
+    // ⇧↑ extends it (Live), as ⇧-click does
+    try f.key(.up, .{ .shift = true });
+    ids.clearRetainingCapacity();
+    try lh.selected(&f.v, &ids, f.gpa);
+    std.mem.sort(Id, ids.items, {}, std.sort.asc(Id));
+    var want = [_]Id{ f.tracks[1], f.tracks[2] };
+    std.mem.sort(Id, &want, {}, std.sort.asc(Id));
+    try testing.expectEqualSlices(Id, &want, ids.items);
+    // a track selected without a header selection (a click on its volume field): ⇧↓ grows from it
+    f.v.lh.sel_n = 0;
+    f.v.lh.anchor = core.project.none;
+    f.v.sel_track = f.tracks[0];
+    f.v.arr.on = false;
+    try f.key(.down, .{ .shift = true });
+    ids.clearRetainingCapacity();
+    try lh.selected(&f.v, &ids, f.gpa);
+    try testing.expectEqual(@as(usize, 2), ids.items.len);
+    // with an insert marker on T0 (a click on its lane), ⇧↓ takes T1's header along too, so ⌘G
+    // groups both
+    lh.selectHeader(&f.v, &f.p, f.tracks[0], .{});
+    f.v.arr.on = true;
+    f.v.arr.t0 = 2 * tpq;
+    f.v.arr.t1 = 2 * tpq;
+    f.v.arr.tr_anchor = f.tracks[0];
+    f.v.arr.tr_end = f.tracks[0];
+    try f.key(.down, .{ .shift = true });
+    ids.clearRetainingCapacity();
+    try lh.selected(&f.v, &ids, f.gpa);
+    std.mem.sort(Id, ids.items, {}, std.sort.asc(Id));
+    var want2 = [_]Id{ f.tracks[0], f.tracks[1] };
+    std.mem.sort(Id, &want2, {}, std.sort.asc(Id));
+    try testing.expectEqualSlices(Id, &want2, ids.items);
+}
+
 test "D117 other workspaces keep their layout (headers left, one control row)" {
     var f = F.init(testing.allocator) catch return error.SkipZigTest;
     defer f.deinit();
@@ -619,4 +702,22 @@ test "D174 Main's wide header meter: L/R peak + RMS, a hold readout that latches
     try f.frame();
     try testing.expect(!f.v.main_meter.over);
     try testing.expect(f.v.main_meter.hold < 0.2);
+}
+
+test "header send: an upward drag raises it, as the volume and pan beside it (Live drags sends vertically)" {
+    var f = F.init(testing.allocator) catch return error.SkipZigTest;
+    defer f.deinit();
+    try f.frame();
+    const t0 = f.tracks[0];
+    const c = f.centre(.{ .send = .{ .track = t0, .ret = f.ret } }) orelse return error.NoNode;
+    try f.v.inject(.{ .pointer_down = .{ .x = c[0], .y = c[1] } });
+    for (1..6) |k| try f.v.inject(.{ .pointer_move = .{ .x = c[0], .y = c[1] - @as(f32, @floatFromInt(k)) * 6 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] - 30 } });
+    try f.frame();
+    const ti = f.p.trackIndex(t0).?;
+    var db1: f32 = -999;
+    for (f.p.tracks.items[ti].sends) |s| if (s.target == f.ret) {
+        db1 = s.gain_db;
+    };
+    try testing.expect(db1 > -12 + 1); // the fixture's send is at -12 dB
 }

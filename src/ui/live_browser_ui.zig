@@ -1243,6 +1243,18 @@ pub fn focusKey(v: *View, key: T.Key) bool {
             if (it.is_dir and dirOpen(&v.lv_br, it.detail) != (key == .right)) toggleDir(v, it.detail);
             return true;
         },
+        // Return loads the highlighted item as a double-click does: onto the selected track
+        // (a folder opens or closes). Click-through test 2026-12-18: Return did nothing.
+        .enter => {
+            const c = cur orelse return true;
+            const it = b.items.items[rs[c].item.?];
+            if (it.is_dir) {
+                toggleDir(v, it.detail);
+            } else if (it.section == .track) {
+                if (v.project) |p| _ = v.revealTrack(p, it.track);
+            } else v.req(.{ .palette_run = .{ .section = it.section, .key = it.key, .track = v.sel_track } });
+            return true;
+        },
         else => return false,
     }
 }
@@ -1334,6 +1346,21 @@ pub fn typing(v: *const View) bool {
     return v.lv_br.searching;
 }
 
+/// ⌘F (Live): the browser takes the key focus and its search field starts a new search.
+/// Click-through test 2026-12-18: the field said "Cmd+F" but nothing was bound to it.
+pub fn focusSearch(v: *View) bool {
+    if (!on(v)) return false;
+    const t = av.tree(v);
+    const i = for (t.nodes[0..t.n_nodes], 0..) |*n, k| {
+        if (n.live and n.kind == .area and n.editor == .browser) break @as(u16, @intCast(k));
+    } else return false;
+    _ = av.apply(v, i, .focus) catch return false;
+    v.lv_br.searching = true;
+    v.lv_br.search_len = 0;
+    v.lv_br.scroll = 0;
+    return true;
+}
+
 pub fn keyDown(v: *View, k: T.Key) void {
     const s = &v.lv_br;
     switch (k) {
@@ -1342,6 +1369,13 @@ pub fn keyDown(v: *View, k: T.Key) void {
             s.search_len = 0;
         },
         .enter, .tab => s.searching = false,
+        // ↓ leaves the field for the results (Live), highlighting the first one
+        .down => {
+            s.searching = false;
+            v.ws.browser.sel = null;
+            _ = focusKey(v, .down);
+            return;
+        },
         .backspace, .delete => {
             if (s.search_len > 0) s.search_len -= 1;
         },
