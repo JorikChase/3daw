@@ -238,6 +238,7 @@ test "app flow: MCP builds a song, undo/redo, save/open round trip, render_offli
     _ = try c.call("project_open", .{ .path = saved });
     const p2 = try c.call("project_get", .{});
     try testing.expectEqual(@as(usize, 3), p2.get("tracks").?.array.items.len); // + the main track
+    try testing.expectEqualStrings("Saved", p2.get("name").?.string); // Save As names it after the file
     try testing.expect(!(try c.call("project_undo", .{})).get("undone").?.bool); // history reset
     try testing.expectEqualStrings("FileNotFound", try c.callErr("project_open", .{ .path = try path(arena, base, "Missing.3daw") }));
 
