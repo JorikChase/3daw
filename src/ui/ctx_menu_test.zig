@@ -778,3 +778,38 @@ test "D130: track header menu — Freeze Track on a normal track; a frozen one o
     };
     try testing.expect(got.?.track_render.op == .unfreeze);
 }
+
+test "track header menu (Live): Rename ⌘R, Group Tracks ⌘G, Delete ⌘⌫ act on the right-clicked track; not on Main" {
+    var f = try F.init(testing.allocator, 3);
+    defer f.deinit();
+    cm.setStyle(&f.v, .list);
+    try f.frame();
+    const tid = f.p.tracks.items[1].id;
+    const hdr = struct {
+        fn rc(fx: *F, id: core.Id) !void {
+            const r = fx.v.findNode(.{ .track_header = id }).?.rect;
+            try fx.rightClick(r.x + 4, r.y + 4);
+        }
+    };
+    try hdr.rc(&f, tid);
+    try f.clickItem("Rename  ⌘R");
+    try testing.expect(f.v.arr.rename != null and f.v.arr.rename.?.what == .track);
+    try f.key(.escape, .{});
+    try hdr.rc(&f, tid);
+    try f.clickItem("Group Tracks  ⌘G");
+    try testing.expect(for (f.reqs.items) |r| {
+        if (r == .group_track) break true;
+    } else false);
+    const n = f.p.tracks.items.len;
+    try hdr.rc(&f, tid);
+    try f.clickItem("Delete  ⌘⌫");
+    try testing.expectEqual(n - 1, f.p.tracks.items.len);
+    try testing.expect(f.p.trackIndex(tid) == null);
+    // Main keeps its menu without them
+    const main = core.project.ensureMain(&f.p, f.gpa) catch unreachable;
+    try f.frame();
+    if (f.v.findNode(.{ .track_header = main }) != null) {
+        try hdr.rc(&f, main);
+        for (f.v.ctx.items[0..f.v.ctx.n]) |*it| try testing.expect(!std.mem.eql(u8, it.text(), "Delete  ⌘⌫"));
+    }
+}
