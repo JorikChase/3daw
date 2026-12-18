@@ -934,12 +934,16 @@ pub const Core = struct {
                 c.host.vt.takeError(c.host.ctx);
                 continue;
             };
-            const r = c.apply(cmd, 0) catch |e| {
+            // an arrangement take wins over what it covers, in the take's own undo step (Live)
+            c.arrange_ops += 1;
+            const a: ArrangeApplier = .{ .c = c, .group = 0x5441_4B00_0000_0000 | @as(u64, c.arrange_ops) }; // "TAK"
+            const r = (if (cmd == .add_clip) a.apply(cmd) else c.apply(cmd, 0)) catch |e| {
                 // e.g. the track was removed while recording: media stays registered.
                 std.log.err("recorded take clip not added: {t}", .{e});
                 c.host.vt.takeError(c.host.ctx);
                 continue;
             };
+            if (cmd == .add_clip) core.arrange.landTake(a, c.gpa, r.created) catch |e| std.log.warn("recorded take: covered clips not cut ({t})", .{e});
             if (to_slot) session.launchRecorded(c, cmd.add_session_clip.track, r.created);
         }
         if (takes.len > 0) c.publish(true);
@@ -960,6 +964,7 @@ pub const Core = struct {
                 std.log.err("recorded MIDI take not added: {t}", .{e});
                 continue;
             };
+            core.arrange.landTake(ArrangeApplier{ .c = c, .group = group }, c.gpa, r.created) catch |e| std.log.warn("recorded MIDI take: covered clips not cut ({t})", .{e});
             const grid = recQuantTicks(c.rec_prefs.rec_quant);
             for (t.notes) |n| {
                 // Record quantisation: note starts snap to the grid (in song time), ends keep their length

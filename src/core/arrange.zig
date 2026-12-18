@@ -771,6 +771,15 @@ pub fn moveClips(a: anytype, gpa: std.mem.Allocator, clips: []const Id, tracks: 
     return delta;
 }
 
+/// A newly recorded arrangement take wins, as in Live: recording over existing clips replaces
+/// the parts the take covers (the uncovered sides stay as their own clips), the same rule as a
+/// dropped clip (D152). Click-through test 2026-12-18: before, the take was laid on top and the
+/// covered clip kept playing under it. Call it with the take's new clip id, in the take's step.
+pub fn landTake(a: anytype, gpa: std.mem.Allocator, clip: Id) !void {
+    const s = spanOf(a.project(), clip) orelse return;
+    try clearExcept(a, gpa, a.project().tracks.items[s.track].id, .{ .start = s.start, .end = s.end }, &.{clip});
+}
+
 /// Destination track of each span: its own, or the matching entry of `to` (per source track in
 /// `tracks`). Audio goes only onto audio tracks, MIDI only onto MIDI tracks (else BadValue).
 fn destTracks(a: anytype, gpa: std.mem.Allocator, spans: []const Span, tracks: []const Id, to: []const Id) ![]Id {
@@ -1427,6 +1436,37 @@ test "D118 move clips onto another track; kinds must match; clamped at the song 
     const l = p.findClip(f.c).?;
     try testing.expectEqual(@as(usize, 2), l.track); // on B, same id
     try testing.expect(p.findClip(other) == null); // covered → replaced
+}
+
+test "a recorded take wins over the clips it covers (audio and MIDI); the sides stay; one undo step" {
+    const gpa = testing.allocator;
+    var p: Project = .{};
+    defer p.deinit(gpa);
+    var h: P.History = .{};
+    defer h.deinit(gpa);
+    const f = try fixture(gpa, &p); // audio clip 0..8 beats, MIDI clip 0..8 beats
+    const a: TA = .{ .gpa = gpa, .p = &p, .h = &h };
+    const media = p.tracks.items[0].clips.items[0].media;
+    // a take recorded over beats 2..5 of the audio clip
+    const take = (try h.do(gpa, &p, .{ .add_clip = .{ .track = f.t, .media = media, .start = 2 * q, .length = 3 * q } }, 7)).created;
+    try landTake(a, gpa, take);
+    const cs = p.tracks.items[0].clips.items;
+    try testing.expectEqual(@as(usize, 3), cs.len);
+    for (cs) |c| if (c.id != take) try testing.expect(c.start + c.length <= 2 * q or c.start >= 5 * q);
+    const tail = for (cs) |c| {
+        if (c.start == 5 * q) break c;
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(Tick, 3 * q), tail.length);
+    try testing.expectEqual(@as(u64, 5 * 24_000), tail.offset); // still its own audio from beat 5
+    try testing.expect(try h.undo(gpa, &p)); // take + cut are one step (key 7)
+    try testing.expectEqual(@as(usize, 1), p.tracks.items[0].clips.items.len);
+    try testing.expectEqual(@as(Tick, 8 * q), p.tracks.items[0].clips.items[0].length);
+    // a MIDI take over the whole MIDI clip removes it
+    const mt = (try h.do(gpa, &p, .{ .add_midi_clip = .{ .track = f.m, .start = 0, .length = 8 * q } }, 9)).created;
+    try landTake(a, gpa, mt);
+    const ms = p.tracks.items[1].midi_clips.items;
+    try testing.expectEqual(@as(usize, 1), ms.len);
+    try testing.expectEqual(mt, ms[0].id);
 }
 
 test "D118 stretch: audio warps (markers scaled, length doubled, same source window); MIDI notes scale" {
