@@ -501,6 +501,21 @@ test "↑ / ↓ with only a track selected (no insert marker) select the track a
     var want = [_]Id{ f.tracks[1], f.tracks[2] };
     std.mem.sort(Id, &want, {}, std.sort.asc(Id));
     try testing.expectEqualSlices(Id, &want, ids.items);
+    // with an insert marker on T0 (a click on its lane), ⇧↓ takes T1's header along too, so ⌘G
+    // groups both
+    lh.selectHeader(&f.v, &f.p, f.tracks[0], .{});
+    f.v.arr.on = true;
+    f.v.arr.t0 = 2 * tpq;
+    f.v.arr.t1 = 2 * tpq;
+    f.v.arr.tr_anchor = f.tracks[0];
+    f.v.arr.tr_end = f.tracks[0];
+    try f.key(.down, .{ .shift = true });
+    ids.clearRetainingCapacity();
+    try lh.selected(&f.v, &ids, f.gpa);
+    std.mem.sort(Id, ids.items, {}, std.sort.asc(Id));
+    var want2 = [_]Id{ f.tracks[0], f.tracks[1] };
+    std.mem.sort(Id, &want2, {}, std.sort.asc(Id));
+    try testing.expectEqualSlices(Id, &want2, ids.items);
 }
 
 test "D117 other workspaces keep their layout (headers left, one control row)" {

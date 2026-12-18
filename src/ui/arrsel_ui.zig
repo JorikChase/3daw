@@ -1444,6 +1444,12 @@ fn extend(v: *View, p: *const core.Project, op: []const u8) bool {
         v.arr.t1 += g;
     } else if (eq(u8, op, "extend_up") or eq(u8, op, "extend_down")) {
         v.arr.tr_end = stepTrack(v, p, v.arr.tr_end, if (eq(u8, op, "extend_up")) -1 else 1);
+        // the header selection follows the tracks of the selection (⌘G groups them, Live)
+        const lh = @import("live_hdr_ui.zig");
+        if (lh.on(v)) {
+            lh.selectHeader(v, p, v.arr.tr_anchor, .{});
+            lh.selectHeader(v, p, v.arr.tr_end, .{ .shift = true });
+        }
     } else {
         const d: i32 = if (eq(u8, op, "select_up")) -1 else 1;
         const a = stepTrack(v, p, v.arr.tr_anchor, d);
