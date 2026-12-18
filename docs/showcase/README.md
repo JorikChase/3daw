@@ -4,6 +4,35 @@ Design renders and screenshots of 3DAW (D161). Every image here is 3DAW's own re
 offscreen and draws with its own WebGPU renderer. There are no reference images, mock-ups from
 other tools, or borrowed art.
 
+## Specimen redesign: phase 2, round 2 (every view one click away)
+
+Jorik: "they are all nice, so let's make it easy to access and use any of these views." The user
+test drives the real app and reads every edit back (18/18 checks):
+[report](../tests/specimen-round2/report.md), shots in `docs/tests/specimen-round2/shots/`.
+
+- **One click away.** Classic, Observatory, Greenhouse and Athanor are all first class:
+  - the Lab's header has the looks, the shown look's six screens and Large;
+  - right-click in the Lab for the looks, both Athanor journeys, Next look and Large;
+  - ⌥⇧⌘Y shows the next look;
+  - the ⇧Space palette has "Specimen: Observatory" and the other looks;
+  - a new Specimen opens in the look you used last (saved per user).
+- **Normal-size panels.** Each screen is drawn at its design size (1040 × 600 pt) and scaled to
+  the panel, text included. Bigger panels lay out wider, and Large shows the Lab full size.
+- **The racks** are three variants: Observatory a list, Greenhouse a ring around the rack's orb,
+  Athanor an inked cabinet. They have more place types: Specimen orbs, samples, kits, loops,
+  layers, bounces, and plug-in slots (later). Each place has Mute, Solo, a choke group, Swap,
+  a key range, Open and Remove.
+- **The Athanor journeys are playable.** The one-scene journey's markers do their steps: hear,
+  the genome, the brew, Bottle, Float onto MIDI, and the rack. In the shop counter, each order is
+  its own drink: add herbs and Stir toward it, Taste shows how close you are, and Serve bottles it
+  and floats it onto a new track.
+- **Float onto MIDI is real.** It makes a new MIDI track whose Specimen carries the bottle and
+  plays the Specimen's clip, in one undo step. It is in every look's journey and in Athanor's
+  bottles.
+- **The route depth dial** drags the route's depth (one undo step per drag).
+- **Logo options:** three marks per look in `docs/showcase/marks/` (A1–A3 Observatory, B1–B3
+  Greenhouse, C1–C3 Athanor), for Jorik to pick.
+
 ## Specimen redesign: phase 2, round 1 (the looks edit the real Specimen)
 
 Jorik said go (D164, D165, D179). In this round the approved screens stop being pictures: the

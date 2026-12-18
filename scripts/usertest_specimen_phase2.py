@@ -131,7 +131,7 @@ def run(S):
     if dev is None:
         return
     # ---- 2. Observatory: seal a gene (the Lab's area maximised for the shots, as a user would)
-    click("lab.look.0")
+    click("lab.proto.248")
     def find_area(n):
         if n.get("editor") == "specimen_lab":
             return n.get("id")

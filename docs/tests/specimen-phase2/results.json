@@ -1,6 +1,6 @@
 {
  "part": "specimen-phase2",
- "date": "2026-12-14",
+ "date": "2026-12-18",
  "passed": 16,
  "total": 16,
  "checks": [
@@ -124,7 +124,7 @@
   "12-greenhouse-network.png"
  ],
  "data": {
-  "wall_seconds": 26.2,
-  "app_log_tail": "info: 3DAW 5bca65d-20261214 starting; macOS 27.2.1; pid 6680\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.733 (build 733); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic not_asked, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-6680/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:56803/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 25.6,
+  "app_log_tail": "info: 3DAW 4c96dea-20261218 starting; macOS 27.2.1; pid 975\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.745 (build 745); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic not_asked, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-975/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:49967/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

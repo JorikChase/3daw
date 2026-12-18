@@ -122,6 +122,18 @@ fingerprint test in `src/dsp/inst.zig` pins this).
   - Bottle stores the first free snapshot slot.
 
   Still view state for now: the rack, the brew map's path and the journey steps.
+- **Getting to the looks (D164 round 2).**
+  - The Lab's header has Classic, the three looks, the look's screens and Large.
+  - Right-click in the Lab: the looks, the Athanor journeys, Next look and Large.
+  - ⌥⇧⌘Y: the next look.
+  - ⇧Space palette: "Specimen: …".
+  - The look last used is saved with the workspace prefs (`specimen_look`, `specimen_journey`),
+    and a new Specimen opens in it.
+  - Screens draw at 1040 × 600 pt and scale to a smaller panel (`Emitter.ts` scales the text).
+- **Float onto MIDI (D165).** Makes a new MIDI track ("Bottle N") whose Specimen carries the
+  bottle's snapshot slot, and copies the Specimen's first clip and its notes, in one undo step
+  (`float_onto_midi`). The shop counter's Serve bottles and floats the brew toward the order
+  (`serve_order`). The route depth dial drags the selected route's depth.
 - **Add a Specimen (D177 J5).** With no MIDI track selected, the Lab's "Add a Specimen" makes a
   MIDI track with the Specimen on it, in one undo step.
 - **Snapshot slots.** Six per device (`Device.slots`, the `specimen_slot` command), stored in the
