@@ -32,6 +32,8 @@ pub const netdiag = @import("netdiag.zig");
 pub const panels = @import("panels.zig");
 pub const autorec = appcore.autorec;
 pub const build_id: []const u8 = @import("app_build").build_id;
+/// The app version (R32: sent in the collab handshake and shown to peers).
+pub const app_version: []const u8 = @import("app_build").version;
 pub const plugins = @import("plugins");
 pub const ui = @import("ui");
 pub const Summaries = @import("summaries.zig").Summaries;
@@ -195,6 +197,8 @@ pub const App = struct {
     had_overlay: bool = false,
     last_peers: usize = 0,
     last_rejected: u64 = 0,
+    /// R32: version refusals already reported.
+    last_refusals: usize = 0,
     last_path: @FieldType(collab.ConnInfo, "path") = .unknown,
     /// Plugin state blobs applied to live instances after they arrived (device, state path).
     applied_states: std.ArrayList(struct { device: core.Id, path: core.Name }) = .empty,
@@ -225,7 +229,7 @@ pub const App = struct {
     msg_len: usize = 0,
     msg_severity: ui.types.Severity = .info,
     msg_ns: i96 = 0,
-    conn_buf: [200]u8 = undefined,
+    conn_buf: [400]u8 = undefined,
     engine: *engine.Engine,
     /// Owned path of the current project folder (relative to cwd or absolute).
     folder: []u8,
@@ -1011,7 +1015,11 @@ pub const App = struct {
         };
         if (l.kind == .rdialog) if (app.win) |w| ui.render.finished(&w.view, err == null);
         if (err) |e| {
-            app.say("{s} failed: {t}", .{ l.job.kindName(), e });
+            if (l.kind == .join and e == error.PeerTooOld) {
+                app.sayErr("Could not join: the host runs an older 3DAW (from before version checks). Nothing was shared. Ask them to update 3DAW, then join again.", .{});
+            } else if (l.kind == .join and e == error.Incompatible) {
+                app.sayErr("Could not join: your 3DAW and the host's are too far apart to work together. Whoever runs the older version should update. Nothing was shared.", .{});
+            } else app.say("{s} failed: {t}", .{ l.job.kindName(), e });
             mcp.completeLong(app.io, l.job, e);
         } else {
             if (l.message.len > 0) app.say("{s}", .{l.message});
@@ -1519,7 +1527,7 @@ pub const App = struct {
             var b: [std.fs.max_path_bytes]u8 = undefined;
             cwd.deleteFile(app.io, try std.fmt.bufPrint(&b, "{s}/project.loro", .{app.folder})) catch {};
             cwd.deleteTree(app.io, try std.fmt.bufPrint(&b, "{s}/.collab", .{app.folder})) catch {};
-            const sess = try collab.Session.createWith(app.gpa, app.folder, app.identity(), .{ .network = app.collab_network });
+            const sess = try collab.Session.createWith(app.gpa, app.folder, app.identity(), .{ .network = app.collab_network, .version = app_version, .build = build_id });
             errdefer sess.close();
             try sess.seed(&app.project);
             app.ticket = sess.shareTicket(app.gpa) catch |e| switch (e) {
@@ -1603,7 +1611,8 @@ pub const App = struct {
     }
 
     fn startDiag(app: *App) void {
-        app.diag = .{ .me = app.userId(), .build_id = build_id };
+        app.diag = .{ .me = app.userId(), .build_id = build_id, .version = app_version };
+        app.last_refusals = 0;
         app.media_logged.clearRetainingCapacity();
     }
 
@@ -1730,6 +1739,8 @@ pub const App = struct {
         }
         var mm: ?*const netdiag.PeerDiag = null;
         app.diag.poll(s, &mm);
+        mm = app.diag.nextMismatch();
+        app.reportRefusals(s);
         const rej = s.rejectedCount();
         if (rej != app.last_rejected) {
             app.sayWarn("Rejected {d} invalid update(s) from a peer", .{rej - app.last_rejected});
@@ -1740,7 +1751,7 @@ pub const App = struct {
             app.last_path = c.path;
         };
         app.applyArrivedStates(s);
-        if (mm) |p| app.sayWarn("{s} runs build {s}, you run {s}: some things may differ", .{ p.userId(), p.buildId(), build_id });
+        if (mm) |p| app.versionHint(p);
         var overlay = false;
         if (s.drags(app.gpa)) |ds| {
             overlay = ds.len > 0;
@@ -1826,6 +1837,35 @@ pub const App = struct {
         return best;
     }
 
+    /// R32: a gentle hint when a collaborator runs another 3DAW version (they can still co-edit:
+    /// what one build does not know shows there as a "needs a newer 3DAW" placeholder).
+    fn versionHint(app: *App, p: *const netdiag.PeerDiag) void {
+        const v = p.versionStr();
+        if (v.len == 0 or std.mem.eql(u8, v, app_version)) {
+            app.say("{s} runs build {s}, you run {s}", .{ p.userId(), p.buildId(), build_id });
+            return;
+        }
+        switch (netdiag.cmpVersion(v, app_version)) {
+            .lt => app.sayWarn("{s} runs an older 3DAW ({s}; you have {s}). You can work together; anything new shows to them as a placeholder. Suggest they update.", .{ p.userId(), v, app_version }),
+            .gt => app.sayWarn("{s} runs a newer 3DAW ({s}; you have {s}). You can work together; anything new shows here as a placeholder. Update 3DAW to see it all.", .{ p.userId(), v, app_version }),
+            .eq => app.say("{s} runs 3DAW {s} (build {s})", .{ p.userId(), v, p.buildId() }),
+        }
+    }
+
+    /// R32: someone could not join (or we could not reach them) because of their version.
+    fn reportRefusals(app: *App, s: *collab.Session) void {
+        const rs = s.refusals(app.gpa) catch return;
+        defer app.gpa.free(rs);
+        if (rs.len <= app.last_refusals) return;
+        const r = rs[rs.len - 1];
+        app.last_refusals = rs.len;
+        switch (r.why) {
+            .pre_handshake => app.sayWarn("Someone with an older 3DAW tried to join. Nothing was shared; they were asked to update 3DAW.", .{}),
+            .peer_older => app.sayWarn("Someone with an older 3DAW ({s}) could not join: they need to update 3DAW.", .{r.version.slice()}),
+            .peer_newer => app.sayWarn("Someone with a newer 3DAW ({s}) could not join: update your 3DAW to work with them.", .{r.version.slice()}),
+        }
+    }
+
     /// Live connection summary for the status line while shared.
     fn connSummary(app: *App) []const u8 {
         const s = app.session orelse return "";
@@ -1833,7 +1873,25 @@ pub const App = struct {
         for (app.project.media.items) |m| have += @intFromBool(app.media.get(m.id) != null);
         var rb: [48]u8 = undefined;
         const path = if (app.bestConn()) |c| (std.fmt.bufPrint(&rb, "{s} · RTT {d:.0} ms", .{ @tagName(c.path), c.rtt_ms }) catch "") else "connecting…";
-        return std.fmt.bufPrint(&app.conn_buf, "Shared ({s}) · {d} connected · {s} · media {d}/{d}", .{ @tagName(app.role), s.peerCount(), path, have, app.project.media.items.len }) catch "";
+        var w: std.Io.Writer = .fixed(&app.conn_buf);
+        w.print("Shared ({s}) · {d} connected · {s} · media {d}/{d} · 3DAW {s}", .{ @tagName(app.role), s.peerCount(), path, have, app.project.media.items.len, app_version }) catch return w.buffered();
+        // R32: each peer's version; a gentle hint for whoever is behind
+        var behind = false;
+        var ahead = false;
+        for (app.diag.peers[0..app.diag.n]) |*p| {
+            const v = p.versionStr();
+            if (v.len == 0) continue;
+            const o = netdiag.cmpVersion(v, app_version);
+            behind = behind or o == .lt;
+            ahead = ahead or o == .gt;
+            w.print(" · {s} {s}{s}", .{ p.userId(), v, switch (o) {
+                .lt => " (older)",
+                .gt => " (newer)",
+                .eq => "",
+            } }) catch return w.buffered();
+        }
+        if (ahead) w.writeAll(" · update 3DAW to see everything") catch {} else if (behind) w.writeAll(" · suggest they update") catch {};
+        return w.buffered();
     }
 
     fn uiPresence(app: *App, w: *ui.Window) ui.types.Presence {
@@ -1970,7 +2028,7 @@ pub const App = struct {
             const dg = app.diag.find(p.user_id.slice());
             const me = std.mem.eql(u8, p.user_id.slice(), app.userId());
             const ci = if (me) collab.ConnInfo{ .path = .unknown } else sess.connInfo(p.endpoint);
-            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path == .direct or ci.path == .relay) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected(), .selected_track = p.sel_track, .editor = @tagName(p.editor), .view_start = p.view_start, .view_end = p.view_end, .view_track = p.view_track, .focus_clip = p.focus_clip, .ppq = p.ppq });
+            try s.write(.{ .user_id = p.user_id.slice(), .name = p.name.slice(), .colour = p.colour, .me = me, .build_id = if (dg) |x| (if (x.build_len > 0) x.buildId() else null) else null, .version = if (dg) |x| (if (x.version_len > 0) x.versionStr() else null) else null, .path = @tagName(ci.path), .rtt_ms = if (ci.path == .direct or ci.path == .relay) @as(?f64, ci.rtt_ms) else null, .cursor_tick = p.cursor_tick, .cursor_track = p.cursor_track, .playhead = p.playhead, .playing = p.playing, .selection = p.selected(), .selected_track = p.sel_track, .editor = @tagName(p.editor), .view_start = p.view_start, .view_end = p.view_end, .view_track = p.view_track, .focus_clip = p.focus_clip, .ppq = p.ppq });
         }
         try s.endArray();
         try s.objectField("media");
@@ -2600,6 +2658,8 @@ pub const App = struct {
         history_ctl.syncView(app, &w.view); // R27 H3: the History panel's graph
         const reqs = w.frameWith(&app.project, app.uiStatus(), app.uiPresence(w));
         for (reqs) |r| app.handleRequest(r) catch |e| {
+            // R32: a placeholder made by a newer 3DAW can only be moved or deleted here
+            if (e == error.Foreign) app.sayWarn("That part needs a newer 3DAW: here it can only be moved or deleted.", .{});
             // e.g. a drag clamped past a core limit: the model keeps its last valid value
             std.log.debug("ui request {t} rejected: {t}", .{ r, e });
         };
@@ -3214,7 +3274,7 @@ const Long = struct {
             .aaf => try l.importAaf(),
             .join => {
                 try cwd.createDirPath(l.io, l.path);
-                const s = try collab.Session.joinWith(l.gpa, l.path, l.ident, l.old_folder, .{ .network = l.network });
+                const s = try collab.Session.joinWith(l.gpa, l.path, l.ident, l.old_folder, .{ .network = l.network, .version = app_version, .build = build_id });
                 l.session = s;
                 _ = try s.materialize(&l.project);
                 _ = sanitize.sanitize(&l.project);

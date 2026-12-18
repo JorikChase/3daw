@@ -11,10 +11,24 @@
 //! · 4 enum u8 nullable, u32 n, n str · 5 str u32 maxlen · 6 ref u8 allow_zero, u32 n, n str kind
 //! (`media_id` = a media entity's `id`) · 7 shape points (n×3 f32) · 8 param addr (u64 owner = a
 //! track or device, u32 param) · 9 bytes of exact u32 length.
+//!
+//! ## Mixed versions (R32, docs/SPEC.md §9 "Compatibility")
+//! Every peer declares its full rule set in the document (`schema:<id>` map, key `rules`, in the
+//! length-prefixed *declaration* format below, plus `idx:schema`), before any of its data reaches
+//! another peer. A receiver checks a value with its **own** rules first. A key, entity kind or order
+//! list it does not know is checked with the **declared** rules of the other builds instead, and
+//! kept untouched; so is a new enum value or a fixed blob of another length on a key it knows (the
+//! Zig side shows such an entity as a "needs a newer 3DAW" placeholder). Only values no build
+//! declared are offences.
+//!
+//! Declaration format: "3DR1", u32 nkinds, per kind: str kind, u32 nkeys, per key: str key pattern,
+//! u32 nalts, per alt: u8 tag, u32 payload length, payload (tags as above, 10 = any bytes);
+//! then u32 nlists, n × str order-list sub-kind. Unknown tags are skipped (they accept any value).
 use std::collections::{HashMap, HashSet};
 
 use loro::{ContainerID, ContainerType, JsonChange, JsonMapOp, JsonMovableListOp, JsonOpContent, LoroValue};
 
+#[derive(Clone, PartialEq, Debug)]
 pub enum Rule {
     Bool,
     Int(i64, i64),
@@ -25,11 +39,28 @@ pub enum Rule {
     Pts,
     Addr,
     Bytes(usize),
+    /// Builtin: bytes of any length (schema declarations).
+    AnyBytes,
+    /// A rule type from a newer build's declaration: accepts any value.
+    Unknown,
 }
 
-#[derive(Default)]
+/// Order lists every build since the first release knows (`order:<sub>:<track id>`).
+pub const BASE_LISTS: [&str; 16] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients"];
+
+#[derive(Default, Clone)]
 pub struct Rules {
-    kinds: HashMap<String, HashMap<String, Rule>>,
+    /// kind -> key pattern -> alternatives (one for our own rules; declared rules may add more)
+    kinds: HashMap<String, HashMap<String, Vec<Rule>>>,
+    /// order-list sub-kinds (`order:<sub>:<id>`)
+    lists: HashSet<String>,
+}
+
+/// What a check sees: our own rules, the union of every build's declared rules, entity ids.
+pub struct Ctx<'a> {
+    pub own: &'a Rules,
+    pub decl: &'a Rules,
+    pub seen: &'a Seen,
 }
 
 /// Every entity id ever created in this document's history, per kind, plus media ids.
@@ -37,6 +68,8 @@ pub struct Rules {
 pub struct Seen {
     pub ids: HashMap<String, HashSet<u64>>,
     pub media: HashSet<i64>,
+    /// Schema declarations found in a batch (`collect`); moved into the session's union.
+    pub decls: Vec<Rules>,
 }
 
 impl Seen {
@@ -48,6 +81,7 @@ impl Seen {
             self.ids.entry(k).or_default().extend(v);
         }
         self.media.extend(o.media);
+        self.decls.extend(o.decls);
     }
 }
 
@@ -83,7 +117,82 @@ impl<'a> Rd<'a> {
     }
 }
 
+fn rule_payload(tag: u8, r: &mut Rd) -> Option<Rule> {
+    Some(match tag {
+        1 => Rule::Bool,
+        2 => Rule::Int(r.i64()?, r.i64()?),
+        3 => Rule::Float(r.f64()?, r.f64()?, r.u8()?),
+        4 => Rule::Enum(r.u8()? != 0, r.strs()?),
+        5 => Rule::Str(r.u32()? as usize),
+        6 => Rule::Ref(r.u8()? != 0, r.strs()?),
+        7 => Rule::Pts,
+        8 => Rule::Addr,
+        9 => Rule::Bytes(r.u32()? as usize),
+        10 => Rule::AnyBytes,
+        _ => return None,
+    })
+}
+
+fn put_u32(o: &mut Vec<u8>, v: u32) {
+    o.extend_from_slice(&v.to_le_bytes());
+}
+fn put_str(o: &mut Vec<u8>, s: &str) {
+    put_u32(o, s.len() as u32);
+    o.extend_from_slice(s.as_bytes());
+}
+fn put_strs(o: &mut Vec<u8>, v: &[String]) {
+    put_u32(o, v.len() as u32);
+    for s in v {
+        put_str(o, s);
+    }
+}
+
+fn encode_rule(o: &mut Vec<u8>, rule: &Rule) -> Option<()> {
+    let mut p = Vec::new();
+    let tag = match rule {
+        Rule::Bool => 1,
+        Rule::Int(a, b) => {
+            p.extend_from_slice(&a.to_le_bytes());
+            p.extend_from_slice(&b.to_le_bytes());
+            2
+        }
+        Rule::Float(a, b, f) => {
+            p.extend_from_slice(&a.to_le_bytes());
+            p.extend_from_slice(&b.to_le_bytes());
+            p.push(*f);
+            3
+        }
+        Rule::Enum(n, v) => {
+            p.push(*n as u8);
+            put_strs(&mut p, v);
+            4
+        }
+        Rule::Str(m) => {
+            put_u32(&mut p, (*m).min(u32::MAX as usize) as u32);
+            5
+        }
+        Rule::Ref(z, v) => {
+            p.push(*z as u8);
+            put_strs(&mut p, v);
+            6
+        }
+        Rule::Pts => 7,
+        Rule::Addr => 8,
+        Rule::Bytes(n) => {
+            put_u32(&mut p, (*n).min(u32::MAX as usize) as u32);
+            9
+        }
+        Rule::AnyBytes => 10,
+        Rule::Unknown => return None, // never re-declared
+    };
+    o.push(tag);
+    put_u32(o, p.len() as u32);
+    o.extend_from_slice(&p);
+    Some(())
+}
+
 impl Rules {
+    /// Our own rules from the Zig blob (`schema.rules`), plus the builtin side maps and lists.
     pub fn parse(b: &[u8]) -> Option<Rules> {
         let mut r = Rd { b, p: 0 };
         let mut kinds = HashMap::new();
@@ -92,23 +201,106 @@ impl Rules {
             let mut m = HashMap::new();
             for _ in 0..r.u32()? {
                 let key = r.str()?;
-                let rule = match r.u8()? {
-                    1 => Rule::Bool,
-                    2 => Rule::Int(r.i64()?, r.i64()?),
-                    3 => Rule::Float(r.f64()?, r.f64()?, r.u8()?),
-                    4 => Rule::Enum(r.u8()? != 0, r.strs()?),
-                    5 => Rule::Str(r.u32()? as usize),
-                    6 => Rule::Ref(r.u8()? != 0, r.strs()?),
-                    7 => Rule::Pts,
-                    8 => Rule::Addr,
-                    9 => Rule::Bytes(r.u32()? as usize),
-                    _ => return None,
-                };
-                m.insert(key, rule);
+                let tag = r.u8()?;
+                let rule = rule_payload(tag, &mut r)?;
+                m.insert(key, vec![rule]);
             }
             kinds.insert(kind, m);
         }
-        (r.p == b.len()).then_some(Rules { kinds })
+        if r.p != b.len() {
+            return None;
+        }
+        let mut rules = Rules { kinds, lists: BASE_LISTS.iter().map(|s| s.to_string()).collect() };
+        rules.add_builtins();
+        Some(rules)
+    }
+
+    /// Chat messages, project notes (polish §5) and schema declarations: not core entities.
+    fn add_builtins(&mut self) {
+        let one = |v: &[(&str, Rule)]| -> HashMap<String, Vec<Rule>> { v.iter().map(|(k, r)| (k.to_string(), vec![r.clone()])).collect() };
+        self.kinds.insert("chat".into(), one(&[("user", Rule::Str(64)), ("name", Rule::Str(64)), ("text", Rule::Str(4000)), ("ts", Rule::Int(0, i64::MAX))]));
+        self.kinds.insert("notes".into(), one(&[("by", Rule::Str(64)), ("text", Rule::Str(16_000)), ("ts", Rule::Int(0, i64::MAX))]));
+        self.kinds.insert("schema".into(), one(&[("rules", Rule::AnyBytes), ("version", Rule::Str(64)), ("build", Rule::Str(128))]));
+    }
+
+    /// Union: every alternative of `o` that is not already here.
+    pub fn merge(&mut self, o: &Rules) {
+        for (kind, keys) in &o.kinds {
+            let mine = self.kinds.entry(kind.clone()).or_default();
+            for (key, alts) in keys {
+                let m = mine.entry(key.clone()).or_default();
+                for a in alts {
+                    if !m.contains(a) {
+                        m.push(a.clone());
+                    }
+                }
+            }
+        }
+        self.lists.extend(o.lists.iter().cloned());
+    }
+
+    /// The declaration blob (see the module docs), deterministic (sorted).
+    pub fn encode_decl(&self) -> Vec<u8> {
+        let mut o = b"3DR1".to_vec();
+        let mut kinds: Vec<&String> = self.kinds.keys().collect();
+        kinds.sort();
+        put_u32(&mut o, kinds.len() as u32);
+        for k in kinds {
+            put_str(&mut o, k);
+            let m = &self.kinds[k];
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            put_u32(&mut o, keys.len() as u32);
+            for key in keys {
+                put_str(&mut o, key);
+                let alts: Vec<&Rule> = m[key].iter().filter(|r| **r != Rule::Unknown).collect();
+                put_u32(&mut o, alts.len() as u32);
+                for a in alts {
+                    encode_rule(&mut o, a);
+                }
+            }
+        }
+        let mut lists: Vec<&String> = self.lists.iter().collect();
+        lists.sort();
+        put_u32(&mut o, lists.len() as u32);
+        for l in lists {
+            put_str(&mut o, l);
+        }
+        o
+    }
+
+    /// Parse another build's declaration. Rule types this build does not know accept anything.
+    pub fn parse_decl(b: &[u8]) -> Option<Rules> {
+        if b.get(0..4)? != b"3DR1" {
+            return None;
+        }
+        let mut r = Rd { b, p: 4 };
+        let mut rules = Rules::default();
+        for _ in 0..r.u32()? {
+            let kind = r.str()?;
+            let mut m: HashMap<String, Vec<Rule>> = HashMap::new();
+            for _ in 0..r.u32()? {
+                let key = r.str()?;
+                let mut alts = Vec::new();
+                for _ in 0..r.u32()? {
+                    let tag = r.u8()?;
+                    let n = r.u32()? as usize;
+                    let payload = r.take(n)?;
+                    let mut pr = Rd { b: payload, p: 0 };
+                    alts.push(rule_payload(tag, &mut pr).unwrap_or(Rule::Unknown));
+                }
+                m.insert(key, alts);
+            }
+            rules.kinds.insert(kind, m);
+        }
+        for _ in 0..r.u32()? {
+            rules.lists.insert(r.str()?);
+        }
+        Some(rules) // trailing bytes: a newer declaration format, ignored
+    }
+
+    pub fn has_kind(&self, k: &str) -> bool {
+        self.kinds.contains_key(k)
     }
 }
 
@@ -137,8 +329,14 @@ fn hexn(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+impl Ctx<'_> {
+    fn knows_kind(&self, k: &str) -> bool {
+        self.own.has_kind(k) || self.decl.has_kind(k)
+    }
+}
+
 /// Which entity a root map belongs to: ("project", "") or (kind, id) or ("idx", kind).
-fn classify_map<'a>(rules: &Rules, name: &'a str) -> Option<(&'a str, &'a str)> {
+fn classify_map<'a>(cx: &Ctx, name: &'a str) -> Option<(&'a str, &'a str)> {
     if name == "project" {
         return Some(("project", ""));
     }
@@ -147,29 +345,27 @@ fn classify_map<'a>(rules: &Rules, name: &'a str) -> Option<(&'a str, &'a str)> 
     }
     let (a, b) = name.split_once(':')?;
     if a == "idx" {
-        return (rules.kinds.contains_key(b) || b == "chat").then_some(("idx", b));
+        return (cx.knows_kind(b) && b != "project" && b != "notes").then_some(("idx", b));
     }
-    if a == "chat" {
-        return digits(b).then_some(("chat", b));
-    }
-    if !rules.kinds.contains_key(a) || a == "project" {
+    if !cx.knows_kind(a) || a == "project" || a == "notes" {
         return None;
     }
     let ok = match a {
         "media" => hexn(b, 64) || (b.starts_with("id") && digits(&b[2..])),
         "blob" => hexn(b, 32),
+        "schema" => hexn(b, 64),
         _ => digits(b),
     };
     ok.then_some((a, b))
 }
 
-fn order_list_ok(name: &str) -> bool {
+fn order_list_ok(cx: &Ctx, name: &str) -> bool {
     if name == "order:tracks" || name == "order:scenes" {
         return true;
     }
     let mut it = name.splitn(3, ':');
     matches!((it.next(), it.next(), it.next()), (Some("order"), Some(sub), Some(id))
-        if ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients"].contains(&sub) && digits(id))
+        if (cx.own.lists.contains(sub) || cx.decl.lists.contains(sub)) && digits(id))
 }
 
 fn id_value(v: &LoroValue) -> bool {
@@ -213,7 +409,27 @@ fn check(rule: &Rule, v: &LoroValue, seen: &Seen) -> bool {
             }
         }
         (Rule::Bytes(n), LoroValue::Binary(b)) => b.len() == *n,
+        (Rule::AnyBytes, LoroValue::Binary(_)) => true,
+        (Rule::Unknown, _) => true,
         _ => false,
+    }
+}
+
+/// Is `v` allowed at `key` of an entity of `kind`? Our own rule decides for a key we know, except
+/// that a newer build may add enum values, resize a fixed blob or allow longer text (kept, shown as
+/// a placeholder). A key we do not know is checked with the declared rules.
+fn value_ok(cx: &Ctx, kind: &str, key: &str, v: &LoroValue) -> bool {
+    let pat = pattern(key);
+    let declared = || cx.decl.kinds.get(kind).and_then(|m| m.get(pat.as_str())).into_iter().flatten();
+    match cx.own.kinds.get(kind).and_then(|m| m.get(pat.as_str())) {
+        Some(alts) => {
+            if alts.iter().any(|r| check(r, v, cx.seen)) {
+                return true;
+            }
+            let growable = alts.iter().any(|r| matches!((r, v), (Rule::Enum(..), LoroValue::String(_)) | (Rule::Bytes(_), LoroValue::Binary(_)) | (Rule::Str(_), LoroValue::String(_))));
+            growable && declared().any(|r| check(r, v, cx.seen))
+        }
+        None => declared().any(|r| check(r, v, cx.seen)),
     }
 }
 
@@ -231,6 +447,12 @@ pub fn collect(changes: &[JsonChange]) -> Seen {
             } else if name.starts_with("media:") && key == "id" {
                 if let LoroValue::I64(i) = value {
                     s.media.insert(*i);
+                }
+            } else if name.starts_with("schema:") && key == "rules" {
+                if let LoroValue::Binary(b) = value {
+                    if let Some(r) = Rules::parse_decl(b) {
+                        s.decls.push(r);
+                    }
                 }
             }
         }
@@ -251,60 +473,42 @@ pub enum Offence {
 }
 
 /// Is `value` allowed at `key` of root map `name`? (Same rules as `validate`.)
-pub fn map_value_ok(rules: &Rules, seen: &Seen, name: &str, key: &str, value: &LoroValue) -> bool {
-    let Some((kind, _)) = classify_map(rules, name) else { return false };
+pub fn map_value_ok(cx: &Ctx, name: &str, key: &str, value: &LoroValue) -> bool {
+    let Some((kind, _)) = classify_map(cx, name) else { return false };
     if kind == "idx" {
         return matches!(value, LoroValue::Bool(true));
     }
     if kind != "project" && kind != "notes" && key == "del" {
         return matches!(value, LoroValue::Bool(_));
     }
-    if let Some(r) = side_rule(kind, key) {
-        return check(&r, value, seen);
-    }
-    match rules.kinds[kind].get(pattern(key).as_str()) {
-        Some(r) => check(r, value, seen),
-        None => false,
-    }
-}
-
-/// Chat messages and project notes (polish §5): not core entities, fixed rules.
-fn side_rule(kind: &str, key: &str) -> Option<Rule> {
-    Some(match (kind, key) {
-        ("chat", "user" | "name") | ("notes", "by") => Rule::Str(64),
-        ("chat", "text") => Rule::Str(4000),
-        ("chat", "ts") | ("notes", "ts") => Rule::Int(0, i64::MAX),
-        ("notes", "text") => Rule::Str(16_000),
-        ("chat" | "notes", _) => return Some(Rule::Bytes(usize::MAX)), // never matches a value
-        _ => return None,
-    })
+    value_ok(cx, kind, key, value)
 }
 
 /// Entity kind of a root map (`track:12` → "track"), None for project, idx and unknown maps.
-pub fn entity_kind<'a>(rules: &Rules, name: &'a str) -> Option<(&'a str, &'a str)> {
-    classify_map(rules, name).filter(|(k, _)| *k != "project" && *k != "idx")
+pub fn entity_kind<'a>(cx: &Ctx, name: &'a str) -> Option<(&'a str, &'a str)> {
+    classify_map(cx, name).filter(|(k, _)| *k != "project" && *k != "idx")
 }
 
-pub fn is_known_map(rules: &Rules, name: &str) -> bool {
-    classify_map(rules, name).is_some()
+pub fn is_known_map(cx: &Ctx, name: &str) -> bool {
+    classify_map(cx, name).is_some()
 }
 
-pub fn is_order_list(name: &str) -> bool {
-    order_list_ok(name)
+pub fn is_order_list(cx: &Ctx, name: &str) -> bool {
+    order_list_ok(cx, name)
 }
 
 pub fn is_id_value(v: &LoroValue) -> bool {
     id_value(v)
 }
 
-fn check_op(rules: &Rules, seen: &Seen, op: &loro::JsonOp) -> Result<(), (String, Offence)> {
+fn check_op(cx: &Ctx, op: &loro::JsonOp) -> Result<(), (String, Offence)> {
     let ContainerID::Root { name, container_type } = &op.container else {
         return Err((format!("nested container {}", op.container), Offence::Nested));
     };
     let name = name.to_string();
     match (container_type, &op.content) {
         (ContainerType::MovableList, JsonOpContent::MovableList(lop)) => {
-            if !order_list_ok(&name) {
+            if !order_list_ok(cx, &name) {
                 return Err((format!("unknown list {name}"), Offence::List { name }));
             }
             let ok = match lop {
@@ -320,11 +524,11 @@ fn check_op(rules: &Rules, seen: &Seen, op: &loro::JsonOp) -> Result<(), (String
             let key = match mop {
                 JsonMapOp::Insert { key, .. } | JsonMapOp::Delete { key } => key.to_string(),
             };
-            if classify_map(rules, &name).is_none() {
+            if classify_map(cx, &name).is_none() {
                 return Err((format!("unknown map {name}"), Offence::Map { name, key }));
             }
             let JsonMapOp::Insert { value, .. } = mop else { return Ok(()) };
-            if !map_value_ok(rules, seen, &name, &key, value) {
+            if !map_value_ok(cx, &name, &key, value) {
                 return Err((format!("{name}.{key} = {value:?}"), Offence::Map { name, key }));
             }
         }
@@ -333,14 +537,14 @@ fn check_op(rules: &Rules, seen: &Seen, op: &loro::JsonOp) -> Result<(), (String
     Ok(())
 }
 
-/// Every failing op of a remote batch (empty = valid) and the first reason. `seen` must already
-/// include `collect(changes)`.
-pub fn offences(rules: &Rules, seen: &Seen, changes: &[JsonChange]) -> (Vec<Offence>, String) {
+/// Every failing op of a remote batch (empty = valid) and the first reason. `cx.seen` must already
+/// include `collect(changes)` and `cx.decl` its declarations.
+pub fn offences(cx: &Ctx, changes: &[JsonChange]) -> (Vec<Offence>, String) {
     let mut out = Vec::new();
     let mut first = String::new();
     for ch in changes {
         for op in &ch.ops {
-            if let Err((why, o)) = check_op(rules, seen, op) {
+            if let Err((why, o)) = check_op(cx, op) {
                 if first.is_empty() {
                     first = why;
                 }

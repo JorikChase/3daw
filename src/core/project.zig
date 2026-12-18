@@ -999,7 +999,59 @@ pub const Command = union(enum) {
     apply_bounce: render_cmd.cmd.ApplyBounce,
 };
 
-pub const ApplyError = error{ NotFound, BadValue, OutOfMemory };
+/// `Foreign`: the edit would change something a newer 3DAW made that this build does not
+/// understand (R32 placeholders: they can only be moved or deleted).
+pub const ApplyError = error{ NotFound, BadValue, OutOfMemory, Foreign };
+
+/// R32 (docs/SPEC.md §9 "Compatibility"): what this build did not understand in a project that a
+/// newer 3DAW wrote or shares. Built once (by `schema.materialize` or `project_file.fromJson`),
+/// then immutable and shared by every clone (refcounted), so edits never copy it.
+pub const Compat = struct {
+    refs: std.atomic.Value(u32) = .init(1),
+    gpa: std.mem.Allocator,
+    arena: std.heap.ArenaAllocator,
+    /// Placeholders: entity id (track, clip, MIDI clip, device) -> the value it needs, e.g. the
+    /// unknown device kind. They play silence / pass audio through and cannot be edited.
+    foreign: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,
+    /// Entity id (0 = the project) -> JSON object of its document keys this build does not know
+    /// (every key, for a placeholder); saved as `"loro"` in project.json so nothing is dropped.
+    flat: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,
+    /// project.json object path -> the object as read, when it had keys or values this build does
+    /// not know (`placeholder` = it is restored whole on save, except where it was moved).
+    json: std.StringHashMapUnmanaged(JsonExtra) = .empty,
+
+    pub const JsonExtra = struct { text: []const u8, placeholder: bool };
+
+    pub fn create(gpa: std.mem.Allocator) !*Compat {
+        const c = try gpa.create(Compat);
+        c.* = .{ .gpa = gpa, .arena = .init(gpa) };
+        return c;
+    }
+
+    pub fn alloc(c: *Compat) std.mem.Allocator {
+        return c.arena.allocator();
+    }
+
+    pub fn retain(c: *Compat) *Compat {
+        _ = c.refs.fetchAdd(1, .monotonic);
+        return c;
+    }
+
+    pub fn release(c: *Compat) void {
+        if (c.refs.fetchSub(1, .acq_rel) != 1) return;
+        c.arena.deinit();
+        c.gpa.destroy(c);
+    }
+
+    /// Never serialised as such (MCP dumps of a project): project_file writes what it keeps.
+    pub fn jsonStringify(_: *const Compat, jw: anytype) !void {
+        try jw.write(null);
+    }
+
+    pub fn isEmpty(c: *const Compat) bool {
+        return c.foreign.count() == 0 and c.flat.count() == 0 and c.json.count() == 0;
+    }
+};
 
 /// What an applied command created, if anything (track, clip or device id).
 pub const Applied = struct { created: Id = none };
@@ -1029,6 +1081,21 @@ pub const Project = struct {
     revision: u64 = 0,
     /// D117 Live's locators (arrangement markers), sorted by tick.
     locators: std.ArrayList(Locator) = .empty,
+    /// R32: what a newer 3DAW put in this project that this build does not understand (shared by
+    /// clones; never synced or saved as such: see `Compat`).
+    compat: ?*Compat = null,
+
+    /// R32: a "needs a newer 3DAW" placeholder (plays silence / passes audio, not editable).
+    pub fn isForeign(p: *const Project, id: Id) bool {
+        const c = p.compat orelse return false;
+        return c.foreign.contains(id);
+    }
+
+    /// What a placeholder needs (e.g. an unknown device kind), for the UI.
+    pub fn foreignWhat(p: *const Project, id: Id) ?[]const u8 {
+        const c = p.compat orelse return null;
+        return c.foreign.get(id);
+    }
 
     /// Where a locator at `tick` with `id` goes: ordered by tick, then id (peers agree, D117).
     pub fn locatorSlot(p: *const Project, tick: Tick, id: Id) usize {
@@ -1052,11 +1119,13 @@ pub const Project = struct {
         p.sources.deinit(gpa);
         p.scenes.deinit(gpa);
         p.locators.deinit(gpa);
+        if (p.compat) |c| c.release();
         p.* = undefined;
     }
 
     pub fn clone(p: *const Project, gpa: std.mem.Allocator) !Project {
         var c = p.*;
+        if (c.compat) |x| _ = x.retain();
         c.tracks = .empty;
         c.media = .empty;
         c.sources = .empty;
@@ -1312,6 +1381,21 @@ pub const Project = struct {
     }
 
     pub fn apply(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
+        // R32: with placeholders present, apply to a copy and keep it only if every placeholder
+        // is unchanged (it may be moved, reordered or deleted, never edited or duplicated).
+        if (p.compat) |c| if (c.foreign.count() > 0) {
+            var next = try p.clone(gpa);
+            errdefer next.deinit(gpa);
+            const r = try next.applyRaw(gpa, cmd);
+            if (!foreignKept(p, &next)) return error.Foreign;
+            std.mem.swap(Project, p, &next);
+            next.deinit(gpa);
+            return r;
+        };
+        return p.applyRaw(gpa, cmd);
+    }
+
+    fn applyRaw(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Applied {
         var out: Applied = .{};
         switch (cmd) {
             .add_track => |a| {
@@ -1985,6 +2069,48 @@ pub const midi_cmd = struct {
     pub const SetNoteMute = struct { note: Id, on: bool };
     pub const RemoveNote = struct { note: Id };
 };
+
+/// `a` equals `b` except its id and the fields a move may change (R32 placeholders).
+fn sameMoved(comptime T: type, b: *const T, a: *const T) bool {
+    var z = a.*;
+    z.id = b.id;
+    inline for (.{ "start", "lane" }) |f| if (@hasField(T, f)) {
+        @field(z, f) = @field(b.*, f);
+    };
+    if (T == Track) inline for (std.meta.fields(Track)) |f| {
+        if (comptime isList(f.type)) {
+            @field(z, f.name) = .empty;
+        }
+    };
+    var y = b.*;
+    if (T == Track) inline for (std.meta.fields(Track)) |f| {
+        if (comptime isList(f.type)) {
+            @field(y, f.name) = .empty;
+        }
+    };
+    return std.meta.eql(y, z);
+}
+
+fn isList(comptime F: type) bool {
+    return @typeInfo(F) == .@"struct" and @hasField(F, "items") and @hasField(F, "capacity");
+}
+
+/// Every placeholder of `b` is unchanged in `a` (or deleted), and no new entity in `a` is a copy
+/// of one (a duplicate would turn it into a default device / silent clip of this build).
+fn foreignKept(b: *const Project, a: *const Project) bool {
+    const c = b.compat orelse return true;
+    for (b.tracks.items) |*bt| {
+        if (c.foreign.contains(bt.id)) if (a.trackIndex(bt.id)) |i| if (!sameMoved(Track, bt, &a.tracks.items[i])) return false;
+        inline for (.{ "clips", "devices", "midi_clips" }) |field| for (@field(bt, field).items) |*x| if (c.foreign.contains(x.id)) {
+            if (a.findIn(field, x.id)) |l| if (!sameMoved(@TypeOf(x.*), x, &@field(a.tracks.items[l.track], field).items[l.index])) return false;
+        };
+    }
+    for (a.tracks.items) |*at| inline for (.{ "clips", "devices", "midi_clips" }) |field| for (@field(at, field).items) |*y| {
+        if (b.findIn(field, y.id) != null) continue;
+        for (b.tracks.items) |*bt| for (@field(bt, field).items) |*x| if (c.foreign.contains(x.id) and sameMoved(@TypeOf(x.*), x, y)) return false;
+    };
+    return true;
+}
 
 pub fn findMidiClip(p: *const Project, id: Id) ?Project.ItemLoc {
     return p.findIn("midi_clips", id);

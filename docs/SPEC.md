@@ -488,6 +488,31 @@ Covers presence cursors, selection outlines, avatar row with follow mode, knob r
 #### Experiment
 `experiments/R6-multiplayer/`: Zig ↔ `libcollab` (Rust: Loro + iroh). Two processes converge in 10/10 runs; p50 0.4 ms; media fetched by hash at 69 MB/s on loopback.
 
+#### Compatibility between 3DAW versions (R32, D185)
+From the release with the version handshake on, any two 3DAW builds share a session and edit together; an older build never deletes or rewrites what a newer one made. Builds from before the handshake are refused with a message.
+
+**How it works**
+- **Handshake (CAPS, frame 6):** right after AUTH both peers send protocol range, compatibility epoch, schema id (BLAKE3 of the declared rules), app version, build and capabilities, and nothing else moves until both pass. Overlapping protocol ranges and the same epoch go on; otherwise both send REFUSE (frame 7) and say who must update. A peer whose first frame is not CAPS is a pre-handshake build: an old guest receives only a small notice document (its title and a chat message ask it to update), an old host is refused by the new guest before anything is sent.
+- **Declared schemas:** each peer writes its full rule set into the document (`schema:<id>`, `idx:schema`) before any of its data leaves it. A receiver checks keys it knows with its own rules, and keys, entity kinds, order lists and enum values it does not know with the declared rules of the other builds; declared data is kept untouched and passed on. Only data that no build declared is repaired, and never while a joiner catches up.
+- **Placeholders:** a track, clip, MIDI clip or device holding a value this build does not know (a new device kind, a new enum value) shows as "Needs a newer 3DAW". It plays silence (devices pass audio through) and can be moved, reordered or deleted, but not edited or duplicated (`core.Project.apply` returns `error.Foreign`).
+- **Saving:** `project.json` (format 10) has `min_reader`; a build opens any file whose `min_reader` is not newer than its `format_version`. Keys and enum values it does not know are written back as read (placeholders whole, except where moved). Document keys it does not know travel as an entity's `"loro"` object and are decoded by a build that knows them. In a session, `project.loro` keeps everything as well.
+- **Status:** the status line shows every peer's version, marks older and newer ones and hints who should update.
+
+**Rules for contributors**
+1. **Add, never redefine.** A new field gets a default. It syncs by itself (reflection); add it to the JSON mirror in `project_file.zig` with a default too. Never rename a field or enum value, reuse a name, or change a field's type, unit or meaning: remove and add a new name instead. Old names are kept readable.
+2. **New enum values** go at the end; older builds show the owner as a placeholder.
+3. **New entity kinds:** add to `schema.Kind`, the rules specs and `KINDS` in `lib.rs`; new order lists to `BASE_LISTS` (validate.rs) and `SUBS` (lib.rs). Older builds keep them in the document but not in their `project.json`.
+4. **Numbers keep their range.** Widening or narrowing an existing key's range, or changing an int to a float, is a change of meaning.
+5. **Fixed-size blobs** only grow at the end. **Presence** appends fields and raises its version byte; readers accept higher versions and ignore the tail.
+6. **New wire frames** are ignored by older peers. A frame or rule that peers must understand raises `PROTO_MAX` (lib.rs); raise `PROTO_MIN` only to drop old builds.
+7. **When to bump:** additive schema changes need no bump (the schema id changes by itself). Bump `COMPAT_EPOCH` (lib.rs) when an existing field keeps its shape but changes meaning, or for rule 4; mixed sessions across epochs are then refused. Bump `format_version` for any `project.json` change, and `min_reader_version` only when older readers would misread the file even with unknown data kept.
+8. **Test it:** extend `src/collab/compat_kit.zig` with the kind of change you made. The R32 unit tests run it in-process; `zig build test-compat` (part of `zig build test`) runs the pre-handshake commit and a simulated newer build against this tree as separate processes.
+
+**Limits**
+- Pre-handshake builds can only be refused, not upgraded. An old guest's join "succeeds" into the notice document; the host is never touched.
+- Placeholders exist for tracks, clips, MIDI clips and devices. An unknown enum value on another kind (an automation point, a note) is kept in the document, but that build shows and plays the default value until someone edits it.
+- In an older build, a new entity kind lives only in `project.loro`, not in its `project.json`. The R27 history folder of a newer build is not covered.
+
 #### Open
 See R6 §6.
 

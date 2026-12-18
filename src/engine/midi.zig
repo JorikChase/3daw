@@ -54,7 +54,7 @@ fn lessNote(_: void, a: NoteC, b: NoteC) bool {
 pub fn compileNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, bpm: f64, sr: f64) ![]const NoteC {
     var out: std.ArrayList(NoteC) = .empty;
     for (t.midi_clips.items) |*c| {
-        if (c.mute or c.lane != core.project.none) continue;
+        if (c.mute or c.lane != core.project.none or p.isForeign(c.id)) continue; // R32 placeholder: silent
         try appendClipNotes(a, &out, p, t, c, bpm, sr);
     }
     liveMidiFx(&out, t, sr);

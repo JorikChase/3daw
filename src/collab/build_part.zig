@@ -48,4 +48,17 @@ pub fn add(b: *std.Build, c: anytype) void {
     const procs = b.addSystemCommand(&.{b.pathFromRoot("src/collab/tools/two_process.sh")});
     procs.has_side_effects = true;
     b.step("test-collab-procs", "WS-M: two OS processes co-edit over iroh and converge").dependOn(&procs.step);
+
+    // R32: an older and a newer build co-edit over iroh (tools/compat-test.sh): the pre-handshake
+    // commit vs this tree, and this tree vs a simulated newer build. Part of `zig build test`
+    // on macOS (`-Dcompat=false` leaves it out).
+    if (native and c.target.result.os.tag == .macos) {
+        const compat = b.addSystemCommand(&.{b.pathFromRoot("tools/compat-test.sh")});
+        compat.has_side_effects = true;
+        compat.setName("R32 two-build compat test");
+        const step = b.step("test-compat", "R32: older and newer builds share a session without losing data");
+        step.dependOn(&compat.step);
+        if (b.option(bool, "compat", "Run the R32 two-build test in `zig build test` (default on)") orelse true)
+            if (@hasField(@TypeOf(c.*), "test_all")) c.test_all.dependOn(&compat.step);
+    }
 }

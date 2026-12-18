@@ -30,14 +30,24 @@
 //! `Track.transients` (clip view transient edits) is optional: older files load with none.
 //! `Track.freeze` (docs/export.md) is optional, so older files load unfrozen and older readers
 //! ignore it.
+//! Version 10 (R32, docs/SPEC.md §9 "Compatibility") adds `min_reader`: a build opens any file whose
+//! `min_reader` is at most its own `format_version`, whatever the file's `version` (so additive
+//! changes no longer lock older builds out). What it does not understand (keys, enum values, a
+//! newer build's `"loro"` document keys) is kept and written back on save (project_compat.zig);
+//! entities holding unknown values open as "needs a newer 3DAW" placeholders. Version-9 builds
+//! refuse version 10, which is what they should do: they would drop the newer data on save.
 const std = @import("std");
 const core = @import("core");
+const compat = @import("project_compat.zig");
 const wav = @import("wav.zig");
 const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 9;
+pub const format_version: u32 = 10;
+/// The oldest `format_version` that can read what this build writes (R32). Raise it only for a
+/// change older readers would get wrong even with everything unknown kept (SPEC §9).
+pub const min_reader_version: u32 = 10;
 pub const json_name = "project.json";
 pub const media_dir = "media";
 
@@ -202,6 +212,8 @@ const SourceJ = struct {
 const FileJ = struct {
     format: []const u8 = format_name,
     version: u32 = format_version,
+    /// R32: readers with an older `format_version` refuse the file (absent before version 10).
+    min_reader: u32 = 0,
     name: []const u8 = "Untitled",
     tempo_bpm: f64 = 120,
     beats_per_bar: u8 = 4,
@@ -400,19 +412,33 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
     for (p.scenes.items, sc) |*x, *o| o.* = .{ .id = x.id, .name = x.name.slice(), .color = x.color };
     const lj = try a.alloc(LocatorJ, p.locators.items.len);
     for (p.locators.items, lj) |*x, *o| o.* = .{ .id = x.id, .tick = x.tick, .name = x.name.slice() };
-    const f: FileJ = .{ .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj, .loop_start = p.loop_start, .loop_end = p.loop_end, .loop_on = p.loop_on };
-    return std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
+    const f: FileJ = .{ .min_reader = min_reader_version, .name = p.name.slice(), .tempo_bpm = p.tempo_bpm, .beats_per_bar = p.beats_per_bar, .sample_rate = p.sample_rate, .view_mode = p.view_mode, .next_id = p.next_id, .media = ms, .tracks = ts, .sources = ss, .scenes = sc, .launch_quant = p.launch_quant, .crossfader = p.crossfader, .xfade_curve = p.xfade_curve, .locators = lj, .loop_start = p.loop_start, .loop_end = p.loop_end, .loop_on = p.loop_on };
+    const text = try std.json.Stringify.valueAlloc(gpa, f, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
+    // R32: put back what a newer 3DAW wrote that this build does not understand
+    if (p.compat) |c| if (!c.isEmpty()) {
+        defer gpa.free(text);
+        return compat.merge(gpa, FileJ, c, text);
+    };
+    return text;
 }
 
 pub const LoadError = error{ NotA3dawProject, UnsupportedVersion, BadProject };
 
 /// Parse JSON text into a new project (caller deinits with `Project.deinit(gpa)`).
 pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
-    const parsed = std.json.parseFromSlice(FileJ, gpa, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return error.BadProject;
-    defer parsed.deinit();
-    const f = parsed.value;
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const sa = scratch.allocator();
+    var tree = std.json.parseFromSliceLeaky(std.json.Value, sa, text, .{}) catch return error.BadProject;
+    if (tree != .object) return error.BadProject;
+    if (tree.object.get("format")) |fv| if (fv != .string or !std.mem.eql(u8, fv.string, format_name)) return error.NotA3dawProject;
+    if (tree.object.get("min_reader")) |mr| if (mr == .integer and mr.integer > format_version) return error.UnsupportedVersion;
+    // R32: remember (and patch) what this build does not know before the typed parse
+    var kept = try compat.prepare(gpa, sa, FileJ, &tree);
+    errdefer if (kept.compat) |c| c.release();
+    const f = std.json.parseFromValueLeaky(FileJ, sa, tree, .{ .ignore_unknown_fields = true }) catch return error.BadProject;
     if (!std.mem.eql(u8, f.format, format_name)) return error.NotA3dawProject;
-    if (f.version > format_version) return error.UnsupportedVersion;
+    if (f.min_reader > format_version) return error.UnsupportedVersion;
 
     var p: core.Project = .{
         .name = core.Name.from(f.name),
@@ -527,6 +553,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         };
     }
     try P.normalizeLinks(&p, gpa);
+    try compat.finish(gpa, &p, &kept);
     return p;
 }
 
@@ -918,7 +945,90 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expectEqual(P.ShapeTarget.pan, bad.tracks.items[0].lanes.items[0].shape.target);
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":10}"));
+    // R32: only `min_reader` decides; a newer `version` alone still opens
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":12,\"min_reader\":11}"));
+    var newer = try fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":12,\"min_reader\":10}");
+    newer.deinit(gpa);
+}
+
+/// A project.json as a newer 3DAW (format 12) would write it: a new top-level key, a new track
+/// field, a device of a new kind with its own payload, a clip with a new fade shape.
+const future_json =
+    \\{"format":"3daw-project","version":12,"min_reader":10,"name":"Future","future_top":{"a":[1,2]},
+    \\ "media":[{"id":1,"path":"media/a.wav","sample_rate":48000,"channels":2,"frames":48000}],
+    \\ "tracks":[{"id":5,"name":"Keys","future_field":1.25,
+    \\   "clips":[{"id":6,"media":1,"start":0,"length":3840,"fade_shape":"future_curve","warp":{"on":false,"future_warp":7}}],
+    \\   "devices":[{"id":7,"kind":"eq","bypass":false},{"id":8,"kind":"future_dev","fx":[0.5],"future_dev":{"colour":"teal"}}]}]}
+;
+
+test "R32: a newer project.json opens with placeholders and saves back without losing anything" {
+    const gpa = testing.allocator;
+    var p = try fromJson(gpa, future_json);
+    defer p.deinit(gpa);
+    try testing.expect(p.isForeign(8));
+    try testing.expectEqualStrings("future_dev", p.foreignWhat(8).?);
+    try testing.expect(p.isForeign(6));
+    try testing.expect(!p.isForeign(5) and !p.isForeign(7));
+    // placeholders: moved yes, edited no; everything else edits normally
+    _ = try p.apply(gpa, .{ .move_clip = .{ .clip = 6, .track = 5, .start = 7680 } });
+    try testing.expectError(error.Foreign, p.apply(gpa, .{ .set_clip_gain = .{ .clip = 6, .db = -3 } }));
+    try testing.expectError(error.Foreign, p.apply(gpa, .{ .set_device_bypass = .{ .device = 8, .on = true } }));
+    _ = try p.apply(gpa, .{ .rename_track = .{ .track = 5, .name = core.Name.from("Keys 2") } });
+    _ = try p.apply(gpa, .{ .set_device_bypass = .{ .device = 7, .on = true } });
+
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    const v = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+    defer v.deinit();
+    const root = v.value.object;
+    try testing.expectEqual(@as(i64, 10), root.get("min_reader").?.integer);
+    try testing.expect(root.get("future_top") != null);
+    const t = root.get("tracks").?.array.items[0].object;
+    try testing.expectEqualStrings("Keys 2", t.get("name").?.string);
+    try testing.expectEqual(@as(f64, 1.25), t.get("future_field").?.float);
+    const c = t.get("clips").?.array.items[0].object;
+    try testing.expectEqualStrings("future_curve", c.get("fade_shape").?.string);
+    try testing.expectEqual(@as(i64, 7680), c.get("start").?.integer); // the move is kept
+    try testing.expectEqual(@as(i64, 7), c.get("warp").?.object.get("future_warp").?.integer);
+    const ds = t.get("devices").?.array.items;
+    try testing.expect(ds[0].object.get("bypass").?.bool);
+    const d = ds[1].object;
+    try testing.expectEqualStrings("future_dev", d.get("kind").?.string);
+    try testing.expectEqualStrings("teal", d.get("future_dev").?.object.get("colour").?.string);
+    try testing.expectEqual(@as(f64, 0.5), d.get("fx").?.array.items[0].float);
+    try testing.expect(d.get("eq") == null); // nothing of the stand-in this build plays
+
+    // and again: load + save is stable
+    var p2 = try fromJson(gpa, text);
+    defer p2.deinit(gpa);
+    try testing.expect(p2.isForeign(8) and p2.isForeign(6));
+    const text2 = try toJson(gpa, &p2);
+    defer gpa.free(text2);
+    try testing.expectEqualStrings(text, text2);
+}
+
+test "R32: document keys a build does not know travel as \"loro\" and are decoded by a build that does" {
+    const gpa = testing.allocator;
+    // a project saved by an older build in a session: the track carries a key it did not know
+    // (`zzz_new`) and one it did (`gain_db`); a device of an unknown kind carries all its keys
+    var p = try fromJson(gpa,
+        \\{"format":"3daw-project","version":10,"min_reader":10,
+        \\ "tracks":[{"id":5,"loro":{"gain_db":-3.0,"zzz_new":4},
+        \\   "devices":[{"id":8,"kind":"eq","loro":{"kind":"future_dev","fx0":0.5}}]}]}
+    );
+    defer p.deinit(gpa);
+    try testing.expectEqual(@as(f32, -3), p.tracks.items[0].gain_db); // decoded by this build
+    try testing.expect(p.isForeign(8));
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    const v = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+    defer v.deinit();
+    const t = v.value.object.get("tracks").?.array.items[0].object;
+    const tl = t.get("loro").?.object;
+    try testing.expect(tl.get("zzz_new") != null);
+    try testing.expect(tl.get("gain_db") == null); // known now: in the typed fields only
+    const dl = t.get("devices").?.array.items[0].object.get("loro").?.object;
+    try testing.expectEqualStrings("future_dev", dl.get("kind").?.string);
 }
 
 test "json round trip" {

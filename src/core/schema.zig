@@ -44,7 +44,7 @@ pub const Lookup = std.StringHashMapUnmanaged(Value);
 pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad, transient, locator };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
-pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "locators", "next_id", "revision" };
+pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "locators", "next_id", "revision", "compat" };
 pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
@@ -222,18 +222,46 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
             p.* = @floatCast(v.float);
         },
         .@"enum" => if (v == .str) {
-            p.* = std.meta.stringToEnum(F, v.str) orelse p.*;
+            if (std.meta.stringToEnum(F, v.str)) |e| p.* = e else unknown.hit(v.str);
         },
         .optional => |o| switch (v) {
             .nul => p.* = null,
             .str => if (@typeInfo(o.child) == .@"enum") {
-                if (std.meta.stringToEnum(o.child, v.str)) |e| p.* = e;
+                if (std.meta.stringToEnum(o.child, v.str)) |e| p.* = e else unknown.hit(v.str);
             },
             else => {},
         },
         else => {},
     }
 }
+
+/// R32: enum values `decode` did not know since the last `reset` (a newer 3DAW's device kind,
+/// warp mode, …). The field keeps its default; `materialize` turns the entity into a
+/// placeholder. Per thread, so concurrent materializes never mix.
+pub const unknown = struct {
+    threadlocal var hits: u32 = 0;
+    threadlocal var first: [48]u8 = undefined;
+    threadlocal var first_len: usize = 0;
+
+    pub fn reset() void {
+        hits = 0;
+        first_len = 0;
+    }
+    fn hit(s: []const u8) void {
+        if (hits == 0) {
+            first_len = @min(s.len, first.len);
+            @memcpy(first[0..first_len], s[0..first_len]);
+        }
+        hits += 1;
+    }
+    pub fn count() u32 {
+        return hits;
+    }
+    /// The first unknown value (valid until the next `reset`).
+    pub fn what() []const u8 {
+        return first[0..first_len];
+    }
+};
 
 // ---------------------------------------------------------------- op batch writer
 
@@ -369,8 +397,9 @@ pub const Dump = struct {
                     d.project = m;
                 } else {
                     const colon = std.mem.indexOfScalar(u8, name, ':') orelse return error.Corrupt;
-                    const kind = std.meta.stringToEnum(Kind, name[0..colon]) orelse return error.Corrupt;
-                    try d.ents[@intFromEnum(kind)].append(a, .{ .key = name[colon + 1 ..], .f = m });
+                    // a kind this build does not know stays in the document untouched (R32)
+                    if (std.meta.stringToEnum(Kind, name[0..colon])) |kind|
+                        try d.ents[@intFromEnum(kind)].append(a, .{ .key = name[colon + 1 ..], .f = m });
                 }
             },
             'L' => {
@@ -398,6 +427,9 @@ pub const Side = struct {
     media: std.ArrayList(MediaInfo) = .empty,
     blobs: std.ArrayList(BlobInfo) = .empty,
     hidden_lanes: std.ArrayList(HiddenLane) = .empty,
+    /// R32: this build's document keys; with it, `materialize` also keeps every key it does not
+    /// know in `Project.compat.flat` (so a save never drops a newer build's fields).
+    known: ?*const Known = null,
 
     pub fn deinit(x: *Side, gpa: Allocator) void {
         x.media.deinit(gpa);
@@ -559,6 +591,7 @@ pub fn materialize(gpa: Allocator, d: *const Dump, side: ?*Side) !P.Project {
     try materializeScenes(gpa, a, d, &p);
     try materializeLocators(gpa, d, &p);
     try materializeLinks(gpa, a, d, &p, &tracks);
+    try scanCompat(gpa, d, &p, if (side) |sd| sd.known else null);
     if (side) |sd| for (d.ents[@intFromEnum(Kind.blob)].items) |*e| {
         if (!alive(&e.f) or e.key.len != 32) continue;
         var key: [16]u8 = undefined;
@@ -1206,6 +1239,197 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.transients.items) |*x| try canonFields(a, &out, " transient", x.id, try fieldsOf(a, P.Transient, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
+}
+
+// ---------------------------------------------------------------- R32: what a newer build wrote
+
+/// The document keys this build reads and writes, per kind (patterns, digit runs as `#`), from
+/// the same reflection as `rules`. Build once per session (`init`), then read-only.
+pub const Known = struct {
+    arena: std.heap.ArenaAllocator,
+    set: std.StringHashMapUnmanaged(void) = .empty,
+
+    pub fn init(gpa: Allocator) !Known {
+        var k: Known = .{ .arena = .init(gpa) };
+        errdefer k.arena.deinit();
+        const a = k.arena.allocator();
+        const blob = try rules(gpa);
+        defer gpa.free(blob);
+        var r: Reader = .{ .b = blob };
+        const nk = try r.int(u32);
+        for (0..nk) |_| {
+            const kind = try r.str();
+            try k.set.put(a, try std.fmt.allocPrint(a, "{s}\x1fdel", .{kind}), {});
+            const n = try r.int(u32);
+            for (0..n) |_| {
+                const key = try r.str();
+                try k.set.put(a, try std.fmt.allocPrint(a, "{s}\x1f{s}", .{ kind, key }), {});
+                switch (try r.byte()) { // skip the payload (`rules` wire format)
+                    1, 7, 8 => {},
+                    2 => _ = try r.take(16),
+                    3 => _ = try r.take(17),
+                    4, 6 => {
+                        _ = try r.byte();
+                        const m = try r.int(u32);
+                        for (0..m) |_| _ = try r.str();
+                    },
+                    5, 9 => _ = try r.take(4),
+                    else => return error.Corrupt,
+                }
+            }
+        }
+        return k;
+    }
+
+    pub fn deinit(k: *Known) void {
+        k.arena.deinit();
+    }
+
+    pub fn knows(k: *const Known, kind: []const u8, key: []const u8) bool {
+        var buf: [160]u8 = undefined;
+        if (kind.len + 1 + key.len > buf.len) return false;
+        @memcpy(buf[0..kind.len], kind);
+        buf[kind.len] = 0x1f;
+        var n = kind.len + 1;
+        var in_digits = false;
+        for (key) |ch| {
+            if (std.ascii.isDigit(ch)) {
+                if (!in_digits) {
+                    buf[n] = '#';
+                    n += 1;
+                }
+                in_digits = true;
+            } else {
+                buf[n] = ch;
+                n += 1;
+                in_digits = false;
+            }
+        }
+        return k.set.contains(buf[0..n]);
+    }
+};
+
+fn lessStr(_: void, x: []const u8, y: []const u8) bool {
+    return std.mem.lessThan(u8, x, y);
+}
+
+/// Flat document fields as one JSON object (sorted keys; bytes as `{"$b": base64}`), keeping
+/// only keys `known` does not know for `kind` when given. Null when nothing is kept.
+pub fn flatJson(a: Allocator, f: *const Lookup, known: ?*const Known, kind: []const u8) Allocator.Error!?[]const u8 {
+    return flatJsonW(a, f, known, kind) catch |e| switch (e) {
+        error.WriteFailed => error.OutOfMemory,
+        else => |x| x,
+    };
+}
+
+fn flatJsonW(a: Allocator, f: *const Lookup, known: ?*const Known, kind: []const u8) !?[]const u8 {
+    var keys: std.ArrayList([]const u8) = .empty;
+    var it = f.iterator();
+    while (it.next()) |e| {
+        if (known) |k| if (k.knows(kind, e.key_ptr.*)) continue;
+        try keys.append(a, e.key_ptr.*);
+    }
+    if (keys.items.len == 0) return null;
+    std.mem.sort([]const u8, keys.items, {}, lessStr);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var w: std.json.Stringify = .{ .writer = &out.writer };
+    try w.beginObject();
+    for (keys.items) |key| {
+        try w.objectField(key);
+        switch (f.get(key).?) {
+            .nul => try w.write(null),
+            .boolean => |b| try w.write(b),
+            .int => |i| try w.write(i),
+            .float => |x| if (std.math.isFinite(x)) try w.write(x) else try w.write(null),
+            .str => |s| try w.write(s),
+            .bytes => |b| {
+                const enc = std.base64.standard.Encoder;
+                const buf = try a.alloc(u8, enc.calcSize(b.len));
+                try w.beginObject();
+                try w.objectField("$b");
+                try w.write(enc.encode(buf, b));
+                try w.endObject();
+            },
+        }
+    }
+    try w.endObject();
+    return out.written();
+}
+
+/// The inverse of `flatJson` (unreadable values are skipped).
+pub fn flatFromJson(a: Allocator, obj: std.json.ObjectMap) !Lookup {
+    var m: Lookup = .empty;
+    var it = obj.iterator();
+    while (it.next()) |e| {
+        const v: Value = switch (e.value_ptr.*) {
+            .null => .nul,
+            .bool => |b| .{ .boolean = b },
+            .integer => |i| .{ .int = i },
+            .float => |x| .{ .float = x },
+            .number_string => |s| if (std.fmt.parseInt(i64, s, 10)) |i| Value{ .int = i } else |_| Value{ .float = std.fmt.parseFloat(f64, s) catch continue },
+            .string => |s| .{ .str = s },
+            .object => |o| blk: {
+                const b = o.get("$b") orelse continue;
+                if (b != .string) continue;
+                const dec = std.base64.standard.Decoder;
+                const n = dec.calcSizeForSlice(b.string) catch continue;
+                const buf = try a.alloc(u8, n);
+                dec.decode(buf, b.string) catch continue;
+                break :blk .{ .bytes = buf };
+            },
+            else => continue,
+        };
+        try m.put(a, e.key_ptr.*, v);
+    }
+    return m;
+}
+
+/// The kinds that can be a "needs a newer 3DAW" placeholder, with how they decode.
+pub const placeholder_kinds = .{
+    .{ Kind.track, P.Track, track_skip },
+    .{ Kind.clip, P.Clip, entity_skip },
+    .{ Kind.device, P.Device, entity_skip },
+    .{ Kind.midi_clip, P.MidiClip, entity_skip },
+};
+
+/// After a rebuild: entities holding a value this build does not know become placeholders, and
+/// (with `known`) every unknown key is kept, so nothing a newer build wrote is lost on save.
+fn scanCompat(gpa: Allocator, d: *const Dump, p: *P.Project, known: ?*const Known) !void {
+    var c: ?*P.Compat = null;
+    errdefer if (c) |x| x.release();
+    inline for (placeholder_kinds) |spec| for (d.ents[@intFromEnum(spec[0])].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        unknown.reset();
+        var tmp = std.mem.zeroInit(spec[1], .{});
+        decode(spec[1], &tmp, "", spec[2], &e.f);
+        if (unknown.count() == 0) continue;
+        if (c == null) c = try P.Compat.create(gpa);
+        const ca = c.?.alloc();
+        try c.?.foreign.put(ca, id, try ca.dupe(u8, unknown.what()));
+        if (try flatJson(ca, &e.f, null, "")) |j| try c.?.flat.put(ca, id, j);
+    };
+    unknown.reset();
+    if (known) |k| {
+        var pscratch: std.heap.ArenaAllocator = .init(gpa);
+        defer pscratch.deinit();
+        if (try flatJson(pscratch.allocator(), &d.project, k, "project")) |j| {
+            if (c == null) c = try P.Compat.create(gpa);
+            try c.?.flat.put(c.?.alloc(), P.none, try c.?.alloc().dupe(u8, j));
+        }
+        inline for (std.meta.fields(Kind)) |kf| for (d.ents[kf.value].items) |*e| {
+            if (!alive(&e.f)) continue;
+            const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+            if (c) |cc| if (cc.foreign.contains(id)) continue;
+            var scratch: std.heap.ArenaAllocator = .init(gpa);
+            defer scratch.deinit();
+            if (try flatJson(scratch.allocator(), &e.f, k, kf.name)) |j| {
+                if (c == null) c = try P.Compat.create(gpa);
+                try c.?.flat.put(c.?.alloc(), id, try c.?.alloc().dupe(u8, j));
+            }
+        };
+    }
+    p.compat = c;
 }
 
 // ---------------------------------------------------------------- validation rules for libcollab

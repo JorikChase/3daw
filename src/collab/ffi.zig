@@ -8,6 +8,12 @@ pub const E_LORO: i64 = -5;
 pub const E_REJECTED: i64 = -10;
 pub const E_TIMEOUT: i64 = -11;
 pub const E_IO: i64 = -12;
+pub const E_PEER_OLD: i64 = -13;
+pub const E_INCOMPATIBLE: i64 = -14;
+/// Refusal kinds (`c3d_refusals`).
+pub const R_PRE_HANDSHAKE: u8 = 1;
+pub const R_PEER_OLDER: u8 = 2;
+pub const R_PEER_NEWER: u8 = 3;
 
 pub extern fn c3d_open(mode: u32, secret_key: ?[*]const u8, blob_dir: [*:0]const u8) ?*Handle;
 pub extern fn c3d_close(s: *Handle) void;
@@ -65,3 +71,14 @@ pub extern fn c3d_link_state(s: *Handle, out_reconnects: ?*u64) i64;
 pub extern fn c3d_pending_ops(s: *Handle) i64;
 pub extern fn c3d_blob_local(s: *Handle, hash: *const [32]u8, out: *[2]u64) i64;
 pub extern fn c3d_dump_extra(s: *Handle, out: *[*]u8, out_len: *usize) i64;
+
+// R32 versions (docs/SPEC.md §9 "Compatibility")
+pub extern fn c3d_set_caps(s: *Handle, version: [*:0]const u8, build: [*:0]const u8) i64;
+pub extern fn c3d_declare(s: *Handle) i64;
+pub extern fn c3d_schema_id(s: *Handle, out: *[32]u8) i64;
+pub extern fn c3d_peer_caps(s: *Handle, out: *[*]u8, out_len: *usize) i64;
+pub extern fn c3d_refusals(s: *Handle, out: *[*]u8, out_len: *usize) i64;
+pub extern fn c3d_extend_rules(s: *Handle, p: [*]const u8, len: usize) i64;
+pub extern fn c3d_raw_get(s: *Handle, map: [*:0]const u8, key: [*:0]const u8, out: *[*]u8, out_len: *usize) i64;
+pub extern fn c3d_raw_list(s: *Handle, name: [*:0]const u8, out: *[*]u8, out_len: *usize) i64;
+pub extern fn c3d_test_compat(s: *Handle, proto_min: u16, proto_max: u16, epoch: u16, legacy: u32) i64;
