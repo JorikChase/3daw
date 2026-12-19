@@ -584,6 +584,7 @@ pub fn ensureMain(p: *Project, gpa: std.mem.Allocator) !Id {
 /// D178: a new set starts with empty lanes, as Live's default set does: two MIDI tracks and two
 /// audio tracks, named and numbered as Live names them (the number counts the ordinary tracks,
 /// F3), nothing on them. Main comes from `ensureMain`. No factory samples.
+/// D189: and 8 empty scenes, so the Session view has slots to fill, as in Live.
 pub fn addStarterTracks(p: *Project, gpa: std.mem.Allocator) !void {
     const tracks = [_]struct { name: []const u8, kind: TrackKind, color: u32 }{
         .{ .name = "1 MIDI", .kind = .midi, .color = 0x9b7bff },
@@ -592,9 +593,13 @@ pub fn addStarterTracks(p: *Project, gpa: std.mem.Allocator) !void {
         .{ .name = "4 Audio", .kind = .audio, .color = 0x4cc2d6 },
     };
     for (tracks) |t| _ = try p.apply(gpa, .{ .add_track = .{ .name = Name.from(t.name), .color = t.color, .kind = t.kind } });
+    for (0..starter_scenes) |_| _ = try p.apply(gpa, .{ .add_scene = .{} });
 }
 
-test "D178 a new set: two empty MIDI tracks and two empty audio tracks, Live's names, then Main" {
+/// D189: scenes in a new set (Live's default set has 8).
+pub const starter_scenes = 8;
+
+test "D178 / D189 a new set: two empty MIDI tracks and two empty audio tracks, Live's names, then Main; 8 empty scenes" {
     const gpa = std.testing.allocator;
     var p: Project = .{};
     defer p.deinit(gpa);
@@ -610,6 +615,10 @@ test "D178 a new set: two empty MIDI tracks and two empty audio tracks, Live's n
     };
     try std.testing.expectEqual(@as(usize, 4), n);
     try std.testing.expect(mainIndex(&p) != null);
+    // D189: 8 empty scenes, numbered 1..8
+    try std.testing.expectEqual(@as(usize, 8), p.scenes.items.len);
+    try std.testing.expectEqualStrings("1", p.scenes.items[0].name.slice());
+    try std.testing.expectEqualStrings("8", p.scenes.items[7].name.slice());
 }
 
 /// Sends per track (Live allows 12 returns).

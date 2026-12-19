@@ -505,6 +505,8 @@ fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
             .new, .save_copy, .export_als => app.say(.info, "New, Save a Copy and Export .als are in the desktop app (the browser keeps one working copy)", .{}),
         },
         .missing_media => |x| return missingRequest(x),
+        .drag_peek => {}, // D188: the outline shows one bar and the name (no files to read here)
+        .slot_drop => app.say(.info, "Dropping a sample on a Session slot is in the desktop app for now", .{}),
         .recovery => app.view.dialog = .none, // the page restores the last project itself (D119)
         .pattern_file => |x| return patternFile(x),
         .browser_add_folder => app.say(.info, "Places folders need the desktop app (the browser cannot index a folder); drop files or use Open folder…", .{}),

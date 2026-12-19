@@ -13,7 +13,8 @@
 //! - scene ▶:              launch the scene's row;  track ■ (under the grid): stop the track
 //! - header:               global quantisation, capture to the arrangement, back to arrangement
 //! Keys (with the session focused): ⏎ launches the selected clip, ⌫ deletes it, ⌘D duplicates
-//! the selected clip's scene.
+//! the selected clip's scene, ⌘I inserts a scene below it, ⇧⌘M inserts a one-bar MIDI clip in
+//! an empty slot of a MIDI track (Live's keys).
 const std = @import("std");
 const core = @import("core");
 const T = @import("types.zig");
@@ -48,6 +49,8 @@ pub const State = struct {
     sel_slot: u32 = std.math.maxInt(u32),
     /// Keys go to the session (the last pointer press was in it).
     focus: bool = false,
+    /// ⇧⌘M / a browser drop just made the selected slot's clip: select it when it is drawn.
+    pending_sel: bool = false,
     /// First scene row shown.
     scroll: f32 = 0,
     // grid geometry of the last frame (drop targets)
@@ -157,6 +160,16 @@ pub fn draw_(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect
         v.node(.{ .sess_ctl = @intFromEnum(Ctl.back) }, br, body);
     }
 
+    if (st.pending_sel and st.sel_slot != std.math.maxInt(u32)) { // ⇧⌘M: the new clip is selected
+        const s = unpack(st.sel_slot);
+        if (s.track < p.tracks.items.len and s.scene < p.scenes.items.len) {
+            const id = S.slotClipId(p, s.track, p.scenes.items[s.scene].id);
+            if (id != none) {
+                st.sel = id;
+                st.pending_sel = false;
+            }
+        } else st.pending_sel = false;
+    }
     // ---- grid
     const insp = if (st.sel != 0 and S.slotOf(p, st.sel) != null) insp_h else 0;
     const grid = Rect{ .x = body.x, .y = bar.y + bar_h, .w = body.w, .h = @max(0, body.h - bar_h - insp) };
@@ -495,6 +508,33 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
                 .midi => v.edit(.{ .remove_midi_clip = .{ .clip = sel } }, 0),
             }
             v.sess.sel = 0;
+            return true;
+        },
+        // Live: ⌘I inserts a scene below the selected one (no selection: at the end)
+        .i => if (mods.cmd and !mods.shift and !mods.alt) {
+            const s = unpack(v.sess.sel_slot);
+            const at_row: ?u32 = if (v.sess.sel_slot != std.math.maxInt(u32) and s.scene < p.scenes.items.len) @intCast(s.scene + 1) else null;
+            v.edit(.{ .add_scene = .{ .index = at_row } }, 0);
+            if (at_row) |r| if (s.track < p.tracks.items.len) {
+                v.sess.sel_slot = pack(s.track, r); // the new scene's slot, as Live selects it
+                v.sess.sel = 0;
+            };
+            return true;
+        },
+        // Live: ⇧⌘M inserts an empty one-bar MIDI clip in the selected slot of a MIDI track
+        .m => if (mods.cmd and mods.shift and !mods.alt) {
+            if (v.sess.sel_slot == std.math.maxInt(u32)) return true;
+            const s = unpack(v.sess.sel_slot);
+            if (s.track >= p.tracks.items.len or s.scene >= p.scenes.items.len) return true;
+            const tr = &p.tracks.items[s.track];
+            const scene = p.scenes.items[s.scene].id;
+            if (tr.kind != .midi) {
+                @import("areas_view.zig").say(v, "Insert MIDI Clip: select a slot on a MIDI track", .{});
+                return true;
+            }
+            if (S.slotClipId(p, s.track, scene) != none) return true; // taken: Live does nothing
+            v.edit(.{ .add_session_clip = .{ .track = tr.id, .scene = scene, .length = tpq * @as(core.Tick, p.beats_per_bar) } }, 0); // one bar
+            v.sess.pending_sel = true; // select it once it exists (next frame)
             return true;
         },
         .d => if (mods.cmd) {

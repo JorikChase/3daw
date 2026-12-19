@@ -57,6 +57,9 @@ pub const Kind = enum(u8) {
     session_rec,
     loop_start,
     loop_len,
+    // Live's view buttons at the right end of the control bar
+    view_arr,
+    view_sess,
     // locators
     locator,
     loc_set,
@@ -139,6 +142,8 @@ pub const BarRects = struct {
     loop: Rect,
     punch_out: Rect,
     loop_len: Rect,
+    view_arr: Rect,
+    view_sess: Rect,
 };
 
 /// Left to right as in Live. Each control has a priority; on a narrow window the lowest go first
@@ -172,7 +177,10 @@ const specs = [_]Spec{
     .{ .f = "punch_in", .w = 18, .gap = 2, .prio = 2, .group = 3 },
     .{ .f = "loop", .w = 22, .gap = 2, .prio = 1, .group = 3 },
     .{ .f = "punch_out", .w = 18, .gap = 2, .prio = 2, .group = 3 },
-    .{ .f = "loop_len", .w = 62, .gap = 0, .prio = 5, .group = 3 },
+    .{ .f = "loop_len", .w = 62, .gap = 10, .prio = 5, .group = 3 },
+    // Live: the Arrangement / Session view buttons at the right end (they always stay)
+    .{ .f = "view_arr", .w = 22, .gap = 1, .prio = 1, .group = 3 },
+    .{ .f = "view_sess", .w = 22, .gap = 0, .prio = 1, .group = 3 },
 };
 const group_gap: f32 = 14;
 
@@ -432,6 +440,26 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     nodeIf(v, .punch_out_toggle, R.punch_out, R.punch_out);
     field(v, e, R.loop_len, bbsText(&buf, s.loop_end - s.loop_start, p.beats_per_bar, true), false, R.loop_len);
     hit(v, .loop_len, 0, 0, R.loop_len, R.loop_len);
+    // view buttons: the lit one is the view the main area shows
+    if (av.mainView(v)) |mv| {
+        const arr_on = mv == .arrangement;
+        v.button(e, R.view_arr, "", arr_on, t.accent, R.view_arr);
+        viewGlyph(e, R.view_arr, false, if (arr_on) vw.inkOn(t, t.accent) else t.text_secondary, R.view_arr);
+        hit(v, .view_arr, 0, 0, R.view_arr, R.view_arr);
+        v.button(e, R.view_sess, "", !arr_on, t.accent, R.view_sess);
+        viewGlyph(e, R.view_sess, true, if (!arr_on) vw.inkOn(t, t.accent) else t.text_secondary, R.view_sess);
+        hit(v, .view_sess, 0, 0, R.view_sess, R.view_sess);
+    }
+}
+
+/// Live's view buttons: Session = three columns, Arrangement = three rows.
+fn viewGlyph(e: *draw.Emitter, r: Rect, session: bool, col: tk.Rgba, clip: Rect) void {
+    for (0..3) |k| {
+        const f: f32 = @floatFromInt(k);
+        if (session) {
+            e.rect(.{ .x = r.x + 6 + f * 4, .y = r.y + 5, .w = 2, .h = r.h - 10 }, col, 0, clip);
+        } else e.rect(.{ .x = r.x + 5, .y = r.y + 6 + f * 3.5, .w = r.w - 10, .h = 2 }, col, 0, clip);
+    }
 }
 
 fn nudgeGlyph(e: *draw.Emitter, r: Rect, up: bool, col: tk.Rgba, clip: Rect) void {
@@ -890,6 +918,8 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, 
         },
         .overdub => v.req(.{ .transport = .{ .overdub = null } }),
         .back_to_arr => v.req(.{ .session = .back_to_arrangement }),
+        .view_arr => _ = av.showMainView(v, .arrangement),
+        .view_sess => _ = av.showMainView(v, .session),
         .session_rec => sessionRecord(v, p),
         .loop_start, .loop_len => {
             if (clicks >= 2 and h.kind == .loop_len) return v.req(.{ .transport = .{ .set_loop = .{ .start = v.status.loop_start, .end = v.status.loop_start + tpq * @as(Tick, p.beats_per_bar) * 4 } } });
@@ -1080,6 +1110,8 @@ const names = std.EnumArray(Kind, []const u8).init(.{
     .session_rec = "Session Record",
     .loop_start = "Loop start",
     .loop_len = "Loop length",
+    .view_arr = "Arrangement View",
+    .view_sess = "Session View",
     .locator = "Locator",
     .loc_set = "Set locator",
     .loc_prev = "Previous locator",
@@ -1126,7 +1158,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             else => "transport",
         };
         const toggle = switch (h.kind) {
-            .link, .metronome, .follow, .overdub, .key_badge, .monitor, .ret_prepost, .nudge_down, .nudge_up, .back_to_arr => true,
+            .link, .metronome, .follow, .overdub, .key_badge, .monitor, .ret_prepost, .nudge_down, .nudge_up, .back_to_arr, .view_arr, .view_sess => true,
             else => false,
         };
         const checked: bool = switch (h.kind) {
@@ -1140,6 +1172,8 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
                 if (m.sess.on) break true;
             } else false,
             .key_badge => v.pr.mode != .off,
+            .view_arr => av.mainView(v) == .arrangement,
+            .view_sess => av.mainView(v) == .session,
             .monitor => if (p.trackIndex(h.id)) |i| @intFromEnum(p.tracks.items[i].monitor) == h.k else false,
             .ret_prepost => retPre(p, h.id),
             else => false,

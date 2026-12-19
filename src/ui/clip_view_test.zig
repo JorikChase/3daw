@@ -274,13 +274,26 @@ test "clip view: transients — detected ones show, insert / move / delete are p
     var on_it = false;
     for (ms) |m| on_it = on_it or m.frame == 60_000;
     try testing.expect(on_it);
-    // ⌘I at the pointer inserts one too (Live's Insert Transient)
+    // ⇧⌘I at the pointer inserts one too (Live's Insert Transient)
     try f.frame();
     const before = f.p.tracks.items[0].transients.items.len;
     f.v.pointer = .{ f.xOf(70_000), G.body.y + 10 };
+    try f.v.inject(.{ .key = .{ .key = .i, .mods = .{ .cmd = true, .shift = true } } });
+    try f.frame();
+    try testing.expectEqual(before + 1, f.p.tracks.items[0].transients.items.len);
+    // ⌘I is Live's Insert Warp Marker: a marker under the pointer, no transient
+    const ms0 = try f.markers(f.a);
+    const n0 = ms0.len;
+    f.gpa.free(ms0);
+    f.v.cv.sel_det = null;
+    f.v.cv.sel_user = null;
+    f.v.pointer = .{ f.xOf(90_000), G.body.y + 10 };
     try f.v.inject(.{ .key = .{ .key = .i, .mods = .{ .cmd = true } } });
     try f.frame();
     try testing.expectEqual(before + 1, f.p.tracks.items[0].transients.items.len);
+    const ms1 = try f.markers(f.a);
+    defer f.gpa.free(ms1);
+    try testing.expectEqual(n0 + 1, ms1.len);
 }
 
 test "clip view: the clip gain envelope is drawn on the waveform — click adds, drag moves, double-click removes" {
@@ -419,7 +432,7 @@ test "clip view: Seg. BPM drag rescales the markers' beats; Transpose / Detune b
     try testing.expectEqual(ctx_menu.Panel.sample, f.v.ctx.panel);
     var labels: usize = 0;
     for (f.v.ctx.items[0..f.v.ctx.n]) |it| {
-        if (std.mem.eql(u8, it.text(), "Warp From Here") or std.mem.eql(u8, it.text(), "Insert Transient")) labels += 1;
+        if (std.mem.eql(u8, it.text(), "Warp From Here") or std.mem.startsWith(u8, it.text(), "Insert Transient")) labels += 1;
     }
     try testing.expectEqual(@as(usize, 2), labels);
 }

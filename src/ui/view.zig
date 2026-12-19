@@ -69,6 +69,7 @@ pub const history_ui = @import("history_ui.zig");
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
 pub const session_ui = @import("session_ui.zig");
+pub const drop_ui = @import("drop_ui.zig");
 pub const autoedit = @import("autoedit_ui.zig");
 pub const aero = @import("aero_ui.zig");
 pub const magic = @import("magic_ui.zig");
@@ -365,6 +366,8 @@ pub const Target = union(enum) {
     help_button,
     /// D177 J2: the top bar's File menu button.
     file_button,
+    /// D177 J2: the Edit menu button (edit_menu_ui).
+    edit_button,
     guide_btn: u8,
     guide_card,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
@@ -552,12 +555,12 @@ pub const transport_full_w: f32 = 1180;
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
     if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
-        const x0 = L.top.x + L.lead + 8 + @import("file_menu_ui.zig").button_w + 6; // after File (D177 J2)
+        const x0 = L.top.x + L.lead + 8 + @import("file_menu_ui.zig").button_w + 4 + @import("edit_menu_ui.zig").button_w + 6; // after File and Edit (D177 J2)
         const right = L.top.x + L.top.w;
         return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
     }
-    const fr = @import("file_menu_ui.zig").rect(L);
-    const x0 = @max(L.top.x + transportEnd(L.top.w) + 140, fr.x + fr.w + 6); // after File (D177 J2)
+    const fr = @import("edit_menu_ui.zig").rect(L);
+    const x0 = @max(L.top.x + transportEnd(L.top.w) + 140, fr.x + fr.w + 6); // after File and Edit (D177 J2)
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
 
@@ -1259,6 +1262,8 @@ pub const View = struct {
     ae: autoedit.State = .{},
     /// D75 Session view.
     sess: session_ui.State = .{},
+    /// D188: the dragged browser sample's length and waveform (drop_ui).
+    drop: drop_ui.State = .{},
 
     pub const max_instances = 400_000;
     pub const max_plot = 1 << 18;
@@ -1831,6 +1836,15 @@ pub const View = struct {
         switch (ev) {
             .key => |e| {
                 v.pal_eat_space = false;
+                // D188: Esc cancels a browser drag in flight (nothing lands, no new track)
+                if (e.key == .escape and v.drag == .browser_item) {
+                    v.drag = .none;
+                    v.pressed = .none;
+                    return;
+                }
+                // D190: Esc leaves a guide unless its step uses Esc (then that Esc comes first)
+                const guide_esc = v.guide.active and e.key == .escape and !e.mods.cmd and !e.mods.shift and !e.mods.alt and !e.mods.ctrl;
+                const step_esc = guide_esc and guide_ui.stepTakesEsc(v);
                 if (v.guide.active) guide_ui.observeKey(v, e.key, e.mods); // D166: a step's key chord
                 // ⌘? shortcuts overlay: Esc / ⌘? close it; any other key closes it and goes on
                 if (v.help.open) {
@@ -1859,6 +1873,7 @@ pub const View = struct {
                 }
                 if (v.pal.open) return palette.key(v, p, e.key, e.mods);
                 if (v.dialog != .none) return presence.dialogKey(v, e.key, e.mods);
+                if (guide_esc and guide_ui.escape(v, step_esc)) return;
                 if (e.key == .escape and v.follow != null) { // Esc stops "follow" first
                     v.follow = null;
                     return;
@@ -2234,6 +2249,7 @@ pub const View = struct {
             .overlay_backdrop, .palette, .palette_field, .palette_item, .palette_chip, .palette_orb => palette.pointerDown(v, target, x, y),
             .help_button => guide_ui.pressButton(v), // D166
             .file_button => @import("file_menu_ui.zig").press(v), // D177 J2
+            .edit_button => @import("edit_menu_ui.zig").press(v), // D177 J2: Edit
             .guide_btn => |k| guide_ui.button(v, k),
             .guide_card => {},
             .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
@@ -2621,6 +2637,13 @@ pub const View = struct {
         }
     }
 
+    /// A menu entry that does what its shortcut does (Edit ▸ Undo = ⌘Z …): the chord goes to
+    /// the focused panel as a key press would, after the menu has closed.
+    pub fn menuChord(v: *View, key: T.Key, mods: T.Mods) void {
+        const p = v.project orelse return;
+        v.keyDown(p, key, mods);
+    }
+
     pub fn addAudioTrack(v: *View, p: *const core.Project) void {
         v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
     }
@@ -2735,6 +2758,7 @@ pub const View = struct {
             arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
             stretch_ui.emit(v, &e, L, p); // D118 Shift-drag stretch preview
             seldrag.emit(v, &e, L, p); // where dragged material lands (⌥: a copy)
+            drop_ui.emit(v, &e, L, p); // D188: where a dragged browser sample lands
             trackorg.emit(v, &e, L, p, true); // D121 drop line / group outline
             arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
@@ -3575,6 +3599,7 @@ pub const View = struct {
         try devtools.report.writeTree(v, w, &first, filter); // D157
         try help_ui.writeTree(v, w, &first, filter);
         try guide_ui.writeTree(@constCast(v), w, &first, filter); // D166
+        try drop_ui.writeTree(v, w, &first, filter); // D188 drag preview
         try edit_ui.writeGainTree(v, w, &first, filter); // R20
         try clip_view.writeTree(v, w, &first, filter); // Clip View editor handles
         try clip_view_midi.writeTree(v, w, &first, filter); // MIDI Clip View loop bar handles

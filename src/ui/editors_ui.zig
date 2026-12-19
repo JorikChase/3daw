@@ -850,6 +850,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8) void
 pub fn pointerDrag(v: *View, x: f32, y: f32) void {
     switch (v.drag) {
         .browser_item => |*d| if (@abs(x - d.x0) + @abs(y - d.y0) > 4) {
+            if (!d.dragging) @import("drop_ui.zig").begin(v, d.idx); // D188: length + waveform
             d.dragging = true;
         },
         .overview_seek => overviewSeek(v, x),
@@ -861,12 +862,7 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) vo
     switch (v.drag) {
         .browser_item => |d| {
             if (!d.dragging) return;
-            const b = &v.ws.browser;
-            if (d.idx >= b.items.items.len) return;
-            if (!L.arr.contains(x, y) or x < L.lanes.x or x >= L.lanes.x + L.lanes.w) return; // not on the headers (either side, D117)
-            const it = b.items.items[d.idx];
-            const ti = v.trackAtY(L, p, y);
-            v.req(.{ .palette_drop = .{ .section = it.section, .key = it.key, .track = if (ti) |k| p.tracks.items[k].id else null, .at = @max(0, v.snap(v.xToTick(L, x), .{})) } });
+            @import("drop_ui.zig").release(v, L, p, d.idx, x, y); // D188: lanes, the new lane, Session slots
         },
         else => {},
     }

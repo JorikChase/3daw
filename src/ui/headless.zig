@@ -42,6 +42,8 @@ test {
     _ = @import("patlib_test.zig"); // D94 pattern library list
     _ = @import("takes_auto_test.zig");
     _ = @import("session_test.zig");
+    _ = @import("click_fixes_test.zig"); // click-through fixes, D188–D190
+    _ = @import("edit_menu_ui.zig"); // D177 J2 Edit menu
     _ = @import("live_workflow_test.zig");
     _ = @import("clip_view_test.zig"); // Clip View: boxes + sample editor
     _ = @import("clip_view_midi_test.zig"); // MIDI Clip View: boxes + the embedded piano roll
