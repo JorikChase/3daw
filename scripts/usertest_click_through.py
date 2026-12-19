@@ -501,6 +501,8 @@ def w1_d178(S):
         m.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "ct", "version": "0"}})
         names = [(t["name"], t["kind"]) for t in m.call("project_get")["tracks"]]
         S.check("new set (audio on)", "D178.starter_lanes", names[:4] == [("1 MIDI", "midi"), ("2 MIDI", "midi"), ("3 Audio", "audio"), ("4 Audio", "audio")], names)
+        nsc = len(m.call("project_get")["scenes"])
+        S.check("new set (audio on)", "D189.eight_scenes", nsc == 8, f"{nsc} empty scenes in a new set (Live's has 8)")
         m.shot(os.path.join(S.out, "shots", f"{S.mode}-W1-00-d178-new-set.png"))
     finally:
         p.send_signal(signal.SIGINT)
@@ -980,10 +982,7 @@ def w4(S):
         S.check("session", "tab_switches", main_editor(S) == "session", main_editor(S))
     time.sleep(0.2)
     S.shot("session-empty")
-    sc0 = len(P(S)["scenes"])
-    S.check("session", "new_set_has_scenes", sc0 >= 8, f"{sc0} scenes in a new set (D189: 8 empty scenes, as Live)")
-    if sc0 == 0:
-        S.issue(2, "A new set has no scenes, so the Session view shows no slots at all: nothing to double-click, drop on or record into until + Scene is found (Live's new set has 8 empty scenes).")
+    sc0 = len(P(S)["scenes"])  # the test instance (--no-audio) starts without Live's default set; W1's audio-on launch checks D178 / D189
     # scenes
     if mode == "mouse":
         click(S, id="session.ctl.add_scene")
@@ -1833,14 +1832,14 @@ FIXED = [
     ("d057cc6", "W6", "⇧↓ moved instead of growing when the track had been selected without a header click (e.g. by clicking its volume field)."),
     ("72fade5", "W7", "After a visit to 3MAGIC, its R (rotate) key handler stayed armed over the old grid area and ate ⇧⌘R, so Render did nothing by keys. It now reacts only to plain keys and only while 3MAGIC is shown."),
     ("8879668", "W7", "After Save As \"Song.3daw\" the title bar, and the file when reopened, still said \"Untitled-7\"; Save As now names the set after its file."),
-    ("CLICKFIX", "W4", "No mouse way to switch Arrangement ⇄ Session: Live's two view buttons now sit at the right end of the control bar (`transport.view_arr`, `transport.view_sess`), the lit one is the view shown."),
-    ("CLICKFIX", "W4", "A browser sample dropped on a Session slot was ignored; it now lands in the slot (an occupied slot is replaced, as in Live). Right of the last track a ghost column makes a new track (D188)."),
-    ("CLICKFIX", "W4", "A new set had no scenes; it now has 8 empty scenes, as Live's (D189)."),
-    ("CLICKFIX", "W4", "In the Session view ⌘I inserts a scene below the selected one and ⇧⌘M an empty one-bar MIDI clip in the selected slot, as in Live."),
-    ("CLICKFIX", "all", "No Undo by mouse: an Edit menu right of File now holds Undo, Redo, Cut, Copy, Paste, Duplicate, Delete and Select All with their shortcuts (D177 J2)."),
-    ("CLICKFIX", "W3", "In the Clip View ⌘I inserted a transient; it now inserts a warp marker as in Live, and ⇧⌘I inserts a transient."),
-    ("CLICKFIX", "W8", "A workflow guide could not be left by keys; Esc now leaves it, and in a step that uses Esc itself the step's Esc comes first (D190)."),
-    ("CLICKFIX", "W1", "D188: a sample dragged from the browser shows its clip (name, length, waveform) under the pointer at the snapped spot; below the last track a ghost lane appears and only a drop there makes the track. Esc cancels."),
+    ("a74fe7c", "W4", "No mouse way to switch Arrangement ⇄ Session: Live's two view buttons now sit at the right end of the control bar (`transport.view_arr`, `transport.view_sess`), the lit one is the view shown."),
+    ("a74fe7c", "W4", "A browser sample dropped on a Session slot was ignored; it now lands in the slot (an occupied slot is replaced, as in Live). Right of the last track a ghost column makes a new track (D188)."),
+    ("a74fe7c", "W4", "A new set had no scenes; it now has 8 empty scenes, as Live's (D189)."),
+    ("a74fe7c", "W4", "In the Session view ⌘I inserts a scene below the selected one and ⇧⌘M an empty one-bar MIDI clip in the selected slot, as in Live. A clip made by a double-click is selected too, so ⏎ launches it."),
+    ("a74fe7c", "all", "No Undo by mouse: an Edit menu right of File now holds Undo, Redo, Cut, Copy, Paste, Duplicate, Delete and Select All with their shortcuts (D177 J2)."),
+    ("a74fe7c", "W3", "In the Clip View ⌘I inserted a transient; it now inserts a warp marker as in Live, and ⇧⌘I inserts a transient."),
+    ("a74fe7c", "W8", "A workflow guide could not be left by keys; Esc now leaves it, and in a step that uses Esc itself the step's Esc comes first (D190)."),
+    ("a74fe7c", "W1", "D188: a sample dragged from the browser shows its clip (name, length, waveform) under the pointer at the snapped spot; below the last track a ghost lane appears and only a drop there makes the track. Esc cancels."),
 ]
 
 # (rank, severity, workflow, text). Severity: 1 blocks a workflow, 2 a main path missing (a
@@ -1851,6 +1850,7 @@ OPEN = [
     (3, "W8", "Report an issue has no shortcut and no ⇧Space entry, although D97 asks for a shortcut. Keyboard users must right-click."),
     (3, "W5", "An instrument (Sampler Rack) can be put on an audio track when that track is selected (seen in the first run). Live puts instruments on MIDI tracks only."),
     (4, "W8", "The workflow guides are only in the ? menu, not in ⇧Space."),
+    (4, "W4", "At 1024 pt wide the control bar drops the loop start / length fields to make room for the view buttons (those fields were already the first to give way)."),
     (4, "W7", "File ▸ Open of an .als opens it as \"Untitled-N\" rather than under the set's name."),
     (4, "W6", "Automation recording in the keys pass (Automation Arm over MCP, since Live has no default key) recorded no pan lane, while the mouse pass (the AUTO button) did. Not yet reduced to a cause."),
     (4, "W8", "The command palette has no mouse entry in the default layout: the control bar's right-click menu shows only Report an issue…"),

@@ -219,6 +219,24 @@ test "click-through 4: ⌘I inserts a scene below the selected one, ⇧⌘M a MI
     var n: usize = 0;
     for (f.p.tracks.items[ki].midi_clips.items) |_| n += 1;
     try testing.expectEqual(@as(usize, 1), n);
+    // a double-click on an empty MIDI slot makes a clip and selects it too (⏎ launches it)
+    const s2 = try f.center(.{ .sess_slot = sui.pack(ki, 2) });
+    try f.ev(.{ .pointer_down = .{ .x = s2[0], .y = s2[1], .clicks = 1 } });
+    try f.ev(.{ .pointer_up = .{ .x = s2[0], .y = s2[1] } });
+    try f.ev(.{ .pointer_down = .{ .x = s2[0], .y = s2[1], .clicks = 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = s2[0], .y = s2[1] } });
+    try f.frame();
+    try f.frame();
+    const c2 = S.slotClipId(&f.p, ki, f.p.scenes.items[2].id);
+    try testing.expect(c2 != core.project.none);
+    try testing.expectEqual(c2, f.v.sess.sel);
+    f.reqs.clearRetainingCapacity();
+    try f.key(.enter, .{});
+    var launched = false;
+    for (f.reqs.items) |r| if (r == .session and r.session == .launch) {
+        launched = launched or r.session.launch.clip == c2;
+    };
+    try testing.expect(launched);
     // an audio track's slot: no MIDI clip
     try f.click(.{ .sess_slot = sui.pack(f.p.trackIndex(f.vox).?, 0) });
     try f.key(.m, .{ .cmd = true, .shift = true });

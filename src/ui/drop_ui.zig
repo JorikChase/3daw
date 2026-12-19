@@ -217,7 +217,9 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
             e.rect(band, tk.withAlpha(t.surface_hover, 150), 0, L.arr);
             outline(e, band, tk.withAlpha(col, 200), L.arr);
             const hx = if (L.hdr_right) L.headers.x else L.arr.x;
-            e.text(.xs_medium, "+ New track", hx + 10, w.row.y + @min(w.row.h, 22) - 7, t.text_primary, L.arr);
+            // under the + Track / + MIDI / + Return row that sits at the top of this space
+            const ly = if (w.row.h >= vw.Layout.add_row_h + 18) w.row.y + w.row.h - 8 else w.row.y + w.row.h - 4;
+            e.text(.xs_medium, "+ New track", hx + 10, ly, t.text_primary, L.arr);
             clipAt(v, e, L, p, w.row, w.at, it.title, col, L.lanes);
         },
         .slot => |w| slotClip(v, e, w.r, it.title, col),

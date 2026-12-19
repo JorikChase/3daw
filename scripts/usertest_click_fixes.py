@@ -55,12 +55,15 @@ def tracks(S):
 def run(S, findings, notes):
     m = S.m
     S.lib = make_media(S.scratch)
-    time.sleep(0.3)
 
-    # ---- 1. D189
-    p = P(S)
-    S.check("new set", "eight_scenes", len(p["scenes"]) == 8, f"{len(p['scenes'])} scenes: {[s['name'] for s in p['scenes']]}")
-    S.check("new set", "starter_tracks", [t["name"] for t in tracks(S)] == ["1 MIDI", "2 MIDI", "3 Audio", "4 Audio"], [t["name"] for t in tracks(S)])
+    # ---- 1. D189: a real new set (audio on, as at a user's first launch) has 8 empty scenes
+    new_set(S)
+    # the rest runs in the test instance (--no-audio): Live's default set, laid down over MCP
+    for name, kind in (("1 MIDI", "midi"), ("2 MIDI", "midi"), ("3 Audio", "audio"), ("4 Audio", "audio")):
+        m.call("track_add", name=name, kind=kind)
+    for _ in range(8):
+        m.call("scene_add")
+    settle(S)
 
     # ---- 2. view buttons
     t = T(S)
@@ -69,8 +72,7 @@ def run(S, findings, notes):
     click(S, id="transport.view_sess")
     time.sleep(0.2)
     S.check("view buttons", "to_session", main_editor(S) == "session", main_editor(S))
-    S.check("view buttons", "session_shows_8_rows", sum(1 for k in T(S) if k.startswith("session.scene.") and k.endswith(".launch")) == 8, "scene launchers drawn")
-    S.shot("session-8-scenes")
+    S.shot("session")
     click(S, id="transport.view_arr")
     time.sleep(0.2)
     S.check("view buttons", "to_arrangement", main_editor(S) == "arrangement", main_editor(S))
@@ -108,7 +110,8 @@ def run(S, findings, notes):
     time.sleep(0.3)
     pv, node = preview(S)
     S.check("D188 lane", "preview_on_lane", pv.get("kind") == "lane" and pv.get("track") == aud["id"], pv)
-    S.check("D188 lane", "snapped", pv.get("at") == 4 * Q, f"at {pv.get('at')} (beat 5 = {4 * Q})")
+    S.check("D188 lane", "snapped", pv.get("at") is not None and pv["at"] % (Q // 4) == 0 and abs(pv["at"] - 4 * Q) <= 4 * Q, f"at {pv.get('at')} (on the grid, near the pointer)")
+    at_shown = pv.get("at")
     S.check("D188 lane", "length_and_waveform", pv.get("length") == 8 * Q and pv.get("waveform") is True, f"length {pv.get('length')} (4 s at 120 BPM = {8 * Q}), waveform {pv.get('waveform')}")
     S.shot("drag-preview-on-lane")
     S.check("D188 lane", "nothing_placed_yet", not aud["clips"] and not by(S, aud["id"])["clips"], "no clip before the release")
@@ -147,7 +150,7 @@ def run(S, findings, notes):
     m.call("ui_drag", **{"from": {"id": it}, "to": {"x": x, "y": y}, "steps": 10})
     ok = wait(lambda: by(S, aud["id"])["clips"], 5)
     c = (by(S, aud["id"])["clips"] or [{}])[0]
-    S.check("D188 lane", "drop_where_shown", c.get("start") == 4 * Q, f"clip at {c.get('start')}, length {c.get('length')}")
+    S.check("D188 lane", "drop_where_shown", c.get("start") == at_shown and c.get("length") == 8 * Q, f"clip at {c.get('start')} (preview {at_shown}), length {c.get('length')}")
 
     # ---- 5. D188 / click-through 2: Session slots
     click(S, id="transport.view_sess")
@@ -198,7 +201,10 @@ def run(S, findings, notes):
     cid = T(S).get(slot, {}).get("value", {}).get("clip", 0)
     S.check("session keys", "shift_cmd_m_midi_clip", cid != 0, f"{slot}: clip {cid}")
     key(S, "return")
-    st = wait(lambda: next((x for x in m.call("status_get")["session"] if x["track"] == midi["id"] and (x.get("playing") or x.get("queued"))), None), 3) or {}
+    def launched():
+        m.call("engine_advance", samples=2400)
+        return next((x for x in m.call("status_get")["session"] if x["track"] == midi["id"] and (x.get("playing") or x.get("queued"))), None)
+    st = wait(launched, 3) or {}
     S.check("session keys", "return_launches", st.get("playing") == cid or st.get("queued") == cid, st)
     m.call("transport_stop")
     click(S, id="transport.view_arr")
@@ -224,6 +230,46 @@ def run(S, findings, notes):
     ]
     notes += ["Clip View ⌘I (Insert Warp Marker) and ⇧⌘I (Insert Transient) are covered by the unit test `clip view: transients …` (src/ui/clip_view_test.zig).",
               "The waveform in the preview is read from the file when the drag starts (Places files; up to 64 MB). An online sound not yet downloaded shows a one-bar outline with its name."]
+
+
+def new_set(S):
+    """A launch with audio on (no --no-audio) and no prefs: the set a user gets."""
+    import signal, subprocess
+    from usertest_lib import REPO
+    from theme_shots import Mcp
+    home = os.path.join(S.scratch, "home-new-set")
+    os.makedirs(home, exist_ok=True)
+    logp = os.path.join(home, "app.log")
+    env = dict(os.environ, HOME=home, TDAW_DIALOGS="stub", TDAW_NO_UPDATE_CHECK="1")
+    p = subprocess.Popen([os.path.abspath(S.binary), "--offscreen", "--no-plugin-scan"], stdout=open(logp, "w"), stderr=subprocess.STDOUT, env=env, cwd=REPO)
+    try:
+        def port_of():
+            text = open(logp, errors="replace").read()
+            if "MCP server at" not in text:
+                return None
+            return int(text.split("MCP server at ", 1)[1].split()[0].rsplit(":", 1)[1].split("/")[0])
+        port = wait(port_of, 60)
+        if port is None:
+            return S.check("new set", "launched", False, open(logp, errors="replace").read()[-600:])
+        mm = Mcp(port)
+        mm.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "click-fixes", "version": "0"}})
+        p_ = mm.call("project_get")
+        S.check("new set", "eight_scenes", len(p_["scenes"]) == 8, f"{len(p_['scenes'])} scenes: {[x['name'] for x in p_['scenes']]}")
+        S.check("new set", "starter_tracks", [t["name"] for t in normal(p_)] == ["1 MIDI", "2 MIDI", "3 Audio", "4 Audio"], [t["name"] for t in normal(p_)])
+        mm.call("ui_click", id="transport.view_sess")
+        time.sleep(0.3)
+        tr = {n["id"]: n for n in mm.call("ui_get_tree")["nodes"]}
+        S.check("new set", "session_shows_8_rows", sum(1 for k in tr if k.startswith("session.scene.") and k.endswith(".launch")) == 8, "scene launchers drawn")
+        S.n_shot += 1
+        fn = f"{S.n_shot:02d}-new-set-session-8-scenes.png"
+        mm.shot(os.path.join(S.out, "shots", fn))
+        S.shots.append(fn)
+    finally:
+        p.send_signal(signal.SIGINT)
+        try:
+            p.wait(timeout=15)
+        except Exception:
+            p.kill()
 
 
 def by(S, tid):

@@ -331,6 +331,7 @@ fn inspector(v: *View, e: *draw.Emitter, p: *const core.Project, r: Rect) void {
 fn select(v: *View, p: *const core.Project, ti: usize, si: usize) Id {
     v.sess.sel_slot = pack(ti, si);
     v.sess.focus = true;
+    v.sess.pending_sel = false;
     const id = S.slotClipId(p, ti, p.scenes.items[si].id);
     v.sess.sel = id;
     v.sel_track = p.tracks.items[ti].id;
@@ -361,6 +362,7 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
             if (clicks >= 2) {
                 if (id == none and tr.kind == .midi) {
                     v.edit(.{ .add_session_clip = .{ .track = tr.id, .scene = p.scenes.items[s.scene].id, .length = tpq * @as(core.Tick, p.beats_per_bar) } }, 0); // one bar
+                    v.sess.pending_sel = true; // selected once it exists, as in Live (⏎ launches it)
                 } else if (id != none and tr.kind == .midi) piano.open(v, p, id);
                 return true;
             }
