@@ -65,6 +65,16 @@ pub fn panel(v: anytype, e: *draw.Emitter, r: Rect, radius: f32) bool {
     return panelStyled(v, e, r, radius, edgeOf(v));
 }
 
+/// D191: a floating area with its own glass setting. `.auto` = `panel`; `.solid` never draws
+/// glass; `.clear` draws it even with the app setting on Solid (Reduce Transparency still wins).
+pub fn panelFor(v: anytype, e: *draw.Emitter, r: Rect, radius: f32, g: @import("area_tree.zig").Glass) bool {
+    return switch (g) {
+        .auto => panel(v, e, r, radius),
+        .solid => false,
+        .clear => !v.os_reduce_transparency and panelRaw(e, r, radius, edgeOf(v)),
+    };
+}
+
 /// A layout-kit painter (`.custom = float_glass.drawKit`, `.custom_ctx = k.keep(Kit, float_glass.kit(v, solid, radius))`)
 /// for dialogs: Clear glass when glass is on, else the solid fill it replaced.
 pub const Kit = struct { glass: bool, edge: Edge, solid: tk.Rgba, radius: f32 };

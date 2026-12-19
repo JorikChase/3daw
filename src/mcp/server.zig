@@ -1079,6 +1079,15 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "glass", .name = a.mode } };
         }
     }.f),
+    hand("ui_layout_look", "Layout & Look", "D191: the visual Layout & Look sheet (also ⌘⌥⇧W, ⇧Space \"Layout & Look\", the Layouts menu). Opens it on a part, or closes it; `variant` picks one of the Phase 1 sketches.", struct {
+        part: []const u8 = "",
+        variant: []const u8 = "",
+        pub const docs = .{ .part = "layouts | looks | panels | close (empty: the last part)", .variant = "tabs (default) | sheet | map" };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "layout_look", .name = a.part, .dir = a.variant } };
+        }
+    }.f),
     hand("ui_drag", "Drag", "Pointer down at `from`, moves in `steps`, up at `to`, through the OS input queue (source mcp), with optional modifiers held. Each end is a UI-tree node id (string, or {id}) or a point {x,y}; node targets are scrolled into view first.", DragArgs, .{}, struct {
         fn f(_: DragArgs) Request {
             unreachable; // parsed by hand in parseToolCall (string-or-object endpoints)

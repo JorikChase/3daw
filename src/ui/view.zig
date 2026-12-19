@@ -259,6 +259,8 @@ pub const Target = union(enum) {
     audio_menu,
     /// D111 render dialog: one control (render_ui.Ctl) and its value.
     render_ctl: struct { ctl: u8, val: u8 },
+    /// D191 Layout & Look sheet: op << 16 | value (layout_look_ui.code).
+    ll: u32,
     /// D119 recovery dialog buttons.
     recovery_ctl: T.RecoveryAnswer,
     /// D120 missing media dialog controls (missing_ui.Op) for one media (0 = the whole dialog).
@@ -996,7 +998,7 @@ const Drag = union(enum) {
 /// D103: `collab` is the one Share + Join dialog.
 /// D119 `recovery`: recover unsaved work after a crash (recovery_ui.zig).
 /// D120 `missing`: audio files not found / plug-ins not installed (missing_ui.zig).
-pub const Dialog = enum { none, collab, chat, audio, render, recovery, missing };
+pub const Dialog = enum { none, collab, chat, audio, render, recovery, missing, layout_look };
 
 pub const View = struct {
     gpa: std.mem.Allocator,
@@ -1121,6 +1123,8 @@ pub const View = struct {
     dialog: Dialog = .none,
     /// D111 ⌘R render dialog (render_ui.zig).
     render: @import("render_ui.zig").State = .{},
+    /// D191 Layout & Look sheet (layout_look_ui.zig).
+    ll: @import("layout_look_ui.zig").State = .{},
     /// D119 crash recovery offer (recovery_ui.zig).
     recovery: T.RecoveryOffer = .{},
     /// D120: media whose file is missing (app-owned; their clips draw as offline) and the
@@ -2241,6 +2245,7 @@ pub const View = struct {
             .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas, .hist_conf => history_ui.pointerDown(v, target, x, clicks, mods),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
+            .ll => @import("layout_look_ui.zig").pointerDown(v, target, x, y),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
             .missing_ctl => @import("missing_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
@@ -2271,6 +2276,7 @@ pub const View = struct {
     }
 
     fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
+        @import("layout_look_ui.zig").pointerUp(v, x, y); // D191: a panel dragged in the map
         @import("inst_ui.zig").pointerUp(v, p, mods); // drum pad audition note-off, pad swap
         if (v.gest) |g| {
             v.req(.{ .param_gesture = .{ .addr = g.addr, .value = g.last, .gesture = .end } });
@@ -2764,6 +2770,7 @@ pub const View = struct {
         presence.emitDialog(v, &e, L);
         @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
         @import("render_ui.zig").emit(v, &e, L); // D111 ⌘R render dialog
+        @import("layout_look_ui.zig").emit(v, &e, L); // D191 Layout & Look
         @import("recovery_ui.zig").emit(v, &e, L); // D119 crash recovery
         @import("missing_ui.zig").emit(v, &e, L); // D120 missing media
         presence.emitDwell(v, &e, L, p); // D96 dwell tooltips: any named control, pointer or focus

@@ -1216,6 +1216,11 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
         switchTo(v, if (key == .right) (v.ws.active + 1) % n else (v.ws.active + n - 1) % n);
         return true;
     }
+    // D191: ⌘⌥⇧W opens the Layout & Look sheet
+    if (@import("layout_look_ui.zig").isChord(key, mods)) {
+        @import("layout_look_ui.zig").toggle(v);
+        return true;
+    }
     // D122: ⌘⌥W opens the workspace menu (every workspace and look) at its button; arrows and
     // Return pick. Tab reaches the button too, except where a workspace keeps Tab for itself
     // (Arrange + Session: Live's view swap)
@@ -1460,7 +1465,7 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
         const legacy_host = isLegacy(n.editor) and hosts(v, i);
         // shadow + frame (floating only: a detached window is its own frame)
         // D187: a floating area is Clear glass (its editor draws on top); detached = own window
-        const glassy = !f.detached and !legacy_host and fglass.panel(v, e, r, 4);
+        const glassy = !f.detached and !legacy_host and fglass.panelFor(v, e, r, 4, n.glass); // D191: per panel
         if (!f.detached and !glassy) e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), 2, .{ .w = v.w, .h = v.h });
         if (!legacy_host) {
             if (!glassy) e.rect(r, tok.surface_panel, 0, r);
@@ -2018,6 +2023,10 @@ pub fn paletteItems(v: *View, q: []const u8, scope: T.PaletteScope, sink: *const
         }
         return;
     }
+    { // D191: the visual sheet
+        const ll = @import("layout_look_ui.zig");
+        if (fuzzy(ll.pal_title, "Layout & Look", ll.pal_aka, q)) |sc| sink.add(.{ .section = .action, .key = pal_base + 15, .title = ll.pal_title, .detail = ll.pal_detail, .score = if (q.len == 0) 0.1 else sc });
+    }
     const ws_rows = [_]struct { title: []const u8, detail: []const u8, key: u64, when: bool }{
         .{ .title = "Workspace: save as a new workspace", .detail = "the layout becomes yours, in the workspace menu", .key = pal_base + 9, .when = true },
         .{ .title = "Workspace: reset to its preset", .detail = "", .key = pal_base + 10, .when = true },
@@ -2105,6 +2114,10 @@ pub fn paletteRun(v: *View, key: u64) void {
             resetAll(v);
             break :blk i;
         },
+        15 => {
+            @import("layout_look_ui.zig").open(v, null); // D191
+            return;
+        },
         0x100...0x1ff => if (k - 0x100 < at.Editor.choosable.len) apply(v, i, .{ .set_editor = at.Editor.choosable[@intCast(k - 0x100)] }) else i,
         0x200...0x3ff => blk: {
             var eb: [64]Entry = undefined;
@@ -2183,6 +2196,7 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
         vw.ctx_menu.setGlass(v, std.mem.eql(u8, c.name, "on"));
         return w.print("{{\"ok\":true,\"glass\":\"{s}\"}}", .{if (v.glass_off) "off" else "on"});
     }
+    if (std.mem.eql(u8, op, "layout_look")) return @import("layout_look_ui.zig").mcp(v, c.name, c.dir, w); // D191
     if (std.mem.eql(u8, op, "menu_style")) { // D81 setting
         const st = std.meta.stringToEnum(vw.ctx_menu.Style, c.name) orelse return error.BadStyle;
         vw.ctx_menu.setStyle(v, st);

@@ -530,6 +530,7 @@ pub fn dialogKey(v: *View, k: T.Key, mods: T.Mods) void {
     if (v.dialog == .render) return @import("render_ui.zig").key(v, k);
     if (v.dialog == .recovery) return @import("recovery_ui.zig").key(v, k);
     if (v.dialog == .missing) return @import("missing_ui.zig").key(v, k);
+    if (v.dialog == .layout_look) return @import("layout_look_ui.zig").key(v, k, mods);
     switch (k) {
         .escape => v.dialog = .none,
         .enter => if (v.dialog == .collab and !v.presence.sharing) doJoin(v),
