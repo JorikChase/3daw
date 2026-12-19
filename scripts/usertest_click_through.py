@@ -968,18 +968,20 @@ def w4(S):
     mt = tracks_of(S, "midi")[0]["id"]
     # to the Session view
     if mode == "mouse":
-        chip = "area.main.editor" in T(S)
-        S.check("session", "switch_by_mouse", chip, "a visible Session / Arrangement switch (Live: the two view buttons at the top right)")
-        if not chip:
-            S.issue(2, "No mouse way to switch Arrangement ⇄ Session in the default layout: the main area has no editor chip and there are no view buttons (Live has two at the top right). Only Tab works.")
-        key(S, "tab")
+        btn = T(S).get("transport.view_sess")
+        if btn and btn["states"].get("visible", True):
+            click(S, id="transport.view_sess")  # Live's view buttons at the right of the control bar
+        S.check("session", "switch_by_mouse", main_editor(S) == "session", f"transport.view_sess: {main_editor(S)}")
+        if main_editor(S) != "session":
+            S.issue(2, "No mouse way to switch Arrangement ⇄ Session in the default layout. Only Tab works.")
+            key(S, "tab")
     else:
         key(S, "tab")
         S.check("session", "tab_switches", main_editor(S) == "session", main_editor(S))
     time.sleep(0.2)
     S.shot("session-empty")
     sc0 = len(P(S)["scenes"])
-    S.check("session", "new_set_has_scenes", sc0 >= 1, f"{sc0} scenes in a new set (Live's has 8 empty scenes ready to fill)")
+    S.check("session", "new_set_has_scenes", sc0 >= 8, f"{sc0} scenes in a new set (D189: 8 empty scenes, as Live)")
     if sc0 == 0:
         S.issue(2, "A new set has no scenes, so the Session view shows no slots at all: nothing to double-click, drop on or record into until + Scene is found (Live's new set has 8 empty scenes).")
     # scenes
@@ -1058,7 +1060,9 @@ def w4(S):
     if mode == "mouse":
         click(S, id="session.ctl.back")
         S.m.call("transport_stop")
-    key(S, "tab")
+        click(S, id="transport.view_arr")  # Live's Arrangement View button
+    else:
+        key(S, "tab")
     S.check("session", "back_to_arrangement_view", main_editor(S) == "arrangement", main_editor(S))
 
 # ---------------------------------------------------------------- W5 devices
@@ -1610,9 +1614,9 @@ def w8(S):
     gs = [k for k, n in t.items() if k.startswith("guide") and n["states"].get("visible")]
     S.check("guides", "guide_starts", bool(gs), f"{'? ▸ Guide' if mode == 'mouse' else '⇧Space Guide: ⏎'}: {gs[:8]}")
     S.shot("guide")
-    if "guide.skip" in t:
+    if "guide.skip" in t and mode == "mouse":
         step0 = t.get("guide", {}).get("value")
-        click(S, id="guide.skip") if mode == "mouse" else key(S, "right")  # keys: is there one? (logged below)
+        click(S, id="guide.skip")
         step1 = T(S).get("guide", {}).get("value")
         S.check("guides", "skip_step", step1 != step0, f"{step0} → {step1}")
     if mode == "mouse":
@@ -1621,8 +1625,8 @@ def w8(S):
         elif "guide.close" in T(S):
             click(S, id="guide.close")
     else:
-        key(S, "escape")
-    S.check("guides", "exit", not [k for k, n in T(S).items() if k.startswith("guide.") and n["states"].get("visible") and k in ("guide.skip", "guide.exit")], "the guide strip is gone")
+        key(S, "escape")  # D190: Esc leaves the guide
+    S.check("guides", "exit", not [k for k, n in T(S).items() if k.startswith("guide.") and n["states"].get("visible") and k in ("guide.skip", "guide.exit")], f"the guide strip is gone ({'Exit' if mode == 'mouse' else 'Esc, D190'})")
     # keyboard shortcuts overlay
     if mode == "mouse":
         click(S, id="transport.help")
@@ -1829,20 +1833,21 @@ FIXED = [
     ("d057cc6", "W6", "⇧↓ moved instead of growing when the track had been selected without a header click (e.g. by clicking its volume field)."),
     ("72fade5", "W7", "After a visit to 3MAGIC, its R (rotate) key handler stayed armed over the old grid area and ate ⇧⌘R, so Render did nothing by keys. It now reacts only to plain keys and only while 3MAGIC is shown."),
     ("8879668", "W7", "After Save As \"Song.3daw\" the title bar, and the file when reopened, still said \"Untitled-7\"; Save As now names the set after its file."),
+    ("CLICKFIX", "W4", "No mouse way to switch Arrangement ⇄ Session: Live's two view buttons now sit at the right end of the control bar (`transport.view_arr`, `transport.view_sess`), the lit one is the view shown."),
+    ("CLICKFIX", "W4", "A browser sample dropped on a Session slot was ignored; it now lands in the slot (an occupied slot is replaced, as in Live). Right of the last track a ghost column makes a new track (D188)."),
+    ("CLICKFIX", "W4", "A new set had no scenes; it now has 8 empty scenes, as Live's (D189)."),
+    ("CLICKFIX", "W4", "In the Session view ⌘I inserts a scene below the selected one and ⇧⌘M an empty one-bar MIDI clip in the selected slot, as in Live."),
+    ("CLICKFIX", "all", "No Undo by mouse: an Edit menu right of File now holds Undo, Redo, Cut, Copy, Paste, Duplicate, Delete and Select All with their shortcuts (D177 J2)."),
+    ("CLICKFIX", "W3", "In the Clip View ⌘I inserted a transient; it now inserts a warp marker as in Live, and ⇧⌘I inserts a transient."),
+    ("CLICKFIX", "W8", "A workflow guide could not be left by keys; Esc now leaves it, and in a step that uses Esc itself the step's Esc comes first (D190)."),
+    ("CLICKFIX", "W1", "D188: a sample dragged from the browser shows its clip (name, length, waveform) under the pointer at the snapped spot; below the last track a ghost lane appears and only a drop there makes the track. Esc cancels."),
 ]
 
 # (rank, severity, workflow, text). Severity: 1 blocks a workflow, 2 a main path missing (a
 # workaround exists), 3 a Live-parity gap or a slower path, 4 cosmetic / polish.
 OPEN = [
-    (2, "W4", "No mouse way to switch Arrangement ⇄ Session in the default layout. The main area has no editor chip and there are no view buttons; Live has two at the top right. Only Tab works."),
-    (2, "W4", "A browser sample dropped on a Session slot is ignored. The browser drop only targets arrangement lanes (`editors_ui.pointerUp`), and this is Live's main way to fill a slot."),
-    (2, "W4", "A new set has no scenes, so the Session view shows no slots: there is nothing to double-click, drop on or record into until + Scene is found. Live's new set has 8 empty scenes. Extending D178 to scenes needs your OK."),
-    (2, "W4", "Session keys missing: ⌘I (Insert Scene) and ⇧⌘M (Insert MIDI Clip in the selected slot) do nothing, so + Scene and a double-click need the mouse."),
-    (2, "all", "No Undo / Redo by mouse: there is no Edit menu (the top bar has File only), so a mouse user cannot undo. Live has Edit ▸ Undo. ⌘Z / ⇧⌘Z and the History panel work."),
     (3, "W3", "The warp mode is a button that cycles (Complex Pro → Complex Pro HQ → Beats …), not Live's menu of the modes: up to five clicks, and no way to see the list."),
-    (3, "W3", "In the Clip View ⌘I inserts a transient. In Live ⌘I is Insert Warp Marker (and Insert Transient is ⇧⌘I, to be checked against the Live 12 manual)."),
     (3, "W2", "In the selection right-click menu, Loop selection ⌘L and Consolidate ⌘J sit under a Time submenu. Live has them at the top level."),
-    (3, "W8", "A workflow guide (D166) cannot be skipped or left by keys: only Skip / Exit clicks. Esc is also a step chord, so this needs a design choice."),
     (3, "W8", "Report an issue has no shortcut and no ⇧Space entry, although D97 asks for a shortcut. Keyboard users must right-click."),
     (3, "W5", "An instrument (Sampler Rack) can be put on an audio track when that track is selected (seen in the first run). Live puts instruments on MIDI tracks only."),
     (4, "W8", "The workflow guides are only in the ? menu, not in ⇧Space."),

@@ -29,8 +29,12 @@ pub const button_w: f32 = 44;
 
 pub fn rect(L: Layout) Rect {
     const f = fm.rect(L);
+    const r = Rect{ .x = f.x + f.w + 4, .y = f.y, .w = button_w, .h = f.h };
     if (f.w < fm.button_w) return .{ .x = f.x + f.w, .y = f.y, .w = 0, .h = 0 }; // the narrowest bar: File only
-    return .{ .x = f.x + f.w + 4, .y = f.y, .w = button_w, .h = f.h };
+    // classic bars: only where it fits left of the right-hand controls (⌘Z and the History
+    // panel stay); the Live title row always has room after File
+    if (L.live_bar.h <= 0 and r.x + r.w + 6 > @import("presence_ui.zig").collabRect(L).x) return .{ .x = r.x, .y = r.y, .w = 0, .h = 0 };
+    return r;
 }
 
 pub fn emitButton(v: *View, e: *draw.Emitter, L: Layout) void {
