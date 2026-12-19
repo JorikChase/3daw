@@ -61,8 +61,9 @@ class Skip(Exception):
 class CT(Session):
     """A Session whose checks are filed under (workflow, mode)."""
 
-    def __init__(self, mode, out, binary, env=None, args=()):
+    def __init__(self, mode, out, binary, env=None, args=(), only=()):
         super().__init__(f"click-through-{mode}", out, binary, env, args)
+        self.only = list(only)
         self.mode, self.wf = mode, "W0"
         self.pids = set()
         self.issues = []
@@ -72,7 +73,8 @@ class CT(Session):
         shots = os.path.join(self.out, "shots")
         os.makedirs(shots, exist_ok=True)
         for f in os.listdir(shots):
-            if f.startswith(self.mode + "-"):
+            # a partial run (--only) keeps the other workflows' shots
+            if f.startswith(self.mode + "-") and (not self.only or f.split("-")[1] in self.only):
                 os.remove(os.path.join(shots, f))
         self.scratch = tempfile.mkdtemp(prefix=f"3daw-ct-{self.mode}-")
         self.home = os.path.join(self.scratch, "home")
@@ -1936,7 +1938,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     allrows, issues, data = [], [], {}
     for mode in modes:
-        with CT(mode, a.out, a.bin, env=ENV, args=ARGS) as S:
+        with CT(mode, a.out, a.bin, env=ENV, args=ARGS, only=only) as S:
             S.lib = make_media(S.scratch)
             for wid, fns in WORKFLOWS.items():
                 if only and wid not in only:
