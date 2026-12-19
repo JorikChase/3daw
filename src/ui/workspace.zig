@@ -40,6 +40,8 @@ pub const Node = struct {
     time_zoom: f32 = 0,
     /// Ours: the device a `tool` area shows (0 = the selected device).
     tool_device: u64 = 0,
+    /// Ours (D191): this panel's glass, "" / "auto", "clear" or "solid".
+    glass: []const u8 = "",
     children: []const Node = &.{},
 };
 
@@ -213,6 +215,7 @@ fn addNode(t: *at.Tree, parent: u16, n: *const Node) LoadError!u16 {
         .tool_dev = n.tool_device,
         .zoom = if (n.zoom > 0) n.zoom else 1,
         .time_zoom = n.time_zoom,
+        .glass = std.meta.stringToEnum(at.Glass, n.glass) orelse .auto,
     };
     for (n.alt_editors) |a| {
         if (node.n_alt == node.alt.len) break;
@@ -285,6 +288,7 @@ fn nodeOut(arena: std.mem.Allocator, t: *const at.Tree, i: u16) !Node {
         .zoom = n.zoom,
         .time_zoom = n.time_zoom,
         .tool_device = n.tool_dev,
+        .glass = if (n.glass == .auto) "" else @tagName(n.glass),
         .children = kids,
     };
 }

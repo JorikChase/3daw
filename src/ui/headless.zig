@@ -51,6 +51,7 @@ test {
     _ = @import("tracks_groups_test.zig"); // D121 reorder + group tracks
     _ = @import("live_default_test.zig"); // D122 Live default, workspace menu, palette
     _ = @import("settings_test.zig"); // R25 settings menus + Audio panel
+    _ = @import("layout_look_test.zig"); // D191 Layout & Look sheet
     _ = @import("devtools/panels.zig"); // Inspector, Command line, System log
     _ = @import("devtools_test.zig");
     _ = @import("history_test.zig"); // R27 H3 History panel

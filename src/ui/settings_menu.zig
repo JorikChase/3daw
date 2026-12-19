@@ -60,6 +60,8 @@ pub const Setting = union(enum) {
     tool: u8,
     /// R27 H3: show / hide the History panel.
     history,
+    /// D191: open the Layout & Look sheet.
+    layout_look,
     none,
 };
 
@@ -235,7 +237,7 @@ pub fn run(v: *View, x: Setting) void {
             v.dialog = .audio;
             return;
         },
-        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool, .history => return runLayout(v, x),
+        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool, .history, .layout_look => return runLayout(v, x),
         .in_dev => |k| .{ .in_device = dev(a, k) },
         .no_input => .input_off,
         .out_dev => |k| .{ .out_device = dev(a, k) },
@@ -290,6 +292,8 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     for (av.entries(v, &eb), 0..) |e, k| if (k < 0xfe) {
         _ = item(s, nil, if (e.user) fmt(&b, "{s} (yours)", .{e.label}) else e.label, .{ .ws_tab = @intCast(k) }, e.active);
     };
+    // D191: the visual sheet (thumbnails, looks, each panel), right under the workspaces
+    _ = item(s, nil, "Layout & Look…  ⌘⌥⇧W", .layout_look, null);
     const cl = currentLook(v);
     const lk = cm.add(s, nil, fmt(&b, "Look: {s}", .{if (cl) |k| themes[k].label else v.tok.look.name.slice()}), .sub, null);
     for (themes, 0..) |t, k| _ = item(s, lk, t.label, .{ .look = @intCast(k) }, cl != null and cl.? == k);
@@ -335,6 +339,7 @@ fn runLayout(v: *View, x: Setting) void {
         .look => |k| v.req(.{ .set_look = .{ .id = themes[@min(k, themes.len - 1)].id } }),
         .tool => |k| showTool(v, tool_editors[@min(k, tool_editors.len - 1)]),
         .history => toggleHistory(v),
+        .layout_look => @import("layout_look_ui.zig").open(v, null),
         else => {},
     }
 }

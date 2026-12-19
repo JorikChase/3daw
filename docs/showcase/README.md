@@ -4,6 +4,13 @@ Design renders and screenshots of 3DAW (D161). Every image here is 3DAW's own re
 offscreen and draws with its own WebGPU renderer. There are no reference images, mock-ups from
 other tools, or borrowed art.
 
+## Layout & Look (D191): three options to pick from
+
+The visual sheet for choosing a layout and a look and for setting up each panel. Option A (tabs)
+is built as the default. Options B (one sheet) and C (map first) are there to compare. The
+options and the open questions are in [layout-look/README.md](layout-look/README.md), and the user
+test is in [../tests/layout-look/report.md](../tests/layout-look/report.md).
+
 ## Specimen redesign: phase 2, round 2 (every view one click away)
 
 Jorik: "they are all nice, so let's make it easy to access and use any of these views." The user

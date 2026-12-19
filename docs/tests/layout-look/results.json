@@ -1,0 +1,211 @@
+{
+ "part": "layout-look",
+ "date": "2026-12-19",
+ "passed": 30,
+ "total": 30,
+ "checks": [
+  {
+   "step": "default",
+   "id": "no.sheet",
+   "pass": true,
+   "detail": "no Layout & Look nodes while closed"
+  },
+  {
+   "step": "open",
+   "id": "chord.opens",
+   "pass": true,
+   "detail": "⌘⌥⇧W"
+  },
+  {
+   "step": "open",
+   "id": "esc.closes",
+   "pass": true,
+   "detail": "Esc"
+  },
+  {
+   "step": "open",
+   "id": "palette.opens",
+   "pass": true,
+   "detail": "⇧Space / ⌘K \"Layout & Look\""
+  },
+  {
+   "step": "open",
+   "id": "done.closes",
+   "pass": true,
+   "detail": "Done"
+  },
+  {
+   "step": "open",
+   "id": "menu.item",
+   "pass": true,
+   "detail": "Layouts menu item"
+  },
+  {
+   "step": "open",
+   "id": "menu.opens",
+   "pass": true,
+   "detail": "Layouts ▸ Layout & Look…"
+  },
+  {
+   "step": "layouts",
+   "id": "cards",
+   "pass": true,
+   "detail": "6 layout cards"
+  },
+  {
+   "step": "layouts",
+   "id": "switch",
+   "pass": true,
+   "detail": "arrange_session -> 3daw_default"
+  },
+  {
+   "step": "layouts",
+   "id": "save.mine",
+   "pass": true,
+   "detail": "a card marked yours"
+  },
+  {
+   "step": "looks",
+   "id": "cards",
+   "pass": true,
+   "detail": "22 look cards"
+  },
+  {
+   "step": "looks",
+   "id": "pick.console",
+   "pass": true,
+   "detail": "look now console"
+  },
+  {
+   "step": "looks",
+   "id": "pick.alien-studio",
+   "pass": true,
+   "detail": "look now alien-studio"
+  },
+  {
+   "step": "looks",
+   "id": "glass.solid",
+   "pass": true,
+   "detail": "app glass Solid"
+  },
+  {
+   "step": "looks",
+   "id": "menus.radial",
+   "pass": true,
+   "detail": "right-click Radial"
+  },
+  {
+   "step": "panels",
+   "id": "map",
+   "pass": true,
+   "detail": "7 panels in the map"
+  },
+  {
+   "step": "panels",
+   "id": "select",
+   "pass": true,
+   "detail": "Browser"
+  },
+  {
+   "step": "panels",
+   "id": "view.mixer",
+   "pass": true,
+   "detail": "Mixer"
+  },
+  {
+   "step": "panels",
+   "id": "float",
+   "pass": true,
+   "detail": "floating"
+  },
+  {
+   "step": "panels",
+   "id": "glass.clear",
+   "pass": true,
+   "detail": "per-panel glass"
+  },
+  {
+   "step": "panels",
+   "id": "drag.swap",
+   "pass": true,
+   "detail": "Mixer <-> Info"
+  },
+  {
+   "step": "keys",
+   "id": "layout.by.keys",
+   "pass": true,
+   "detail": "now 3daw_default"
+  },
+  {
+   "step": "keys",
+   "id": "look.by.keys",
+   "pass": true,
+   "detail": "look classic-tuning"
+  },
+  {
+   "step": "keys",
+   "id": "panels.by.keys",
+   "pass": true,
+   "detail": "panel device_chain"
+  },
+  {
+   "step": "sketch",
+   "id": "tabs.layouts",
+   "pass": true,
+   "detail": "tabs / layouts"
+  },
+  {
+   "step": "sketch",
+   "id": "tabs.looks",
+   "pass": true,
+   "detail": "tabs / looks"
+  },
+  {
+   "step": "sketch",
+   "id": "tabs.panels",
+   "pass": true,
+   "detail": "tabs / panels"
+  },
+  {
+   "step": "sketch",
+   "id": "sheet.panels",
+   "pass": true,
+   "detail": "sheet / panels"
+  },
+  {
+   "step": "sketch",
+   "id": "map.panels",
+   "pass": true,
+   "detail": "map / panels"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "Phase 1 sketches: tabs (built default), sheet (all three parts stacked), map (the panel map first); see docs/showcase/layout-look/."
+ ],
+ "shots": [
+  "01-default-view.png",
+  "02-tabs-layouts.png",
+  "03-layouts-switched.png",
+  "04-tabs-looks.png",
+  "05-looks-picked-alien.png",
+  "06-tabs-panels.png",
+  "07-panels-floating-clear.png",
+  "08-keys-panels.png",
+  "09-sketch-tabs-layouts.png",
+  "10-sketch-tabs-looks.png",
+  "11-sketch-tabs-panels.png",
+  "12-sketch-sheet-panels.png",
+  "13-sketch-map-panels.png"
+ ],
+ "data": {
+  "wall_seconds": 28.3,
+  "app_log_tail": "info: 3DAW 7906526-20261219 starting; macOS 27.2.1; pid 75074\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.771 (build 771); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-75074/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

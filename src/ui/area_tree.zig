@@ -141,6 +141,11 @@ pub const Name = struct {
     }
 };
 
+/// D191 per-panel glass: `auto` follows Settings ▸ Glass (D187: floating panels Clear, docked
+/// solid); `clear` keeps this panel Clear glass when it floats even with the app setting on Solid;
+/// `solid` never draws it as glass.
+pub const Glass = enum(u2) { auto, clear, solid };
+
 pub const Node = struct {
     kind: Kind = .area,
     name: Name = .{},
@@ -169,6 +174,8 @@ pub const Node = struct {
     /// zoom, stored here in `time_zoom` when the workspace is saved.
     zoom: f32 = 1,
     time_zoom: f32 = 0,
+    /// D191: this panel's glass when it floats (auto = the app setting, D187).
+    glass: Glass = .auto,
     live: bool = true,
 
     pub fn isSplit(n: *const Node) bool {
