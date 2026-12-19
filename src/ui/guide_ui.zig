@@ -120,6 +120,8 @@ pub const State = struct {
     base_value: [8]u64 = @splat(0),
     /// A click / key condition of this step was met (seen in `observeDown` / `observeKey`).
     hit: bool = false,
+    /// D190: this step's own Esc was pressed (the next Esc leaves the guide).
+    esc_used: bool = false,
     /// Show me is running action `show_i`, phase `show_phase` (drags take several frames).
     showing: bool = false,
     shown: bool = false,
@@ -297,6 +299,7 @@ fn goTo(v: *View, step: u16) void {
     const s = st(v);
     s.step = step;
     s.hit = false;
+    s.esc_used = false;
     s.showing = false;
     s.shown = false;
     s.show_i = 0;
@@ -367,6 +370,28 @@ pub fn showMe(v: *View) void {
     s.show_phase = 0;
     s.show_wait = 0;
     s.status_len = 0;
+}
+
+/// D190: the current step uses Esc itself (a `done` or `show` chord "esc") and that Esc has not
+/// been pressed yet. Then the step's Esc comes first; otherwise Esc leaves the guide.
+pub fn stepTakesEsc(v: *View) bool {
+    const step = curStep(v) orelse return false;
+    if (v.guide.hit or v.guide.esc_used) return false;
+    for (step.done) |c| if (c == .key) if (parseChord(c.key)) |ch| if (ch.key == .escape) return true;
+    for (step.show) |a| if (a == .key) if (parseChord(a.key)) |ch| if (ch.key == .escape) return true;
+    return false;
+}
+
+/// D190: Esc pressed while the guide runs and nothing else took it: true = it left the guide.
+/// A step that uses Esc gets its first Esc (false: the key goes on); the next one leaves.
+pub fn escape(v: *View, took_esc: bool) bool {
+    if (!v.guide.active) return false;
+    if (took_esc) {
+        v.guide.esc_used = true;
+        return false;
+    }
+    exit(v);
+    return true;
 }
 
 pub fn isActive(v: *const View) bool {

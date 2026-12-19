@@ -1231,6 +1231,39 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
     return false;
 }
 
+/// The area that switches between the Arrangement and the Session view (Live's main view):
+/// it shows one of them and has the other among its alternatives.
+pub fn mainSwitchArea(v: *const View) ?u16 {
+    const t = tree(v);
+    for (t.nodes[0..t.n_nodes], 0..) |*n, k| {
+        if (!n.live or n.kind != .area) continue;
+        var arr = n.editor == .arrangement;
+        var ses = n.editor == .session;
+        for (n.alts()) |a| {
+            arr = arr or a == .arrangement;
+            ses = ses or a == .session;
+        }
+        if (arr and ses) return @intCast(k);
+    }
+    return null;
+}
+
+/// The editor Live's main view shows now (.arrangement / .session), null without such an area.
+pub fn mainView(v: *const View) ?at.Editor {
+    const i = mainSwitchArea(v) orelse return null;
+    return tree(v).nodes[i].editor;
+}
+
+/// Live's view buttons (and Tab): show the Arrangement or the Session in the main area.
+/// The keys follow (the panel that now shows takes them). False = no such area.
+pub fn showMainView(v: *View, e: at.Editor) bool {
+    const i = mainSwitchArea(v) orelse return false;
+    if (tree(v).nodes[i].editor != e) _ = apply(v, i, .{ .set_editor = e }) catch return false;
+    _ = apply(v, i, .focus) catch {};
+    sync(v);
+    return true;
+}
+
 /// D122: open the top bar's workspace menu under its button (also ⌘⌥W), the shown workspace hot.
 pub fn openWorkspaceMenu(v: *View) void {
     const presence = @import("presence_ui.zig");

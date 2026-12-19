@@ -1,0 +1,228 @@
+{
+ "part": "click-fixes",
+ "date": "2026-12-19",
+ "passed": 33,
+ "total": 33,
+ "checks": [
+  {
+   "step": "new set",
+   "id": "eight_scenes",
+   "pass": true,
+   "detail": "8 scenes: ['1', '2', '3', '4', '5', '6', '7', '8']"
+  },
+  {
+   "step": "new set",
+   "id": "starter_tracks",
+   "pass": true,
+   "detail": "['1 MIDI', '2 MIDI', '3 Audio', '4 Audio']"
+  },
+  {
+   "step": "new set",
+   "id": "session_shows_8_rows",
+   "pass": true,
+   "detail": "scene launchers drawn"
+  },
+  {
+   "step": "view buttons",
+   "id": "shown",
+   "pass": true,
+   "detail": "['transport.view_arr', 'transport.view_sess']"
+  },
+  {
+   "step": "view buttons",
+   "id": "arrangement_lit",
+   "pass": true,
+   "detail": "{'visible': True, 'checked': True}"
+  },
+  {
+   "step": "view buttons",
+   "id": "to_session",
+   "pass": true,
+   "detail": "session"
+  },
+  {
+   "step": "view buttons",
+   "id": "to_arrangement",
+   "pass": true,
+   "detail": "arrangement"
+  },
+  {
+   "step": "edit menu",
+   "id": "items",
+   "pass": true,
+   "detail": "['Undo  ⌘Z', 'Redo  ⇧⌘Z', 'Cut  ⌘X', 'Copy  ⌘C', 'Paste  ⌘V', 'Duplicate  ⌘D', 'Delete  ⌫', 'Select All  ⌘A']"
+  },
+  {
+   "step": "edit menu",
+   "id": "undo",
+   "pass": true,
+   "detail": "tracks 4 → ⌘T 5 → Edit ▸ Undo 4"
+  },
+  {
+   "step": "edit menu",
+   "id": "redo",
+   "pass": true,
+   "detail": "Edit ▸ Redo: 5"
+  },
+  {
+   "step": "browser",
+   "id": "sample_listed",
+   "pass": true,
+   "detail": "browser.item.128"
+  },
+  {
+   "step": "D188 lane",
+   "id": "preview_on_lane",
+   "pass": true,
+   "detail": "{'kind': 'lane', 'track': 4, 'at': 4939200, 'length': 5644800, 'waveform': True}"
+  },
+  {
+   "step": "D188 lane",
+   "id": "snapped",
+   "pass": true,
+   "detail": "at 4939200 (on the grid, near the pointer)"
+  },
+  {
+   "step": "D188 lane",
+   "id": "length_and_waveform",
+   "pass": true,
+   "detail": "length 5644800 (4 s at 120 BPM = 5644800), waveform True"
+  },
+  {
+   "step": "D188 lane",
+   "id": "nothing_placed_yet",
+   "pass": true,
+   "detail": "no clip before the release"
+  },
+  {
+   "step": "D188 lane",
+   "id": "esc_cancels",
+   "pass": true,
+   "detail": "clips 0, tracks 4"
+  },
+  {
+   "step": "D188 new lane",
+   "id": "ghost_lane",
+   "pass": true,
+   "detail": "{'kind': 'new_lane', 'track': 0, 'at': 4939200, 'length': 5644800, 'waveform': True}"
+  },
+  {
+   "step": "D188 new lane",
+   "id": "esc_no_track",
+   "pass": true,
+   "detail": "tracks 4 → 4"
+  },
+  {
+   "step": "D188 new lane",
+   "id": "left_lane_no_track",
+   "pass": true,
+   "detail": "let go over the headers: tracks 4 → 4"
+  },
+  {
+   "step": "D188 new lane",
+   "id": "drop_makes_track",
+   "pass": true,
+   "detail": "tracks 4 → 5, new beat clips ['beat']"
+  },
+  {
+   "step": "D188 new lane",
+   "id": "track_under_last",
+   "pass": true,
+   "detail": "['1 MIDI', '2 MIDI', '3 Audio', '4 Audio', 'beat']"
+  },
+  {
+   "step": "D188 lane",
+   "id": "drop_where_shown",
+   "pass": true,
+   "detail": "clip at 4939200 (preview 4939200), length 5644800"
+  },
+  {
+   "step": "D188 slot",
+   "id": "preview_in_slot",
+   "pass": true,
+   "detail": "{'kind': 'slot', 'track': 5, 'scene': 7, 'length': 5644800, 'waveform': True}"
+  },
+  {
+   "step": "D188 slot",
+   "id": "drop_fills_slot",
+   "pass": true,
+   "detail": "session.track.5.slot.7: clip 17"
+  },
+  {
+   "step": "D188 slot",
+   "id": "ghost_column",
+   "pass": true,
+   "detail": "{'kind': 'new_column', 'track': 0, 'scene': 8, 'length': 5644800, 'waveform': True}"
+  },
+  {
+   "step": "D188 slot",
+   "id": "new_column_track",
+   "pass": true,
+   "detail": "tracks 5 → 6, session.track.18.slot.8"
+  },
+  {
+   "step": "session keys",
+   "id": "cmd_i_inserts_scene",
+   "pass": true,
+   "detail": "scenes 8 → 9 (new one second)"
+  },
+  {
+   "step": "session keys",
+   "id": "shift_cmd_m_midi_clip",
+   "pass": true,
+   "detail": "session.track.2.slot.20: clip 21"
+  },
+  {
+   "step": "session keys",
+   "id": "return_launches",
+   "pass": true,
+   "detail": "{'track': 2, 'playing': 21, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
+  },
+  {
+   "step": "D190",
+   "id": "guide_open",
+   "pass": true,
+   "detail": "['guide.skip', 'guide.exit']"
+  },
+  {
+   "step": "D190",
+   "id": "esc_leaves",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "D190",
+   "id": "resume_offered",
+   "pass": true,
+   "detail": "['Report a problem…', 'Resume: Make a track, beat to render (1/', 'Guide: Make a track, beat to render', 'Guide: Grow a sound (Specimen)', 'Guide: Share and save a copy', 'Guide: Report a problem', 'Keyboard shortcuts  ⌘?']"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [
+  "D188: the dragged sample's clip outline, name, length and waveform show under the pointer at the snapped beat; the ghost lane and ghost column appear only while the pointer is there, and only a release there makes a track.",
+  "D189: a new set opens with 8 empty scenes, so the Session view has slots to fill at once.",
+  "D190: Esc leaves a workflow guide; Resume in the ? menu brings it back.",
+  "Live's two view buttons and an Edit menu give the mouse paths the click-through test found missing."
+ ],
+ "shots": [
+  "01-new-set-session-8-scenes.png",
+  "02-session.png",
+  "03-edit-menu.png",
+  "04-drag-preview-on-lane.png",
+  "05-drag-preview-new-lane.png",
+  "06-dropped-on-new-lane.png",
+  "07-drag-preview-slot.png",
+  "08-drag-preview-new-column.png",
+  "09-session-after-drops.png"
+ ],
+ "data": {
+  "wall_seconds": 14.6,
+  "app_log_tail": "info: 3DAW 85edfe2-20261219 starting; macOS 27.2.1; pid 79804\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.773 (build 773); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-79804/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:7480/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}

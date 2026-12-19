@@ -499,6 +499,11 @@ pub const Request = union(enum) {
     palette_run: struct { section: PaletteSection, key: u64, track: ?core.Id },
     /// ⌘K result dragged onto the timeline (null track = new track).
     palette_drop: struct { section: PaletteSection, key: u64, track: ?core.Id, at: core.Tick },
+    /// D188: a browser sample let go on a Session slot (null track = a new audio track).
+    slot_drop: struct { section: PaletteSection, key: u64, track: ?core.Id, scene: core.Id },
+    /// D188: a browser sample started to be dragged: the app answers with its length and
+    /// waveform (`drop_ui.setPeek`) for the preview under the pointer.
+    drag_peek: struct { section: PaletteSection, key: u64 },
     /// Preview the selected sound row (D33); `preview_stop` when selection leaves it or ⌘K closes.
     preview: struct { key: u64 },
     preview_stop,

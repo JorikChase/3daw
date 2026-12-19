@@ -1,118 +1,6 @@
 {
- "date": "2026-12-18",
+ "date": "2026-12-19",
  "checks": [
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "new set (audio on)",
-   "id": "D178.starter_lanes",
-   "pass": true,
-   "detail": "[('1 MIDI', 'midi'), ('2 MIDI', 'midi'), ('3 Audio', 'audio'), ('4 Audio', 'audio'), ('Main', 'audio')]"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "new set",
-   "id": "file_menu.items",
-   "pass": true,
-   "detail": "['New  ⌘N', 'Open…  ⌘O', 'Save  ⌘S', 'Save As…  ⇧⌘S', 'Save a Copy…', 'Export Audio…  ⇧⌘R', 'Export .als…']"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "new set",
-   "id": "fresh_document",
-   "pass": true,
-   "detail": "Untitled-1: ['Main'] (--no-audio runs skip D178's starter lanes; a separate audio-on launch checks them)"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "tracks",
-   "id": "audio_and_midi_added",
-   "pass": true,
-   "detail": "audio ['Track 1'], MIDI ['MIDI'] via + Track / + MIDI"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "tracks",
-   "id": "headers_drawn",
-   "pass": true,
-   "detail": "both headers visible"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "tracks",
-   "id": "new_track_selected",
-   "pass": true,
-   "detail": "selection [3] (the last new track, Live)"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "import",
-   "id": "places_folder_listed",
-   "pass": true,
-   "detail": "['beat.wav', 'pad.wav']"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "import",
-   "id": "drag_to_lane",
-   "pass": true,
-   "detail": "clips [('beat', 2.0, 8.0)] (dropped at beat 2 → snapped to the beat)"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "record audio",
-   "id": "track.armed",
-   "pass": true,
-   "detail": "arm via its header button"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "record audio",
-   "id": "transport.recording",
-   "pass": true,
-   "detail": "recording True, playing True after the Record button"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "record audio",
-   "id": "take.clip",
-   "pass": true,
-   "detail": "take (0.0, 4.02, 'rec-0001-t2')"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "record audio",
-   "id": "take.wins_over_covered_clip",
-   "pass": true,
-   "detail": "clips on the track [(0.0, 4.02), (4.02, 5.98)]; overlaps []"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "record audio",
-   "id": "take.file_written",
-   "pass": true,
-   "detail": "media/rec-0001-t2.wav: 289484 bytes"
-  },
-  {
-   "wf": "W1",
-   "mode": "mouse",
-   "step": "record MIDI",
-   "id": "clip.with_notes",
-   "pass": true,
-   "detail": "1 MIDI clip(s), 2 notes, keys [60, 64]"
-  },
   {
    "wf": "W2",
    "mode": "mouse",
@@ -400,70 +288,6 @@
    "id": "double_click_deletes",
    "pass": true,
    "detail": "[(1.5, 62, 0.819)]"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "session",
-   "id": "switch_by_mouse",
-   "pass": false,
-   "detail": "a visible Session / Arrangement switch (Live: the two view buttons at the top right)"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "session",
-   "id": "new_set_has_scenes",
-   "pass": false,
-   "detail": "0 scenes in a new set (Live's has 8 empty scenes ready to fill)"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "scenes",
-   "id": "two_added",
-   "pass": true,
-   "detail": "scenes [10, 11]"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "slots",
-   "id": "midi_clip_in_slot",
-   "pass": true,
-   "detail": "slot session.track.9.slot.10 clip 12 (double-click)"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "slots",
-   "id": "browser_sample_to_slot",
-   "pass": false,
-   "detail": "beat.wav dragged onto session.track.2.slot.11: clip 0"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "launch",
-   "id": "clip_plays",
-   "pass": true,
-   "detail": "slot ▶: {'track': 9, 'playing': 12, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "launch",
-   "id": "stopped",
-   "pass": true,
-   "detail": "Stop All: {'track': 9, 'playing': None, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "step": "session",
-   "id": "back_to_arrangement_view",
-   "pass": true,
-   "detail": "arrangement"
   },
   {
    "wf": "W5",
@@ -776,110 +600,6 @@
    "id": "restored",
    "pass": true,
    "detail": "click dialog.recovery.recover: tracks ['Track 1', 'MIDI'] (want ['Track 1', 'MIDI'])"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "help",
-   "id": "menu",
-   "pass": true,
-   "detail": "['Report a problem…', 'Guide: Make a track, beat to render', 'Guide: Grow a sound (Specimen)', 'Guide: Share and save a copy', 'Guide: Report a problem', 'Keyboard shortcuts  ⌘?']"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "guides",
-   "id": "guide_starts",
-   "pass": true,
-   "detail": "? ▸ Guide: ['guide', 'guide.say', 'guide.target', 'guide.skip', 'guide.show', 'guide.exit']"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "guides",
-   "id": "skip_step",
-   "pass": true,
-   "detail": "{'guide': 'default', 'step': 0, 'of': 27, 'finished': False, 'showing': False, 'target': 'arrangement.add_midi_track', 'target_visible': True, 'status': '', 'outcomes': ['open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open'], 'show': [{'click': 'arrangement.add_midi_track'}]} → {'guide': 'default', 'step': 1, 'of': 27, 'finished': False, 'showing': False, 'target': 'browser.place.drums', 'target_visible': True, 'status': '', 'outcomes': ['skipped', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open'], 'show': [{'click': 'browser.place.drums'}]}"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "guides",
-   "id": "exit",
-   "pass": true,
-   "detail": "the guide strip is gone"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "help",
-   "id": "shortcuts_overlay",
-   "pass": true,
-   "detail": "{'panel': 'arrangement', 'rows': 59, 'shown': 59, 'opacity': 1.0}"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "report",
-   "id": "in_lane_menu",
-   "pass": true,
-   "detail": "['Time', 'Cut  ⌘X', 'Copy  ⌘C', 'Paste  ⌘V', 'Duplicate  ⌘D', 'Delete  ⌫', 'Split  ⌘E', 'Select all  ⌘A', 'Customize', 'Report an issue…']"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "report",
-   "id": "strip_open",
-   "pass": true,
-   "detail": "['report', 'report.note', 'report.shot.panel', 'report.shot.window', 'report.screenshot', 'report.cancel', 'report.send']"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "report",
-   "id": "cancelled_nothing_sent",
-   "pass": true,
-   "detail": "New project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-36259/Untitled-1.3daw"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "palette",
-   "id": "opens_by_mouse",
-   "pass": true,
-   "detail": "control bar menus ['Command palette', 'Customize', 'Report an issue…']"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "palette",
-   "id": "adds_device",
-   "pass": true,
-   "detail": "[(9, 'compressor')]"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "looks",
-   "id": "switch_to_studio_light",
-   "pass": true,
-   "detail": "classic → studio-light"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "workspaces",
-   "id": "switched",
-   "pass": true,
-   "detail": "edit_mix"
-  },
-  {
-   "wf": "W8",
-   "mode": "mouse",
-   "step": "workspaces",
-   "id": "back_to_default",
-   "pass": true,
-   "detail": "arrange_session, classic"
   },
   {
    "wf": "W9",
@@ -1346,70 +1066,6 @@
    "detail": "[(0.5, 61, 0.85), (1.5, 62, 0.85)]"
   },
   {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "session",
-   "id": "tab_switches",
-   "pass": true,
-   "detail": "session"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "session",
-   "id": "new_set_has_scenes",
-   "pass": false,
-   "detail": "0 scenes in a new set (Live's has 8 empty scenes ready to fill)"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "scenes",
-   "id": "two_added",
-   "pass": true,
-   "detail": "scenes [10, 11]"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "slots",
-   "id": "midi_clip_in_slot",
-   "pass": false,
-   "detail": "slot session.track.9.slot.10 clip 0 (arrows + ⇧⌘M)"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "launch",
-   "id": "clip_plays",
-   "pass": false,
-   "detail": "⏎: {}"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "scenes",
-   "id": "cmd_d_duplicates",
-   "pass": true,
-   "detail": "scenes 2 → 3"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "launch",
-   "id": "stopped",
-   "pass": true,
-   "detail": "Space / stop: {}"
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "step": "session",
-   "id": "back_to_arrangement_view",
-   "pass": true,
-   "detail": "arrangement"
-  },
-  {
    "wf": "W5",
    "mode": "keys",
    "step": "audio effects",
@@ -1682,102 +1338,6 @@
    "detail": "⏎: tracks ['Track 1', 'MIDI'] (want ['Track 1', 'MIDI'])"
   },
   {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "guides",
-   "id": "guide_starts",
-   "pass": true,
-   "detail": "⇧Space Guide: ⏎: ['guide', 'guide.say', 'guide.target', 'guide.skip', 'guide.show', 'guide.exit']"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "guides",
-   "id": "skip_step",
-   "pass": false,
-   "detail": "{'guide': 'default', 'step': 0, 'of': 27, 'finished': False, 'showing': False, 'target': 'arrangement.add_midi_track', 'target_visible': True, 'status': '', 'outcomes': ['open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open'], 'show': [{'click': 'arrangement.add_midi_track'}]} → {'guide': 'default', 'step': 0, 'of': 27, 'finished': False, 'showing': False, 'target': 'arrangement.add_midi_track', 'target_visible': True, 'status': '', 'outcomes': ['open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open'], 'show': [{'click': 'arrangement.add_midi_track'}]}"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "guides",
-   "id": "exit",
-   "pass": false,
-   "detail": "the guide strip is gone"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "help",
-   "id": "shortcuts_overlay",
-   "pass": true,
-   "detail": "{'panel': 'overview', 'rows': 59, 'shown': 59, 'opacity': 1.0}"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "report",
-   "id": "strip_open",
-   "pass": true,
-   "detail": "['report', 'report.note', 'report.shot.panel', 'report.shot.window', 'report.screenshot', 'report.cancel', 'report.send']"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "report",
-   "id": "cancelled_nothing_sent",
-   "pass": true,
-   "detail": "New project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-36502/Untitled-1.3daw"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "palette",
-   "id": "shift_space_opens",
-   "pass": true,
-   "detail": "⇧Space"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "palette",
-   "id": "adds_device",
-   "pass": true,
-   "detail": "[(9, 'compressor')]"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "looks",
-   "id": "switch_to_studio_light",
-   "pass": true,
-   "detail": "classic → studio-light"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "workspaces",
-   "id": "cmd_alt_w_menu",
-   "pass": true,
-   "detail": "['Arrange + Session', '3DAW Default', '3MAGIC', 'Alien Studio', 'Edit + Mix', 'Patterns + Playlist', 'Look: Studio Light', 'Workspace']"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "workspaces",
-   "id": "switched",
-   "pass": true,
-   "detail": "edit_mix"
-  },
-  {
-   "wf": "W8",
-   "mode": "keys",
-   "step": "workspaces",
-   "id": "back_to_default",
-   "pass": true,
-   "detail": "arrange_session, classic"
-  },
-  {
    "wf": "W9",
    "mode": "keys",
    "step": "share",
@@ -1856,6 +1416,470 @@
    "id": "no.crash_report",
    "pass": true,
    "detail": "none"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "help",
+   "id": "menu",
+   "pass": true,
+   "detail": "['Report a problem…', 'Guide: Make a track, beat to render', 'Guide: Grow a sound (Specimen)', 'Guide: Share and save a copy', 'Guide: Report a problem', 'Keyboard shortcuts  ⌘?']"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "guides",
+   "id": "guide_starts",
+   "pass": true,
+   "detail": "? ▸ Guide: ['guide', 'guide.say', 'guide.target', 'guide.skip', 'guide.show', 'guide.exit']"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "guides",
+   "id": "skip_step",
+   "pass": true,
+   "detail": "{'guide': 'default', 'step': 0, 'of': 27, 'finished': False, 'showing': False, 'target': 'arrangement.add_midi_track', 'target_visible': True, 'status': '', 'outcomes': ['open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open'], 'show': [{'click': 'arrangement.add_midi_track'}]} → {'guide': 'default', 'step': 1, 'of': 27, 'finished': False, 'showing': False, 'target': 'browser.place.drums', 'target_visible': True, 'status': '', 'outcomes': ['skipped', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open', 'open'], 'show': [{'click': 'browser.place.drums'}]}"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "guides",
+   "id": "exit",
+   "pass": true,
+   "detail": "the guide strip is gone (Exit)"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "help",
+   "id": "shortcuts_overlay",
+   "pass": true,
+   "detail": "{'panel': 'arrangement', 'rows': 59, 'shown': 59, 'opacity': 1.0}"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "report",
+   "id": "in_lane_menu",
+   "pass": true,
+   "detail": "['Time', 'Cut  ⌘X', 'Copy  ⌘C', 'Paste  ⌘V', 'Duplicate  ⌘D', 'Delete  ⌫', 'Split  ⌘E', 'Select all  ⌘A', 'Customize', 'Report an issue…']"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "report",
+   "id": "strip_open",
+   "pass": true,
+   "detail": "['report', 'report.note', 'report.shot.panel', 'report.shot.window', 'report.screenshot', 'report.cancel', 'report.send']"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "report",
+   "id": "cancelled_nothing_sent",
+   "pass": true,
+   "detail": "New project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-79915/Untitled-2.3daw"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "palette",
+   "id": "opens_by_mouse",
+   "pass": true,
+   "detail": "control bar menus ['Command palette', 'Customize', 'Report an issue…']"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "palette",
+   "id": "adds_device",
+   "pass": true,
+   "detail": "[(9, 'compressor')]"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "looks",
+   "id": "switch_to_studio_light",
+   "pass": true,
+   "detail": "classic → studio-light"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "workspaces",
+   "id": "switched",
+   "pass": true,
+   "detail": "edit_mix"
+  },
+  {
+   "wf": "W8",
+   "mode": "mouse",
+   "step": "workspaces",
+   "id": "back_to_default",
+   "pass": true,
+   "detail": "arrange_session, classic"
+  },
+  {
+   "wf": "W0",
+   "mode": "mouse",
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "guides",
+   "id": "guide_starts",
+   "pass": true,
+   "detail": "⇧Space Guide: ⏎: ['guide', 'guide.say', 'guide.target', 'guide.skip', 'guide.show', 'guide.exit']"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "guides",
+   "id": "exit",
+   "pass": true,
+   "detail": "the guide strip is gone (Esc, D190)"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "help",
+   "id": "shortcuts_overlay",
+   "pass": true,
+   "detail": "{'panel': 'overview', 'rows': 59, 'shown': 59, 'opacity': 1.0}"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "report",
+   "id": "strip_open",
+   "pass": true,
+   "detail": "['report', 'report.note', 'report.shot.panel', 'report.shot.window', 'report.screenshot', 'report.cancel', 'report.send']"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "report",
+   "id": "cancelled_nothing_sent",
+   "pass": true,
+   "detail": "New project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-80044/Untitled-2.3daw"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "palette",
+   "id": "shift_space_opens",
+   "pass": true,
+   "detail": "⇧Space"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "palette",
+   "id": "adds_device",
+   "pass": true,
+   "detail": "[(9, 'compressor')]"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "looks",
+   "id": "switch_to_studio_light",
+   "pass": true,
+   "detail": "classic → studio-light"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "workspaces",
+   "id": "cmd_alt_w_menu",
+   "pass": true,
+   "detail": "['Arrange + Session', '3DAW Default', '3MAGIC', 'Alien Studio', 'Edit + Mix', 'Patterns + Playlist', 'Look: Studio Light', 'Workspace']"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "workspaces",
+   "id": "switched",
+   "pass": true,
+   "detail": "edit_mix"
+  },
+  {
+   "wf": "W8",
+   "mode": "keys",
+   "step": "workspaces",
+   "id": "back_to_default",
+   "pass": true,
+   "detail": "arrange_session, classic"
+  },
+  {
+   "wf": "W0",
+   "mode": "keys",
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "session",
+   "id": "switch_by_mouse",
+   "pass": true,
+   "detail": "transport.view_sess: session"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "scenes",
+   "id": "two_added",
+   "pass": true,
+   "detail": "scenes [10, 11]"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "slots",
+   "id": "midi_clip_in_slot",
+   "pass": true,
+   "detail": "slot session.track.9.slot.10 clip 12 (double-click)"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "slots",
+   "id": "browser_sample_to_slot",
+   "pass": true,
+   "detail": "beat.wav dragged onto session.track.2.slot.11: clip 13"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "launch",
+   "id": "clip_plays",
+   "pass": true,
+   "detail": "slot ▶: {'track': 9, 'playing': 12, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "launch",
+   "id": "stopped",
+   "pass": true,
+   "detail": "Stop All: {'track': 9, 'playing': None, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
+  },
+  {
+   "wf": "W4",
+   "mode": "mouse",
+   "step": "session",
+   "id": "back_to_arrangement_view",
+   "pass": true,
+   "detail": "arrangement"
+  },
+  {
+   "wf": "W0",
+   "mode": "mouse",
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "session",
+   "id": "tab_switches",
+   "pass": true,
+   "detail": "session"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "scenes",
+   "id": "two_added",
+   "pass": true,
+   "detail": "scenes [10, 11]"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "slots",
+   "id": "midi_clip_in_slot",
+   "pass": true,
+   "detail": "slot session.track.9.slot.10 clip 12 (arrows + ⇧⌘M)"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "launch",
+   "id": "clip_plays",
+   "pass": true,
+   "detail": "⏎: {'track': 9, 'playing': 12, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "scenes",
+   "id": "cmd_d_duplicates",
+   "pass": true,
+   "detail": "scenes 2 → 3"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "launch",
+   "id": "stopped",
+   "pass": true,
+   "detail": "Space / stop: {'track': 9, 'playing': None, 'queued': None, 'queued_stop': False, 'phase': 0, 'on_session': True}"
+  },
+  {
+   "wf": "W4",
+   "mode": "keys",
+   "step": "session",
+   "id": "back_to_arrangement_view",
+   "pass": true,
+   "detail": "arrangement"
+  },
+  {
+   "wf": "W0",
+   "mode": "keys",
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "new set (audio on)",
+   "id": "D178.starter_lanes",
+   "pass": true,
+   "detail": "[('1 MIDI', 'midi'), ('2 MIDI', 'midi'), ('3 Audio', 'audio'), ('4 Audio', 'audio'), ('Main', 'audio')]"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "new set (audio on)",
+   "id": "D189.eight_scenes",
+   "pass": true,
+   "detail": "8 empty scenes in a new set (Live's has 8)"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "new set",
+   "id": "file_menu.items",
+   "pass": true,
+   "detail": "['New  ⌘N', 'Open…  ⌘O', 'Save  ⌘S', 'Save As…  ⇧⌘S', 'Save a Copy…', 'Export Audio…  ⇧⌘R', 'Export .als…']"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "new set",
+   "id": "fresh_document",
+   "pass": true,
+   "detail": "Untitled-1: ['Main'] (--no-audio runs skip D178's starter lanes; a separate audio-on launch checks them)"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "tracks",
+   "id": "audio_and_midi_added",
+   "pass": true,
+   "detail": "audio ['Track 1'], MIDI ['MIDI'] via + Track / + MIDI"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "tracks",
+   "id": "headers_drawn",
+   "pass": true,
+   "detail": "both headers visible"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "tracks",
+   "id": "new_track_selected",
+   "pass": true,
+   "detail": "selection [3] (the last new track, Live)"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "import",
+   "id": "places_folder_listed",
+   "pass": true,
+   "detail": "['beat.wav', 'pad.wav']"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "import",
+   "id": "drag_to_lane",
+   "pass": true,
+   "detail": "clips [('beat', 2.0, 8.0)] (dropped at beat 2 → snapped to the beat)"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "record audio",
+   "id": "track.armed",
+   "pass": true,
+   "detail": "arm via its header button"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "record audio",
+   "id": "transport.recording",
+   "pass": true,
+   "detail": "recording True, playing True after the Record button"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "record audio",
+   "id": "take.clip",
+   "pass": true,
+   "detail": "take (0.0, 4.02, 'rec-0001-t2')"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "record audio",
+   "id": "take.wins_over_covered_clip",
+   "pass": true,
+   "detail": "clips on the track [(0.0, 4.02), (4.02, 5.98)]; overlaps []"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "record audio",
+   "id": "take.file_written",
+   "pass": true,
+   "detail": "media/rec-0001-t2.wav: 289484 bytes"
+  },
+  {
+   "wf": "W1",
+   "mode": "mouse",
+   "step": "record MIDI",
+   "id": "clip.with_notes",
+   "pass": true,
+   "detail": "1 MIDI clip(s), 2 notes, keys [60, 64]"
+  },
+  {
+   "wf": "W0",
+   "mode": "mouse",
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
   }
  ],
  "issues": [
@@ -1866,46 +1890,10 @@
    "text": "Warp mode is a button that cycles (complex_pro → complex_pro_hq → beats): reaching Beats takes 3 clicks; Live opens a menu with the six modes."
   },
   {
-   "wf": "W4",
-   "mode": "mouse",
-   "sev": 2,
-   "text": "No mouse way to switch Arrangement ⇄ Session in the default layout: the main area has no editor chip and there are no view buttons (Live has two at the top right). Only Tab works."
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "sev": 2,
-   "text": "A new set has no scenes, so the Session view shows no slots at all: nothing to double-click, drop on or record into until + Scene is found (Live's new set has 8 empty scenes)."
-  },
-  {
-   "wf": "W4",
-   "mode": "mouse",
-   "sev": 2,
-   "text": "A sample dragged from the browser onto a Session slot is dropped silently: the browser drop only targets arrangement lanes (editors_ui.pointerUp). Live's main way to fill a slot."
-  },
-  {
    "wf": "W3",
    "mode": "keys",
    "sev": 3,
    "text": "In the Clip View ⌘I inserts a transient; in Live ⌘I is Insert Warp Marker (Insert Transient is ⇧⌘I). Worth checking against the Live 12 manual before changing."
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "sev": 2,
-   "text": "A new set has no scenes, so the Session view shows no slots at all: nothing to double-click, drop on or record into until + Scene is found (Live's new set has 8 empty scenes)."
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "sev": 2,
-   "text": "⌘I (Live's Insert Scene) does nothing in the Session view; + Scene needs the mouse."
-  },
-  {
-   "wf": "W4",
-   "mode": "keys",
-   "sev": 2,
-   "text": "⇧⌘M (Live's Insert MIDI Clip) does not make a clip in the selected Session slot; only a double-click does."
   },
   {
    "wf": "W8",
@@ -1923,67 +1911,9 @@
  "data": {
   "mouse": {
    "wf_seconds": {
-    "W1": 10.4,
-    "W2": 13.9,
-    "W3": 8.6,
-    "W4": 8.9,
-    "W5": 11.6,
-    "W6": 7.6,
-    "W7": 12.3,
-    "W8": 8.9,
-    "W9": 3.6
+    "W1": 6.1
    },
-   "missing_buttons": [
-    [
-     "dialog.missing.media.1.replace",
-     "Replace..."
-    ],
-    [
-     "dialog.missing.search_folder",
-     "Search Folder..."
-    ],
-    [
-     "dialog.missing.auto_search",
-     "Automatic Search"
-    ],
-    [
-     "dialog.missing.close",
-     "Close"
-    ]
-   ],
-   "wall_seconds": 90.4
-  },
-  "keys": {
-   "wf_seconds": {
-    "W1": 7.0,
-    "W2": 10.9,
-    "W3": 6.9,
-    "W4": 20.5,
-    "W5": 10.1,
-    "W6": 6.1,
-    "W7": 13.0,
-    "W8": 12.3,
-    "W9": 4.5
-   },
-   "missing_buttons": [
-    [
-     "dialog.missing.media.1.replace",
-     "Replace..."
-    ],
-    [
-     "dialog.missing.search_folder",
-     "Search Folder..."
-    ],
-    [
-     "dialog.missing.auto_search",
-     "Automatic Search"
-    ],
-    [
-     "dialog.missing.close",
-     "Close"
-    ]
-   ],
-   "wall_seconds": 94.7
+   "wall_seconds": 7.9
   }
  }
 }

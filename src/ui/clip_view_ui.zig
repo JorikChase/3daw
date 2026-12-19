@@ -16,7 +16,7 @@
 //!   * Warp markers: double-click the waveform or ruler (warp on) adds one under the pointer;
 //!     drag moves it in musical time (grid snap, ⌘ = free); double-click or Delete removes it.
 //!   * Transients ("edit peaks", Live's transient markers): detected ones in grey, inserted ones
-//!     in the accent colour. Double-click the strip inserts one (⌘I at the pointer, too), drag
+//!     in the accent colour. Double-click the strip inserts one (⇧⌘I at the pointer, too), drag
 //!     moves one, Delete deletes the selected one, double-click a transient puts a warp marker on
 //!     it. The edits are project commands (`add_transient` …) and re-slice Beats mode.
 //!   * Clip gain envelope (Envelopes ▸ Clip Gain): click adds a point, drag moves, double-click
@@ -1482,8 +1482,8 @@ pub fn scrolled(v: *View, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f
     return true;
 }
 
-/// Delete / Backspace on a selected transient or gain point; ⌘I inserts a transient at the
-/// pointer (Live's Insert Transient). True if handled.
+/// Delete / Backspace on a selected transient or gain point; ⌘I a warp marker, ⇧⌘I a transient at the
+/// pointer (Live: Insert Warp Marker ⌘I, Insert Transient ⇧⌘I). True if handled.
 pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool {
     if (!shown(v)) return false;
     const X = ctxOf(v, p) orelse return false;
@@ -1507,9 +1507,17 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
             }
             return false;
         },
-        .i => if (mods.cmd and !mods.shift and !mods.alt) {
-            if (!X.G.editor.contains(v.pointer[0], v.pointer[1])) return false;
-            v.edit(.{ .add_transient = .{ .clip = c.id, .frame = @intFromFloat(@round(frameAtX(v, X.m, X.G, v.pointer[0]))) } }, 0);
+        // Live: ⌘I inserts a warp marker (at a selected transient, else under the pointer);
+        // ⇧⌘I inserts a transient (click-through issue 7)
+        .i => if (mods.cmd and !mods.alt) {
+            const over = X.G.editor.contains(v.pointer[0], v.pointer[1]);
+            if (mods.shift) {
+                if (!over) return false;
+                v.edit(.{ .add_transient = .{ .clip = c.id, .frame = @intFromFloat(@round(frameAtX(v, X.m, X.G, v.pointer[0]))) } }, 0);
+                return true;
+            }
+            const frame: f64 = if (v.cv.sel_det) |fd| @floatFromInt(fd) else if (over) frameAtX(v, X.m, X.G, v.pointer[0]) else return false;
+            addMarkerAt(v, p, c, X.m, frame);
             return true;
         },
         .escape => if (v.cv.sel_user != null or v.cv.sel_det != null or v.cv.sel_gain != null) {
@@ -1530,8 +1538,8 @@ pub const MenuAct = enum(u8) { warp_here, warp_here_straight, insert_marker, ins
 pub const menu_items = [_]struct { act: MenuAct, label: []const u8 }{
     .{ .act = .warp_here, .label = "Warp From Here" },
     .{ .act = .warp_here_straight, .label = "Warp From Here (Straight)" },
-    .{ .act = .insert_marker, .label = "Insert Warp Marker" },
-    .{ .act = .insert_transient, .label = "Insert Transient" },
+    .{ .act = .insert_marker, .label = "Insert Warp Marker  \u{2318}I" },
+    .{ .act = .insert_transient, .label = "Insert Transient  \u{21e7}\u{2318}I" },
     .{ .act = .delete_transient, .label = "Delete Transient" },
     .{ .act = .set_111, .label = "Set 1.1.1 Here" },
     .{ .act = .clear_markers, .label = "Clear Warp Markers" },

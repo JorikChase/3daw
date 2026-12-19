@@ -105,6 +105,8 @@ pub const Task = struct {
     /// Drop target, carried through for the App.
     track: ?u64 = null,
     at: i64 = 0,
+    /// D188: a Session slot (scene id; 0 = the arrangement at `at`).
+    scene: u64 = 0,
 
     fn run(t: *Task) void {
         t.work() catch |e| {
@@ -396,12 +398,13 @@ pub const SoundCtl = struct {
     }
 
     /// Download into `dest_dir` (absolute; with licence sidecar), converted to WAV if needed.
-    pub fn startDownload(c: *SoundCtl, key: u64, dest_dir: []const u8, track: ?u64, at: i64) !void {
+    pub fn startDownload(c: *SoundCtl, key: u64, dest_dir: []const u8, track: ?u64, at: i64, scene: u64) !void {
         const t = try c.newTask(.download, key);
         errdefer t.destroy();
         t.dest_dir = try t.arena.allocator().dupe(u8, dest_dir);
         t.track = track;
         t.at = at;
+        t.scene = scene;
         try c.spawn(t);
     }
 

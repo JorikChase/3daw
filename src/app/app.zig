@@ -1167,9 +1167,14 @@ pub const App = struct {
     }
 
     fn dropFrom(app: *App, ctl: *sounds_ctl.SoundCtl, sound_key: u64, track: ?core.Id, at: core.Tick) !void {
+        return app.dropFromTo(ctl, sound_key, track, at, 0);
+    }
+
+    /// `scene` ≠ 0: into that Session slot of `track` (D188).
+    fn dropFromTo(app: *App, ctl: *sounds_ctl.SoundCtl, sound_key: u64, track: ?core.Id, at: core.Tick, scene: core.Id) !void {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const dest = try std.fmt.bufPrint(&buf, "{s}/.downloads", .{app.folder});
-        ctl.startDownload(sound_key, dest, track, at) catch |e| {
+        ctl.startDownload(sound_key, dest, track, at, scene) catch |e| {
             if (e == error.SoundGone) app.say("That sound is no longer in the list", .{});
             return e;
         };
@@ -1253,9 +1258,7 @@ pub const App = struct {
         const dst = try std.fmt.bufPrint(&db, "{s}/{s}.licence.json", .{ app.folder, m.path.slice() });
         try cwd.copyFile(t.sidecar_path, cwd, dst, app.io, .{ .replace = true });
         const name = core.Name.from(t.result.title);
-        const tr = t.track orelse (try app.applyCommand(.{ .add_track = .{ .name = name } })).created;
-        const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
-        _ = try app.applyCommand(.{ .add_clip = .{ .track = tr, .media = id, .start = @max(t.at, 0), .length = @max(len, 1), .name = name } });
+        _ = try app.placeMedia(id, name, t.track, t.at, t.scene);
         try app.forcePublish();
         app.say("Added \"{s}\" by {s} ({s})", .{ t.result.title, t.result.author, t.result.terms.id });
     }
@@ -2359,6 +2362,8 @@ pub const App = struct {
             .recovery => |x| recovery_ctl.answer(app, x) catch |e| app.sayErr("Recovery failed: {t}", .{e}),
             .missing_media => |x| missing_ctl.uiRequest(app, x) catch |e| app.sayErr("Missing files: {t}", .{e}),
             .history => |x| history_ctl.uiRequest(app, x) catch {}, // R27 H3 (said in the status line)
+            .drag_peek => |x| app.dragPeek(x.section, x.key), // D188
+            .slot_drop => |x| try app.slotDrop(x.section, x.key, x.track, x.scene), // D188
             .file_action => |fa| {
                 app.pal.text.clearRetainingCapacity(); // no typed path: the dialog asks
                 const act: palette.Action = switch (fa) {
@@ -2693,17 +2698,90 @@ pub const App = struct {
             try app.importAudio(path)
         else
             try app.importDecoded(path);
+        _ = try app.placeMedia(id, core.Name.from(std.fs.path.stem(path)), track, at, 0);
+    }
+
+    /// D188: a sample file let go on Session slot `scene` of `track` (null: a new audio track).
+    pub fn importToSlot(app: *App, path: []const u8, track: ?core.Id, scene: core.Id) !void {
+        if (isMidiPath(path) or std.ascii.endsWithIgnoreCase(path, ".als") or std.ascii.endsWithIgnoreCase(path, ".aaf"))
+            return app.say("{s}: only audio files go on a Session slot", .{std.fs.path.basename(path)});
+        const id = if (std.ascii.endsWithIgnoreCase(path, ".wav") or std.ascii.endsWithIgnoreCase(path, ".wave"))
+            try app.importAudio(path)
+        else
+            try app.importDecoded(path);
+        _ = try app.placeMedia(id, core.Name.from(std.fs.path.stem(path)), track, 0, scene);
+    }
+
+    /// Imported media `id` becomes a clip: on `track` (null: a new audio track under the last
+    /// one, D188) at `at`, or in Session slot `scene` (≠ 0; a clip already there is replaced,
+    /// as Live replaces it). The default warp mode (Settings ▸ Record) applies.
+    fn placeMedia(app: *App, id: core.MediaId, name: core.Name, track: ?core.Id, at: core.Tick, scene: core.Id) !core.Id {
         const m = app.project.findMedia(id).?.*;
-        const name = core.Name.from(std.fs.path.stem(path));
-        const t = track orelse (try app.applyCommand(.{ .add_track = .{ .name = name } })).created;
-        const len = core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate);
-        const clip = (try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = @max(len, 1), .name = name } })).created;
+        const t = track orelse blk: {
+            var idx: u32 = 0; // under the last ordinary track (above the returns, as Live)
+            for (app.project.tracks.items, 0..) |tr, i| if (tr.role == .normal) {
+                idx = @intCast(i + 1);
+            };
+            break :blk (try app.applyCommand(.{ .add_track = .{ .name = name, .index = idx } })).created;
+        };
+        const len = @max(1, core.time.sampleToTick(@floatFromInt(m.frames), app.project.tempo_bpm, m.sample_rate));
+        const clip = if (scene != 0) blk: {
+            const ti = app.project.trackIndex(t) orelse return error.NotFound;
+            const old = core.project.session.slotClipId(&app.project, ti, scene);
+            if (old != core.project.none) _ = try app.applyCommand(if (app.project.findClip(old) != null) .{ .remove_clip = .{ .clip = old } } else .{ .remove_midi_clip = .{ .clip = old } });
+            break :blk (try app.applyCommand(.{ .add_session_clip = .{ .track = t, .scene = scene, .media = id, .length = len, .name = name } })).created;
+        } else (try app.applyCommand(.{ .add_clip = .{ .track = t, .media = id, .start = @max(at, 0), .length = len, .name = name } })).created;
         // Settings ▸ Record ▸ Default warp mode: the mode warping uses when it is switched on
         const wm = app.core.rec_prefs.warp_mode;
         if (app.project.findClip(clip)) |l| {
             const w = app.project.tracks.items[l.track].clips.items[l.clip].warp;
             if (w.mode != wm) _ = try app.applyCommand(.{ .set_clip_warp = .{ .clip = clip, .on = w.on, .mode = wm } });
         }
+        return clip;
+    }
+
+    /// D188: a browser sample let go on a Session slot.
+    pub fn slotDrop(app: *App, section: ui.types.PaletteSection, item: u64, track: ?core.Id, scene: core.Id) !void {
+        switch (section) {
+            .sample => {
+                if (item >= ui.types.place_key) {
+                    const e = places_ctl.entry(app, item) orelse return app.say("That file is no longer in the Places index", .{});
+                    if (e.dir) return;
+                    return app.importToSlot(e.path, track, scene);
+                }
+                return app.dropFromTo(&app.samples, item, track, 0, scene);
+            },
+            .sound => return app.dropFromTo(&app.sounds, item, track, 0, scene),
+            else => {},
+        }
+    }
+
+    /// D188: the dragged sample's length and waveform for the preview under the pointer. Only
+    /// files on disk (Places) are read; others answer without data (the outline is one bar).
+    pub fn dragPeek(app: *App, section: ui.types.PaletteSection, item: u64) void {
+        const w = app.win orelse return;
+        var peaks: [ui.view.drop_ui.max_peaks]f32 = @splat(0);
+        const path: ?[]const u8 = if (section == .sample and item >= ui.types.place_key) (if (places_ctl.entry(app, item)) |e| (if (e.dir) null else e.path) else null) else null;
+        const pth = path orelse return ui.view.drop_ui.setPeek(&w.view, item, 0, 0, &.{});
+        if (isMidiPath(pth)) return ui.view.drop_ui.setPeek(&w.view, item, 0, 0, &.{});
+        // a long file would stall the drag: its outline goes without a waveform
+        const st = Io.Dir.cwd().statFile(app.io, pth, .{}) catch return ui.view.drop_ui.setPeek(&w.view, item, 0, 0, &.{});
+        if (st.size > 64 << 20) return ui.view.drop_ui.setPeek(&w.view, item, 0, 0, &.{});
+        var d = audiofile.decode(app.gpa, pth, null) catch return ui.view.drop_ui.setPeek(&w.view, item, 0, 0, &.{});
+        defer d.deinit(app.gpa);
+        const n_frames = d.frames();
+        if (n_frames == 0) return ui.view.drop_ui.setPeek(&w.view, item, 0, 0, &.{});
+        const cols = @min(peaks.len, n_frames);
+        for (0..cols) |k| {
+            const a = k * n_frames / cols;
+            const b = @max(a + 1, (k + 1) * n_frames / cols);
+            var mx: f32 = 0;
+            for (d.channels) |ch| for (ch[a..b]) |x| {
+                mx = @max(mx, @abs(x));
+            };
+            peaks[k] = mx;
+        }
+        ui.view.drop_ui.setPeek(&w.view, item, n_frames, d.sample_rate, peaks[0..cols]);
     }
 
     // ---- M5 MIDI
