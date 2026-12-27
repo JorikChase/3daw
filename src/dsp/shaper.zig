@@ -580,6 +580,7 @@ pub const Shaper = struct {
             .pan => panValue(y, depth),
             .filter_cutoff => cutoffPos(y, depth),
             .time => blk: {
+                if (@round(s.p[0]) == P.time_look_back) break :blk depth * (1 - y) * w;
                 const fine = time_fine_ms[@min(@as(usize, @intFromFloat(@max(0, @round(s.p[0])))), 3)];
                 break :blk if (fine > 0) depth * (1 - y) * fine * 0.001 * fs else timeLookback(y, p, depth, w);
             },
@@ -605,7 +606,12 @@ pub const Shaper = struct {
                 break :blk .{ in[0] * g[0], in[1] * g[1] };
             },
             .filter_cutoff => self.filterSample(c.c, in, warm),
-            .time => self.timeSample(c.c, n, in),
+            .time => blk: {
+                const wet = self.timeSample(c.c, n, in);
+                const dry = c.p[1];
+                if (dry == 0) break :blk wet;
+                break :blk .{ wet[0] + (in[0] - wet[0]) * dry, wet[1] + (in[1] - wet[1]) * dry };
+            },
             .width => widthSample(c, in),
             .drive => driveSample(c, in),
             .crush => self.crushSample(c, in, warm),
@@ -1584,6 +1590,22 @@ test "time module fine range: a flat curve is a fixed lookback (10 ms = 480 samp
     var il: [N]f32 = undefined;
     noise(&il, 71);
     for (l[240..], 240..) |o, n| try testing.expectEqual(il[n - 240], o);
+}
+
+test "time module look back: reads the previous cycle; Dry blends the input in" {
+    const N = 40_000;
+    const w: usize = 24_000; // a quarter at 120 BPM, 48 kHz
+    var il: [N]f32 = undefined;
+    noise(&il, 72);
+    for ([_]f32{ 0, 0.25 }) |dry| {
+        // y 0.25 = three quarters of a cycle back: at the start of a cycle that is the cycle before
+        const s = mkMod(.time, .quarter, 1, &flatPts(0.25), .{ P.time_look_back, dry, 0, 0 });
+        var l: [N]f32 = undefined;
+        var r: [N]f32 = undefined;
+        try runModule(&s, N, 72, &l, &r);
+        const d = w * 3 / 4;
+        for (l[d + 240 ..], d + 240..) |o, n| try testing.expectApproxEqAbs(il[n - d] * (1 - dry) + il[n] * dry, o, 1e-6);
+    }
 }
 
 test "offline == realtime: every module renders the same in one block and in uneven blocks" {

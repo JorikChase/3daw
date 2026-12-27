@@ -16,7 +16,7 @@ pan, width) and two tools (compressor, oscilloscope) (SB3M p.2-3). Against 3DAW 
 | Volume | shape target `volume` (M2) | **reused** | unchanged; module kind `volume` |
 | Pan | shape target `pan` (M2) | **reused** | unchanged; module kind `pan` |
 | Filter | shape target `filter_cutoff` (M2, 2-pole LP) | **reused** | unchanged; module kind `filter_cutoff` |
-| Time | shape target `time` (M2, R7 lookback ring: stutter, reverse, tape-stop) | **reused + extended** | new *Range* param: Linked (the R7 cycle window) or Fine 2.5 / 10 / 20 ms (wow, vibrato, chorus wobble) |
+| Time | shape target `time` (M2, R7 lookback ring: stutter, reverse, tape-stop) | **reused + extended** | new *Range* param: Linked (the R7 cycle window), Fine 2.5 / 10 / 20 ms (wow, vibrato, chorus wobble) or Look back (§7); *Dry* blends the input in |
 | Width | — (no M/S device) | **built** | M/S, only the side is scaled (mono-safe): y 0 = mono, ½ = as is, 1 = *Max width* (100–400 %); output trim |
 | Drive | Saturator device (`dsp/sat.zig`, 4× OS, 32-sample latency), only LFO-modulatable (D52) | **built, reusing the saturator's curves** | `sat.shape` (Soft / Hard / Tube / Fold) with drive = amount × *Drive* dB; no oversampling so the module stays zero-latency |
 | Crush | — | **built** | bit depth 24 → *Bits* and sample-and-hold 1× → *Downsample* (geometric) with the amount; optional anti-alias (4-pole low-pass at the held rate's Nyquist before the hold and after it) |
@@ -80,6 +80,7 @@ in phase, clip lanes anchor at the clip), control evaluated per sample from the 
 | pitch | st = d·Range·(2y − 1) (snapped), smoothed 1 ms; below ½ st fades to dry | y ½ (bit-exact dry) | 110 ms delay line, head phase |
 | noise | `a = d·y` × Level × follow | y 0 (bit-exact dry) | colour filter, envelope |
 | time (fine) | lookback = d·(1 − y)·range | y 1 | the M2 ring |
+| time (look back) | lookback = d·(1 − y)·cycle; Dry = 0..1 of the input | y 1 | the M2 ring |
 
 **Changes while playing.** Same kind and same choice/toggle params: the controls blend over the
 ramp. Same kind with a different mode/toggle (e.g. flanger → phaser): a dip to silence at mid-ramp
@@ -222,3 +223,23 @@ maps D63 onto the D62 work instead of restarting:
 - Pattern bank deferred: 12 slots × modules would make every `Device` heavy in the snapshot
   undo; it wants the R16 B5 map-by-id model first.
 
+## 7. ShaperBox 3 in imported Live sets
+
+When ShaperBox is not installed, `io/als_shaperbox.zig` reads the device's saved settings in the
+set (VST2, VST3 and AU) and builds our shaper device with the same modules in the same order. The
+VST3 / AU device stays beside it, bypassed, so an `.als` export still carries it. The importer reads
+only the settings stored in the user's own set (D180); it contains no presets or code.
+
+- Curve: x 0..8192 = one cycle; y −1..1. Time looks back (1 − y)/2 of a cycle; volume gain is
+  (y + 1)/2. Width is ±0.55 of the side around the centre (fitted, approximate).
+- Cycle lengths measured on a bounce: 1 beat, 1 bar, 8 bars. 1/2, 2 bars and 4 bars are assumed
+  from their place in the list, and the import report says so. Any other length is reported and
+  its module left out.
+- An 8-bar cycle is imported as a free rate at the set's tempo: it does not follow tempo changes.
+- Reported, not imported: separate low / high bands, triggered or free-running timing, the master
+  mix, modules we have no counterpart for, and automation of its parameters that we cannot follow.
+
+Kirchhoff-EQ gets the same treatment (`io/als_kirchhoff.zig`): when it is not installed, its saved
+bands become our EQ. Frequency, gain and Q use the scales the plug-in itself displays. Reported, not
+imported: dynamic bands, stereo placement, linear / mixed phase, filter types we lack; the slope of
+its cut bands and the low-shelf type are assumed. The two EQs' curves are not compared by ear or null.
