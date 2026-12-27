@@ -29,6 +29,23 @@ pub const Embed = union(enum) {
     juce_b64: Range,
     /// The parent is "VC2!" + u32 LE length + this XML (+ NUL and anything after it).
     vc2,
+    /// Verbatim bytes in the parent at [off, off+len), whose length the parent also states in
+    /// `sizes`: every such field moves by the same amount when the length changes.
+    sized: struct { off: usize, len: usize, sizes: [2]?SizeField },
+    /// A zlib stream in the parent at [off, off+len); `plain` / `packed_len` are the header words
+    /// before it that hold the unpacked / packed length.
+    zlib: struct { off: usize, len: usize, plain: ?SizeField, packed_len: ?SizeField }, // packed_len may count header words too
+};
+/// A u32 length field in a parent leaf.
+pub const SizeField = struct {
+    at: usize,
+    endian: std.builtin.Endian,
+
+    fn add(f: SizeField, b: []u8, delta: i64) !void {
+        const p = b[f.at..][0..4];
+        const v = @as(i64, std.mem.readInt(u32, p, f.endian)) + delta;
+        std.mem.writeInt(u32, p, std.math.cast(u32, v) orelse return error.OutOfRange, f.endian);
+    }
 };
 pub const Range = struct { off: usize, len: usize };
 
@@ -93,6 +110,14 @@ fn walk(ar: std.mem.Allocator, bytes: []const u8, path: []const u8, parent: ?usi
         return;
     }
     if (kind == .binary) {
+        // JSON, then NULs and bytes of the wrapper's own ("JUCEPrivateData")
+        if (bytes[0] == '{') if (std.mem.indexOfScalar(u8, bytes, 0)) |z| if (z > 1 and looksText(bytes[0..z])) {
+            try addCont(ar, cont, "{s}: JSON text, then {d} other bytes", .{ path, bytes.len - z });
+            try walk(ar, bytes[0..z], try child(ar, path, "json"), me, .{ .sized = .{ .off = 0, .len = z, .sizes = .{ null, null } } }, depth + 1, leaves, cont);
+            return;
+        };
+        if (try walkSized(ar, bytes, path, me, depth, leaves, cont)) return;
+        if (try walkZlib(ar, bytes, path, me, depth, leaves, cont)) return;
         if (valueTreeName(bytes)) |nm| try addCont(ar, cont, "{s}: probably a JUCE ValueTree in binary form (root type \"{s}\")", .{ path, nm });
         if (bytes.len >= 4 and isMagic(bytes[0..4])) try addCont(ar, cont, "{s}: binary, starts with the 4-byte ASCII tag \"{s}\"", .{ path, bytes[0..4] });
         if (bytes.len >= 2 and ((bytes[0] == 0x78 and (bytes[1] == 0x9c or bytes[1] == 0xda or bytes[1] == 0x01)) or (bytes[0] == 0x1f and bytes[1] == 0x8b)))
@@ -130,6 +155,88 @@ fn walk(ar: std.mem.Allocator, bytes: []const u8, path: []const u8, parent: ?usi
     }
     const t = std.mem.trimStart(u8, bytes, " \t\r\n\xef\xbb\xbf");
     if (t.len > 0 and t[0] == '<') try addCont(ar, cont, "{s}: XML text", .{path}) else if (t.len > 0 and (t[0] == '{' or t[0] == '[')) try addCont(ar, cont, "{s}: JSON text", .{path}) else try addCont(ar, cont, "{s}: plain text", .{path});
+}
+
+/// Headers that only state the length of a text chunk: the VST2 bank/program chunk
+/// (`CcnK` … `FBCh`/`FPCh`, big endian, the published fxb/fxp layout), alone or behind the
+/// "VstW" header a VST3 made from a VST2 puts first; and "sub3" (u32 LE XML length at 4, XML at 32).
+fn walkSized(ar: std.mem.Allocator, b: []const u8, path: []const u8, me: usize, depth: u8, leaves: *std.ArrayList(Leaf), cont: *std.ArrayList([]const u8)) !bool {
+    const c: usize = if (b.len > 16 and std.mem.eql(u8, b[0..4], "VstW")) 16 else 0;
+    if (b.len >= c + 160 and std.mem.eql(u8, b[c..][0..4], "CcnK")) {
+        const bank = std.mem.eql(u8, b[c + 8 ..][0..4], "FBCh");
+        if (!bank and !std.mem.eql(u8, b[c + 8 ..][0..4], "FPCh")) return false;
+        const size_at: usize = c + @as(usize, if (bank) 156 else 56);
+        const n: usize = std.mem.readInt(u32, b[size_at..][0..4], .big);
+        if (n > b.len - size_at - 4) return false;
+        try addCont(ar, cont, "{s}: {s}VST2 {s} chunk (\"CcnK\", big-endian lengths at {d} and {d})", .{ path, if (c > 0) "\"VstW\" header + " else "", if (bank) "bank" else "program", c + 4, size_at });
+        try walk(ar, b[size_at + 4 ..][0..n], try child(ar, path, "chunk"), me, .{ .sized = .{ .off = size_at + 4, .len = n, .sizes = .{ .{ .at = c + 4, .endian = .big }, .{ .at = size_at, .endian = .big } } } }, depth + 1, leaves, cont);
+        return true;
+    }
+    if (b.len > 37 and std.mem.eql(u8, b[0..4], "sub3") and std.mem.startsWith(u8, b[32..], "<?xml")) {
+        const n: usize = std.mem.readInt(u32, b[4..8], .little);
+        if (n > b.len - 32) return false;
+        try addCont(ar, cont, "{s}: \"sub3\" header (u32 LE XML length at 4), XML at 32", .{path});
+        try walk(ar, b[32..][0..n], try child(ar, path, "xml"), me, .{ .sized = .{ .off = 32, .len = n, .sizes = .{ .{ .at = 4, .endian = .little }, null } } }, depth + 1, leaves, cont);
+        return true;
+    }
+    return false;
+}
+
+/// A zlib stream behind a header of up to 64 bytes.
+fn walkZlib(ar: std.mem.Allocator, b: []const u8, path: []const u8, me: usize, depth: u8, leaves: *std.ArrayList(Leaf), cont: *std.ArrayList([]const u8)) !bool {
+    var off: usize = 0;
+    while (off < 64 and off + 8 < b.len) : (off += 1) {
+        if (b[off] != 0x78 or (@as(u16, b[off]) << 8 | b[off + 1]) % 31 != 0 or b[off + 1] & 0x20 != 0) continue;
+        const z = (try inflate(ar, b[off..])) orelse continue;
+        if (z.plain.len < 16) continue;
+        var plain: ?SizeField = null;
+        var pk: ?SizeField = null;
+        if (off >= 4) for (0..off - 3) |at| if ((off - at) % 4 == 0) for ([_]std.builtin.Endian{ .little, .big }) |en| {
+            const v = std.mem.readInt(u32, b[at..][0..4], en);
+            if (plain == null and v == z.plain.len) plain = .{ .at = at, .endian = en };
+            if (pk == null and (v == z.used or v == z.used + (off - at - 4))) pk = .{ .at = at, .endian = en };
+        };
+        try addCont(ar, cont, "{s}: zlib stream at {d}{s}{s}", .{ path, off, if (plain != null) ", unpacked length in the header" else "", if (pk != null) ", packed length in the header" else "" });
+        try walk(ar, z.plain, try child(ar, path, "zlib"), me, .{ .zlib = .{ .off = off, .len = z.used, .plain = plain, .packed_len = pk } }, depth + 1, leaves, cont);
+        return true;
+    }
+    return false;
+}
+
+fn inflate(ar: std.mem.Allocator, b: []const u8) !?struct { plain: []u8, used: usize } {
+    const flate = std.compress.flate;
+    var in: std.Io.Reader = .fixed(b);
+    const win = try ar.alloc(u8, flate.max_window_len);
+    var d: flate.Decompress = .init(&in, .zlib, win);
+    const out = d.reader.allocRemaining(ar, .limited(256 << 20)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    // the stream ends with the Adler-32 of what it holds: proves both the content and the end
+    if (in.seek < 6 or std.mem.readInt(u32, b[in.seek - 4 ..][0..4], .big) != std.hash.Adler32.hash(out)) return null;
+    return .{ .plain = out, .used = in.seek };
+}
+
+/// A valid zlib stream of stored (uncompressed) blocks.
+fn deflateStored(ar: std.mem.Allocator, b: []const u8) ![]u8 {
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(ar, &.{ 0x78, 0x01 });
+    var i: usize = 0;
+    while (true) {
+        const n: u16 = @intCast(@min(b.len - i, 65535));
+        var h: [5]u8 = undefined;
+        h[0] = if (i + n == b.len) 1 else 0;
+        std.mem.writeInt(u16, h[1..3], n, .little);
+        std.mem.writeInt(u16, h[3..5], ~n, .little);
+        try o.appendSlice(ar, &h);
+        try o.appendSlice(ar, b[i..][0..n]);
+        i += n;
+        if (i == b.len) break;
+    }
+    var a: [4]u8 = undefined;
+    std.mem.writeInt(u32, &a, std.hash.Adler32.hash(b), .big);
+    try o.appendSlice(ar, &a);
+    return o.items;
 }
 
 fn isMagic(b: []const u8) bool {
@@ -210,6 +317,45 @@ fn bplistData(ar: std.mem.Allocator, bytes: []const u8, path: []const u8, me: us
     }
 }
 
+/// `b` with the data object whose bytes are at `r` replaced by `new`, of any length: the object's
+/// length marker, the offset table and the trailer are rewritten.
+fn bplistReplace(ar: std.mem.Allocator, b: []const u8, r: Range, new: []const u8) ![]u8 {
+    if (b.len < 40) return error.BadState;
+    const tr = b[b.len - 32 ..];
+    const osz: usize = tr[6];
+    const nobj = std.math.cast(usize, std.mem.readInt(u64, tr[8..16], .big)) orelse return error.BadState;
+    const otab = std.math.cast(usize, std.mem.readInt(u64, tr[24..32], .big)) orelse return error.BadState;
+    if (osz == 0 or osz > 8 or otab > b.len - 32 or r.off + r.len > otab or nobj > (b.len - 32 - otab) / osz) return error.BadState;
+    const offs = try ar.alloc(usize, nobj);
+    var obj: usize = 0; // the object's marker: the last one before its bytes
+    for (offs, 0..) |*o, i| {
+        o.* = 0;
+        for (b[otab + i * osz ..][0..osz]) |c| o.* = o.* << 8 | c;
+        if (o.* < r.off and o.* > obj) obj = o.*;
+    }
+    if (obj == 0 or b[obj] >> 4 != 0x4) return error.BadState;
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(ar, b[0..obj]);
+    var h: [6]u8 = .{ 0x4f, 0x12, 0, 0, 0, 0 };
+    std.mem.writeInt(u32, h[2..6], @intCast(new.len), .big);
+    try o.appendSlice(ar, &h);
+    try o.appendSlice(ar, new);
+    const delta = @as(i64, @intCast(o.items.len)) - @as(i64, @intCast(r.off + r.len));
+    try o.appendSlice(ar, b[r.off + r.len .. otab]);
+    const new_tab = o.items.len;
+    for (offs) |x| {
+        const y: u32 = @intCast(if (x > obj) @as(i64, @intCast(x)) + delta else @as(i64, @intCast(x)));
+        var e: [4]u8 = undefined;
+        std.mem.writeInt(u32, &e, y, .big);
+        try o.appendSlice(ar, &e);
+    }
+    var t: [32]u8 = tr[0..32].*;
+    t[6] = 4;
+    std.mem.writeInt(u64, t[24..32], new_tab, .big);
+    try o.appendSlice(ar, &t);
+    return o.items;
+}
+
 // ---------------------------------------------------------------- base64
 
 const juce_table = ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
@@ -266,7 +412,185 @@ fn stdBase64(ar: std.mem.Allocator, data: []const u8) ![]u8 {
 // ---------------------------------------------------------------- text fields
 
 /// A value in a text leaf: `key` names it (stable across blobs), `off`/`len` locate the value.
-pub const Field = struct { key: []const u8, off: usize, len: usize };
+pub const Field = struct { key: []const u8, off: usize, len: usize, enc: FieldEnc = .text };
+
+/// How a named value is written: as text, or as one of the JUCE `var` types in a binary ValueTree.
+pub const FieldEnc = enum {
+    text,
+    i32le,
+    i64le,
+    f64le,
+    /// One byte: 2 = true, 3 = false.
+    juce_bool,
+
+    pub fn label(e: FieldEnc) []const u8 {
+        return switch (e) {
+            .text => "text",
+            .i32le => "int32 little-endian",
+            .i64le => "int64 little-endian",
+            .f64le => "float64 little-endian",
+            .juce_bool => "JUCE bool byte (2 = true, 3 = false)",
+        };
+    }
+};
+
+/// The number in a field, or null when it holds none.
+pub fn fieldNumber(e: FieldEnc, b: []const u8) ?f64 {
+    return switch (e) {
+        .text => if (std.mem.eql(u8, b, "true")) 1 else if (std.mem.eql(u8, b, "false")) 0 else std.fmt.parseFloat(f64, std.mem.trim(u8, b, " ")) catch null,
+        .i32le => @floatFromInt(std.mem.readInt(i32, b[0..4], .little)),
+        .i64le => @floatFromInt(std.mem.readInt(i64, b[0..8], .little)),
+        .f64le => @bitCast(std.mem.readInt(u64, b[0..8], .little)),
+        .juce_bool => if (b[0] == 2) 1 else 0,
+    };
+}
+
+/// The named values of a leaf: text fields, or a binary JUCE ValueTree's properties. Empty if
+/// the leaf is neither.
+pub fn fieldsOf(ar: std.mem.Allocator, kind: Kind, s: []const u8) ![]Field {
+    if (kind == .text) {
+        const t = std.mem.trimStart(u8, s, " \t\r\n\xef\xbb\xbf");
+        return if (t.len > 0 and (t[0] == '{' or t[0] == '[')) jsonFields(ar, s) else fields(ar, s);
+    }
+    if (valueTreeName(s) == null) return &.{};
+    var v: VtScan = .{ .ar = ar, .s = s };
+    v.node("", 0) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.BadState => return &.{}, // not a ValueTree after all
+    };
+    return v.out.items;
+}
+
+/// JUCE's published `ValueTree::writeToStream` layout: type, property count, name + var each,
+/// child count, children. Keys read "Root/Type[id]@property".
+const VtScan = struct {
+    ar: std.mem.Allocator,
+    s: []const u8,
+    i: usize = 0,
+    out: std.ArrayList(Field) = .empty,
+    seen: std.StringHashMapUnmanaged(u32) = .empty,
+
+    const E = error{ OutOfMemory, BadState };
+
+    fn str(v: *VtScan) E![]const u8 {
+        const z = std.mem.indexOfScalarPos(u8, v.s, v.i, 0) orelse return error.BadState;
+        defer v.i = z + 1;
+        return v.s[v.i..z];
+    }
+    fn count(v: *VtScan) E!usize {
+        if (v.i >= v.s.len) return error.BadState;
+        const n = v.s[v.i];
+        if (n > 4 or v.i + 1 + n > v.s.len) return error.BadState; // negative counts do not occur
+        var x: usize = 0;
+        for (v.s[v.i + 1 ..][0..n], 0..) |c, k| x |= @as(usize, c) << @intCast(8 * k);
+        v.i += 1 + @as(usize, n);
+        return x;
+    }
+    fn node(v: *VtScan, parent: []const u8, depth: u8) E!void {
+        if (depth > 60) return error.BadState;
+        const name = try v.str();
+        const Prop = struct { name: []const u8, off: usize, len: usize, enc: ?FieldEnc };
+        var props: std.ArrayList(Prop) = .empty;
+        var id: []const u8 = "";
+        for (0..try v.count()) |_| {
+            const pn = try v.str();
+            const n = try v.count();
+            if (n > v.s.len - v.i) return error.BadState;
+            defer v.i += n;
+            if (n == 0) continue;
+            const at = v.i + 1;
+            const body = v.s[at..][0 .. n - 1];
+            const p: Prop = switch (v.s[v.i]) {
+                1 => .{ .name = pn, .off = at, .len = 4, .enc = if (body.len == 4) .i32le else return error.BadState },
+                2, 3 => .{ .name = pn, .off = v.i, .len = 1, .enc = .juce_bool },
+                4 => .{ .name = pn, .off = at, .len = 8, .enc = if (body.len == 8) .f64le else return error.BadState },
+                6 => .{ .name = pn, .off = at, .len = 8, .enc = if (body.len == 8) .i64le else return error.BadState },
+                5 => blk: {
+                    if (id.len == 0 and std.ascii.eqlIgnoreCase(pn, "id")) id = std.mem.trimEnd(u8, body, "\x00");
+                    break :blk .{ .name = pn, .off = at, .len = body.len, .enc = null };
+                },
+                else => continue,
+            };
+            try props.append(v.ar, p);
+        }
+        const path = if (id.len > 0) try std.fmt.allocPrint(v.ar, "{s}{s}{s}[{s}]", .{ parent, if (parent.len > 0) "/" else "", name, id }) else try std.fmt.allocPrint(v.ar, "{s}{s}{s}", .{ parent, if (parent.len > 0) "/" else "", name });
+        for (props.items) |p| if (p.enc) |e| {
+            try push(v.ar, &v.out, &v.seen, try std.fmt.allocPrint(v.ar, "{s}@{s}", .{ path, p.name }), p.off, p.len);
+            v.out.items[v.out.items.len - 1].enc = e;
+        };
+        for (0..try v.count()) |_| try v.node(path, depth + 1);
+    }
+};
+
+/// JSON values keyed by their path ("json:Context State/Value/Gain", "json:bands/[3]/freq").
+fn jsonFields(ar: std.mem.Allocator, s: []const u8) ![]Field {
+    var j: JsonScan = .{ .ar = ar, .s = s };
+    j.value("", 0) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.BadState => {}, // keep what was read before the damage
+    };
+    return j.out.items;
+}
+
+const JsonScan = struct {
+    ar: std.mem.Allocator,
+    s: []const u8,
+    i: usize = 0,
+    out: std.ArrayList(Field) = .empty,
+    seen: std.StringHashMapUnmanaged(u32) = .empty,
+
+    const E = error{ OutOfMemory, BadState };
+
+    fn peek(j: *JsonScan) E!u8 {
+        while (j.i < j.s.len and (std.ascii.isWhitespace(j.s[j.i]) or j.s[j.i] >= 0x80 and j.i < 3)) j.i += 1;
+        return if (j.i < j.s.len) j.s[j.i] else error.BadState;
+    }
+    fn string(j: *JsonScan) E!Range {
+        if (try j.peek() != '"') return error.BadState;
+        const a = j.i + 1;
+        var e = a;
+        while (e < j.s.len and j.s[e] != '"') e += if (j.s[e] == '\\') 2 else 1;
+        if (e >= j.s.len) return error.BadState;
+        j.i = e + 1;
+        return .{ .off = a, .len = e - a };
+    }
+    fn value(j: *JsonScan, path: []const u8, depth: u8) E!void {
+        if (depth > 100) return error.BadState;
+        const sep = if (path.len > 0) "/" else "";
+        switch (try j.peek()) {
+            '{' => {
+                j.i += 1;
+                while (try j.peek() != '}') {
+                    const k = try j.string();
+                    if (try j.peek() != ':') return error.BadState;
+                    j.i += 1;
+                    try j.value(try std.fmt.allocPrint(j.ar, "{s}{s}{s}", .{ path, sep, j.s[k.off..][0..k.len] }), depth + 1);
+                    if (try j.peek() == ',') j.i += 1;
+                }
+                j.i += 1;
+            },
+            '[' => {
+                j.i += 1;
+                var n: usize = 0;
+                while (try j.peek() != ']') : (n += 1) {
+                    try j.value(try std.fmt.allocPrint(j.ar, "{s}{s}[{d}]", .{ path, sep, n }), depth + 1);
+                    if (try j.peek() == ',') j.i += 1;
+                }
+                j.i += 1;
+            },
+            '"' => {
+                const r = try j.string();
+                try push(j.ar, &j.out, &j.seen, try std.fmt.allocPrint(j.ar, "json:{s}", .{path}), r.off, r.len);
+            },
+            else => {
+                const a = j.i;
+                while (j.i < j.s.len and (std.ascii.isAlphanumeric(j.s[j.i]) or j.s[j.i] == '.' or j.s[j.i] == '-' or j.s[j.i] == '+')) j.i += 1;
+                if (j.i == a) return error.BadState;
+                try push(j.ar, &j.out, &j.seen, try std.fmt.allocPrint(j.ar, "json:{s}", .{path}), a, j.i - a);
+            },
+        }
+    }
+};
 
 /// XML attributes (`name="v"`, keyed by the element and its id-like attribute), XML element
 /// text (`<tag>v</tag>`), plist `<key>K</key><real|integer|string>v</…>`, JSON `"k": v`.
@@ -387,6 +711,9 @@ pub const Unit = enum {
     plain,
     display,
     step,
+    /// The value moves with the parameter, in one direction, on a curve none of the units above
+    /// gives: only the sampled pairs are known.
+    sampled,
 
     pub fn label(u: Unit) []const u8 {
         return switch (u) {
@@ -394,6 +721,7 @@ pub const Unit = enum {
             .plain => "plain units (min + v × (max − min))",
             .display => "the display string's number",
             .step => "step index (round(v × steps))",
+            .sampled => "own curve (only the sampled pairs in the evidence)",
         };
     }
 };
@@ -487,7 +815,7 @@ pub const Where = union(enum) {
     /// Binary leaf, `enc` at byte `offset` of the leaf.
     binary: struct { offset: usize, enc: Enc },
     /// Text leaf, the value of `key`; `decimals` as the default wrote it (null = integer form).
-    text: struct { key: []const u8, decimals: ?u8, boolean: bool = false },
+    text: struct { key: []const u8, decimals: ?u8, boolean: bool = false, enc: FieldEnc = .text },
     /// Bytes changed but no encoding fitted every sample: [first, last] changed byte.
     opaque_bytes: struct { first: usize, last: usize, length_changes: bool },
     none,
@@ -510,6 +838,7 @@ pub fn unitValue(u: Unit, m: ParamMeta, s: Sample) ?f64 {
         .plain => if (m.plain_min == 0 and m.plain_max == 1) null else m.plain_min + s.norm * (m.plain_max - m.plain_min),
         .display => displayNumber(s.display),
         .step => if (m.steps == 0) null else @round(s.norm * @as(f64, @floatFromInt(m.steps))),
+        .sampled => null,
     };
 }
 
@@ -560,7 +889,7 @@ pub fn infer(ar: std.mem.Allocator, base: []const u8, samples: []const Sample, m
     for (samples, trees) |s, *t| t.* = try unwrap(ar, s.blob);
 
     var best: Finding = .{};
-    var best_score: i32 = -1;
+    var best_score: i32 = std.math.minInt(i32);
     var n_fit: u32 = 0;
     var opaque_f: Finding = .{};
 
@@ -593,55 +922,58 @@ pub fn infer(ar: std.mem.Allocator, base: []const u8, samples: []const Sample, m
             vol = vm.leaves[j].bytes;
         };
 
-        if (L.kind == .text) {
-            const f0 = try fields(ar, L.bytes);
-            const fs = try ar.alloc([]Field, samples.len);
-            for (sl, fs) |b, *f| f.* = try fields(ar, b);
+        const has_child = for (t0.leaves) |c| {
+            if (c.parent == li) break true;
+        } else false; // changes in there are reported at the child
+        const f0 = try fieldsOf(ar, L.kind, L.bytes);
+        if (L.kind == .text or f0.len > 0) {
+            const maps = try ar.alloc(FieldMap, samples.len);
+            const own = try fieldMap(ar, L.bytes, f0);
+            for (trees, sl, maps) |t, b, *mp| mp.* = if (std.mem.eql(u8, b, L.bytes)) own else try fieldMap(ar, b, try fieldsOf(ar, t.leaves[t.find(L.path).?].kind, b));
+            const vmap: ?FieldMap = if (vol) |vb| try fieldMap(ar, vb, try fieldsOf(ar, L.kind, vb)) else null;
+            const vals = try ar.alloc([]const u8, samples.len);
+            const nums = try ar.alloc(f64, samples.len);
+            var moved = false; // a named value other than the volatile ones
             for (f0) |fd| {
                 const v0 = L.bytes[fd.off..][0..fd.len];
-                if (vol) |vb| if (fieldValue(ar, vb, fd.key)) |vv| if (!std.mem.eql(u8, vv, v0)) continue;
-                var vals = try ar.alloc([]const u8, samples.len);
-                var ok = true;
+                if (vmap) |vm| if (vm.get(fd.key)) |vv| if (!std.mem.eql(u8, vv.bytes, v0)) continue;
                 var any = false;
-                for (fs, sl, 0..) |f, b, k| {
-                    const hit = findField(f, fd.key) orelse {
-                        ok = false;
-                        break;
-                    };
-                    vals[k] = b[hit.off..][0..hit.len];
-                    if (!std.mem.eql(u8, vals[k], v0)) any = true;
-                }
+                const ok = for (maps, 0..) |mp, k| {
+                    const hit = mp.get(fd.key) orelse break false;
+                    if (hit.enc != fd.enc) break false;
+                    vals[k] = hit.bytes;
+                    if (!std.mem.eql(u8, hit.bytes, v0)) any = true;
+                } else true;
+                if (any or !ok) moved = true;
                 if (!ok or !any) continue;
-                const isbool = std.mem.eql(u8, v0, "true") or std.mem.eql(u8, v0, "false");
-                for (units) |u| {
-                    var fit = true;
-                    var distinct = std.AutoHashMapUnmanaged(u64, void).empty;
-                    for (samples, vals) |s, vs| {
-                        const want = unitValue(u, m, s) orelse {
-                            fit = false;
-                            break;
-                        };
-                        const got: f64 = if (isbool) (if (std.mem.eql(u8, vs, "true")) 1 else 0) else std.fmt.parseFloat(f64, std.mem.trim(u8, vs, " ")) catch {
-                            fit = false;
-                            break;
-                        };
-                        if (!close(got, want, u, false, decimalsOf(vs), s.display)) {
-                            fit = false;
-                            break;
-                        }
-                        try distinct.put(ar, @bitCast(got), {});
-                    }
-                    if (!fit or distinct.count() < 2) continue;
-                    n_fit += 1;
-                    const score = scoreOf(L.depth, distinct.count(), u, true);
-                    if (score > best_score) {
-                        best_score = score;
-                        best = .{ .leaf = L.path, .where = .{ .text = .{ .key = fd.key, .decimals = if (std.mem.indexOfScalar(u8, v0, '.') != null) decimalsOf(v0) else null, .boolean = isbool } }, .unit = u, .distinct = distinct.count(), .confidence = conf(distinct.count()) };
-                    }
-                    break;
+                const numeric = for (vals, nums) |v, *x| {
+                    x.* = fieldNumber(fd.enc, v) orelse break false;
+                } else true;
+                if (!numeric) continue;
+                const isbool = fd.enc == .text and (std.mem.eql(u8, v0, "true") or std.mem.eql(u8, v0, "false"));
+                var distinct = std.AutoHashMapUnmanaged(u64, void).empty;
+                var dec: ?u8 = null;
+                for (vals, nums) |v, x| {
+                    try distinct.put(ar, @bitCast(x), {});
+                    if (fd.enc == .text and std.mem.indexOfScalar(u8, v, '.') != null) dec = @max(dec orelse 0, decimalsOf(v));
+                }
+                if (distinct.count() < 2) continue;
+                const unit: Unit = for (units) |u| {
+                    const fit = for (samples, vals, nums) |s, v, got| {
+                        const want = unitValue(u, m, s) orelse break false;
+                        if (!close(got, want, u, false, if (fd.enc == .text) decimalsOf(v) else null, s.display)) break false;
+                    } else true;
+                    if (fit) break u;
+                } else if (monotone(samples, nums)) .sampled else continue;
+                n_fit += 1;
+                const score = scoreOf(L.depth, distinct.count(), unit, true);
+                if (score > best_score) {
+                    best_score = score;
+                    const found: Finding = .{ .leaf = L.path, .where = .{ .text = .{ .key = fd.key, .decimals = dec, .boolean = isbool, .enc = fd.enc } }, .unit = unit, .distinct = distinct.count(), .confidence = if (unit == .sampled) .medium else conf(distinct.count()) };
+                    best = found;
                 }
             }
-            if (opaque_f.confidence == .none) opaque_f = opaqueOf(L, sl);
+            if (opaque_f.confidence == .none and !has_child and (moved or f0.len == 0)) opaque_f = opaqueOf(L, sl);
             continue;
         }
 
@@ -651,11 +983,11 @@ pub fn infer(ar: std.mem.Allocator, base: []const u8, samples: []const Sample, m
             same_len = false;
         };
         if (!same_len) {
-            if (opaque_f.confidence == .none) opaque_f = opaqueOf(L, sl);
+            if (opaque_f.confidence == .none and !has_child) opaque_f = opaqueOf(L, sl);
             continue;
         }
         var cand: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
-        for (sl) |b| for (b, L.bytes, 0..) |x, y, p| if (x != y) {
+        for (sl) |b| for (b, L.bytes, 0..) |x, y, p| if (x != y and !inChild(t0, li, p)) {
             if (vol) |vb| if (vb.len == L.bytes.len and vb[p] != y) continue;
             var o: usize = p -| 7;
             while (o <= p) : (o += 1) try cand.put(ar, o, {});
@@ -687,16 +1019,42 @@ pub fn infer(ar: std.mem.Allocator, base: []const u8, samples: []const Sample, m
                 const score = scoreOf(L.depth, distinct.count(), u, false) + @as(i32, @intCast(e.size()));
                 if (score > best_score) {
                     best_score = score;
-                    best = .{ .leaf = L.path, .where = .{ .binary = .{ .offset = off, .enc = e } }, .unit = u, .distinct = distinct.count(), .confidence = conf(distinct.count()) };
+                    const found: Finding = .{ .leaf = L.path, .where = .{ .binary = .{ .offset = off, .enc = e } }, .unit = u, .distinct = distinct.count(), .confidence = conf(distinct.count()) };
+                    best = found;
                 }
                 break;
             }
         };
-        if (opaque_f.confidence == .none) opaque_f = opaqueOf(L, sl);
+        if (opaque_f.confidence == .none and !has_child) opaque_f = opaqueOf(L, sl);
     }
-    if (best_score < 0) return opaque_f;
+    if (best_score == std.math.minInt(i32)) return opaque_f;
     best.also = n_fit -| 1;
     return best;
+}
+
+const FieldMap = std.StringHashMapUnmanaged(struct { bytes: []const u8, enc: FieldEnc });
+
+fn fieldMap(ar: std.mem.Allocator, s: []const u8, fs: []const Field) !FieldMap {
+    var m: FieldMap = .empty;
+    try m.ensureTotalCapacity(ar, @intCast(fs.len));
+    for (fs) |f| m.putAssumeCapacity(f.key, .{ .bytes = s[f.off..][0..f.len], .enc = f.enc });
+    return m;
+}
+
+/// Whether the stored numbers only ever rise, or only ever fall, as the parameter rises, and
+/// differ wherever the display text does (a "state changed" flag moves with everything).
+fn monotone(samples: []const Sample, nums: []const f64) bool {
+    var up = true;
+    var down = true;
+    for (samples, nums) |a, x| for (samples, nums) |b, y| {
+        if (a.norm == b.norm and x != y) return false;
+        if (a.norm < b.norm and x > y) up = false;
+        if (a.norm < b.norm and x < y) down = false;
+        if (a.display.len > 0 and b.display.len > 0) {
+            if (x == y and !std.mem.eql(u8, a.display, b.display)) return false;
+        } else if (a.norm != b.norm and x == y) return false;
+    };
+    return up or down;
 }
 
 fn scoreOf(depth: u8, distinct: u32, u: Unit, text: bool) i32 {
@@ -706,6 +1064,7 @@ fn scoreOf(depth: u8, distinct: u32, u: Unit, text: bool) i32 {
         .plain => 3,
         .step => 2,
         .display => 1,
+        .sampled => -10_000, // any exact unit anywhere in the leaf wins
     };
     return @as(i32, depth) * 1000 + @as(i32, @intCast(@min(distinct, 50))) * 20 + ur;
 }
@@ -733,15 +1092,21 @@ fn opaqueOf(L: Leaf, sl: []const []const u8) Finding {
     return .{ .leaf = L.path, .where = .{ .opaque_bytes = .{ .first = first, .last = @max(first, last), .length_changes = lc } }, .confidence = .low };
 }
 
+/// Whether byte `p` of leaf `li` lies in a chunk that is a leaf of its own.
+fn inChild(t: Tree, li: usize, p: usize) bool {
+    for (t.leaves) |c| if (c.parent == li) switch (c.embed) {
+        .root => {},
+        .vc2 => if (p >= 8 and p < 8 + c.bytes.len) return true,
+        .raw, .std_b64, .juce_b64 => |r| if (p >= r.off and p < r.off + r.len) return true,
+        .sized => |r| if (p >= r.off and p < r.off + r.len) return true,
+        .zlib => |r| if (p >= r.off and p < r.off + r.len) return true,
+    };
+    return false;
+}
+
 fn findField(fs: []const Field, key: []const u8) ?Field {
     for (fs) |f| if (std.mem.eql(u8, f.key, key)) return f;
     return null;
-}
-
-fn fieldValue(ar: std.mem.Allocator, text: []const u8, key: []const u8) ?[]const u8 {
-    const fs = fields(ar, text) catch return null;
-    const f = findField(fs, key) orelse return null;
-    return text[f.off..][0..f.len];
 }
 
 // ---------------------------------------------------------------- write (round trip)
@@ -760,15 +1125,29 @@ pub fn write(ar: std.mem.Allocator, base: []const u8, f: Finding, value: f64) ![
             w.enc.encode(value, nb[w.offset..][0..w.enc.size()]);
         },
         .text => |w| {
-            const fs = try fields(ar, L.bytes);
+            const fs = try fieldsOf(ar, L.kind, L.bytes);
             const fd = findField(fs, w.key) orelse return error.NoSuchKey;
-            var txt: std.ArrayList(u8) = .empty;
-            if (w.boolean) {
-                try txt.appendSlice(ar, if (value >= 0.5) "true" else "false");
-            } else if (w.decimals) |d| {
-                try txt.print(ar, "{d:.[1]}", .{ value, d });
-            } else try txt.print(ar, "{d}", .{@as(i64, @intFromFloat(@round(value)))});
-            nb = try std.mem.concat(ar, u8, &.{ L.bytes[0..fd.off], txt.items, L.bytes[fd.off + fd.len ..] });
+            if (w.enc != .text) {
+                nb = try ar.dupe(u8, L.bytes);
+                const p = nb[fd.off..][0..fd.len];
+                switch (w.enc) {
+                    .text => unreachable,
+                    .i32le => std.mem.writeInt(i32, p[0..4], std.math.lossyCast(i32, @round(value)), .little),
+                    .i64le => std.mem.writeInt(i64, p[0..8], std.math.lossyCast(i64, @round(value)), .little),
+                    .f64le => std.mem.writeInt(u64, p[0..8], @bitCast(value), .little),
+                    .juce_bool => p[0] = if (value >= 0.5) 2 else 3,
+                }
+            } else {
+                var txt: std.ArrayList(u8) = .empty;
+                if (w.boolean) {
+                    try txt.appendSlice(ar, if (value >= 0.5) "true" else "false");
+                } else if (w.decimals) |d| {
+                    try txt.print(ar, "{d:.[1]}", .{ value, d });
+                } else if (f.unit != .step and f.unit != .sampled and @abs(value - @round(value)) > 1e-6) {
+                    try txt.print(ar, "{d:.6}", .{value}); // the samples only happened to be whole
+                } else try txt.print(ar, "{d}", .{@as(i64, @intFromFloat(@round(value)))});
+                nb = try std.mem.concat(ar, u8, &.{ L.bytes[0..fd.off], txt.items, L.bytes[fd.off + fd.len ..] });
+            }
         },
         else => return error.NotLocated,
     }
@@ -781,13 +1160,25 @@ pub fn write(ar: std.mem.Allocator, base: []const u8, f: Finding, value: f64) ![
         bytes = switch (e) {
             .root => unreachable,
             .raw => |r| blk: {
-                if (bytes.len != r.len) return error.LengthChanged;
+                if (bytes.len != r.len) break :blk try bplistReplace(ar, P.bytes, r, bytes);
                 const o = try ar.dupe(u8, P.bytes);
                 @memcpy(o[r.off..][0..r.len], bytes);
                 break :blk o;
             },
             .std_b64 => |r| try std.mem.concat(ar, u8, &.{ P.bytes[0..r.off], try stdBase64(ar, bytes), P.bytes[r.off + r.len ..] }),
             .juce_b64 => |r| try std.mem.concat(ar, u8, &.{ P.bytes[0..r.off], try juceBase64(ar, bytes), P.bytes[r.off + r.len ..] }),
+            .sized => |r| blk: {
+                const o = try std.mem.concat(ar, u8, &.{ P.bytes[0..r.off], bytes, P.bytes[r.off + r.len ..] });
+                for (r.sizes) |x| if (x) |sf| try sf.add(o, @as(i64, @intCast(bytes.len)) - @as(i64, @intCast(r.len)));
+                break :blk o;
+            },
+            .zlib => |r| blk: {
+                const z = try deflateStored(ar, bytes);
+                const o = try std.mem.concat(ar, u8, &.{ P.bytes[0..r.off], z, P.bytes[r.off + r.len ..] });
+                if (r.plain) |sf| std.mem.writeInt(u32, o[sf.at..][0..4], @intCast(bytes.len), sf.endian);
+                if (r.packed_len) |sf| try sf.add(o, @as(i64, @intCast(z.len)) - @as(i64, @intCast(r.len)));
+                break :blk o;
+            },
             .vc2 => blk: {
                 const old_n = std.mem.readInt(u32, P.bytes[4..8], .little);
                 var hdr: [8]u8 = undefined;
@@ -915,4 +1306,194 @@ test "a parameter that changes nothing in the blob is reported as such" {
     const ss = [_]Sample{ .{ .norm = 0, .blob = base }, .{ .norm = 1, .blob = base } };
     const f = try infer(ar, base, &ss, .{}, null);
     try testing.expectEqual(Confidence.none, f.confidence);
+}
+
+/// base / samples made by `mk` for a parameter in normalised units; checks the leaf, then that a
+/// written value comes back through every container.
+fn expectRoundTrip(ar: std.mem.Allocator, leaf: []const u8, key: []const u8, comptime mk: fn (std.mem.Allocator, f64) anyerror![]u8) !void {
+    const base = try mk(ar, 0.5);
+    var ss: [4]Sample = undefined;
+    for (&ss, [_]f64{ 0.5, 0, 0.25, 1 }) |*s, v| s.* = .{ .norm = v, .blob = try mk(ar, v) };
+    const f = try infer(ar, base, &ss, .{}, null);
+    try testing.expectEqualStrings(leaf, f.leaf);
+    try testing.expectEqualStrings(key, f.where.text.key);
+    try testing.expectEqual(Unit.normalized, f.unit);
+    const w = try write(ar, base, f, 0.75);
+    const t = try unwrap(ar, w);
+    const L = t.leaves[t.find(leaf) orelse return error.LostLeaf];
+    const fd = findField(try fieldsOf(ar, L.kind, L.bytes), key).?;
+    try testing.expectEqual(@as(?f64, 0.75), fieldNumber(fd.enc, L.bytes[fd.off..][0..fd.len]));
+}
+
+fn put32(b: []u8, v: usize, e: std.builtin.Endian) void {
+    std.mem.writeInt(u32, b[0..4], @intCast(v), e);
+}
+
+fn zlibJson(ar: std.mem.Allocator, v: f64) ![]u8 {
+    const js = try std.fmt.allocPrint(ar, "{{\n \"State\": {{\"Value\": {{\"Gain\": {{\"Value\": {d}}}, \"Mix\": {{\"Value\": 7}}}}}}, \"list\": [1, {{\"a\": \"b\"}}]\n}}", .{v});
+    const z = try deflateStored(ar, js);
+    var h: [16]u8 = "\xde\x8a\x68\x00\x04\x00\x00\x00........".*;
+    put32(h[8..12], z.len + 4, .little); // counts the next word too
+    put32(h[12..16], js.len, .little);
+    return std.mem.concat(ar, u8, &.{ &h, z, "tail" });
+}
+
+test "zlib behind a header with both lengths, JSON keyed by path" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try expectRoundTrip(ar, "/zlib", "json:State/Value/Gain/Value", zlibJson);
+    const t = try unwrap(ar, try zlibJson(ar, 0.5));
+    const e = t.leaves[1].embed.zlib;
+    try testing.expectEqual(@as(usize, 8), e.packed_len.?.at);
+    try testing.expectEqual(@as(usize, 12), e.plain.?.at);
+    try testing.expectEqualStrings("tail", t.leaves[0].bytes[e.off + e.len ..]);
+}
+
+test "a really compressed zlib stream; a damaged one is not unpacked" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // python3: zlib.compress(b"3daw " * 20)
+    const z = "\x78\x9c\x33\x4e\x49\x2c\x57\x30\xa6\x2d\x01\x00";
+    const plain = "3daw " ** 20;
+    var a: [4]u8 = undefined;
+    std.mem.writeInt(u32, &a, std.hash.Adler32.hash(plain), .big);
+    const good = try std.mem.concat(ar, u8, &.{ z, &a, "rest" });
+    const r = (try inflate(ar, good)).?;
+    try testing.expectEqualStrings(plain, r.plain);
+    try testing.expectEqual(good.len - 4, r.used);
+    good[z.len] ^= 1;
+    try testing.expect((try inflate(ar, good)) == null);
+}
+
+fn vstwBank(ar: std.mem.Allocator, v: f64) ![]u8 {
+    const js = try std.fmt.allocPrint(ar, "{{\n    \"Bypass\": \"0.0\",\n    \"Vol.\": \"{d}\"\n}}\n\x00", .{v});
+    const h = try ar.alloc(u8, 176);
+    @memset(h, 0);
+    @memcpy(h[0..4], "VstW");
+    @memcpy(h[16..20], "CcnK");
+    @memcpy(h[24..28], "FBCh");
+    put32(h[20..24], 152 + js.len, .big);
+    put32(h[172..176], js.len, .big);
+    return std.mem.concat(ar, u8, &.{ h, js });
+}
+
+test "VST2 bank chunk behind VstW: both lengths follow the text" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try expectRoundTrip(ar, "/chunk", "json:Vol.", vstwBank);
+    const base = try vstwBank(ar, 0.5);
+    const f: Finding = .{ .leaf = "/chunk", .where = .{ .text = .{ .key = "json:Vol.", .decimals = 3 } } };
+    try testing.expectEqualSlices(u8, try vstwBank(ar, 0.125), try write(ar, base, f, 0.125));
+}
+
+fn sub3(ar: std.mem.Allocator, v: f64) ![]u8 {
+    const x = try std.fmt.allocPrint(ar, "<?xml version=\"1.0\"?><patch><a_level type=\"2\" value=\"{d}\" /></patch>", .{v});
+    var h: [32]u8 = @splat(0);
+    @memcpy(h[0..4], "sub3");
+    put32(h[4..8], x.len, .little);
+    return std.mem.concat(ar, u8, &.{ &h, x, "\x01\x02wavetable" });
+}
+
+fn plistOf(ar: std.mem.Allocator, data: []const u8) ![]u8 {
+    // {"k": data, "z": "end"}: the string after the data must move with it
+    const objs = [_][]const u8{ "\xd2\x01\x02\x03\x04", "\x51k", "\x51z", try std.mem.concat(ar, u8, &.{ &.{ 0x4f, 0x11, @intCast(data.len >> 8), @truncate(data.len) }, data }), "\x53end" };
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(ar, "bplist00");
+    var tab: std.ArrayList(u8) = .empty;
+    for (objs) |x| {
+        try tab.appendSlice(ar, &.{ @intCast(o.items.len >> 8), @truncate(o.items.len) });
+        try o.appendSlice(ar, x);
+    }
+    var t: [32]u8 = @splat(0);
+    t[6] = 2;
+    t[7] = 1;
+    t[15] = objs.len;
+    std.mem.writeInt(u64, t[24..32], o.items.len, .big);
+    try o.appendSlice(ar, tab.items);
+    try o.appendSlice(ar, &t);
+    return o.items;
+}
+
+fn sub3Plist(ar: std.mem.Allocator, v: f64) ![]u8 {
+    return plistOf(ar, try sub3(ar, v));
+}
+
+test "sub3 XML, alone and in a binary plist whose data object grows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try expectRoundTrip(ar, "/xml", "a_level@value", sub3);
+    try expectRoundTrip(ar, "/bplist:data1/xml", "a_level@value", sub3Plist);
+    // the object after the data is still found through the rewritten table
+    const p = try plistOf(ar, "short");
+    const q = try bplistReplace(ar, p, unwrapRange(try unwrap(ar, p)), "a longer data object" ** 20);
+    const tab: usize = @intCast(std.mem.readInt(u64, q[q.len - 8 ..][0..8], .big));
+    const last = std.mem.readInt(u32, q[tab + 16 ..][0..4], .big);
+    try testing.expectEqualStrings("\x53end", q[last..][0..4]);
+}
+
+fn unwrapRange(t: Tree) Range {
+    return t.leaves[1].embed.raw;
+}
+
+fn valueTree(ar: std.mem.Allocator, v: f64) ![]u8 {
+    var d: [8]u8 = undefined;
+    std.mem.writeInt(u64, &d, @bitCast(v), .little);
+    return std.mem.concat(ar, u8, &.{
+        "PluginState\x00\x01\x01version\x00\x01\x05\x01\x4a\x00\x00\x00\x01\x02", // int 74, 2 children
+        "float\x00\x01\x02id\x00\x01\x05\x05mix\x00value\x00\x01\x09\x04", &d, "\x00", // string id, double, no children
+        "bool\x00\x01\x02id\x00\x01\x04\x05on\x00value\x00\x01\x01\x02\x00", // string id, true
+    });
+}
+
+test "binary JUCE ValueTree: properties by name" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const fs = try fieldsOf(ar, .binary, try valueTree(ar, 0.5));
+    try testing.expectEqual(@as(usize, 3), fs.len);
+    try testing.expectEqualStrings("PluginState/bool[on]@value", fs[2].key);
+    try testing.expectEqual(FieldEnc.juce_bool, fs[2].enc);
+    try expectRoundTrip(ar, "/", "PluginState/float[mix]@value", valueTree);
+}
+
+test "a value on its own curve is located, but only as sampled" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const base = try sub3(ar, 0.125);
+    var ss: [4]Sample = undefined;
+    for (&ss, [_]f64{ 0.5, 0, 0.25, 1 }) |*s, v| s.* = .{ .norm = v, .blob = try sub3(ar, v * v * v) };
+    var f = try infer(ar, base, &ss, .{}, null);
+    try testing.expectEqual(Unit.sampled, f.unit);
+    try testing.expectEqual(Confidence.medium, f.confidence);
+    ss[2].blob = try sub3(ar, 9); // up, then down: no curve
+    f = try infer(ar, base, &ss, .{}, null);
+    try testing.expectEqual(Confidence.low, f.confidence);
+}
+
+test "a switch in a text leaf keeps its key when the container's raw bytes also fit" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const base = try sub3Plist(ar, 0);
+    const ss = [_]Sample{ .{ .norm = 0, .blob = base }, .{ .norm = 1, .blob = try sub3Plist(ar, 1) } };
+    const f = try infer(ar, base, &ss, .{ .steps = 1 }, null);
+    try testing.expectEqualStrings("/bplist:data1/xml", f.leaf);
+    try testing.expectEqualStrings("a_level@value", f.where.text.key);
+}
+
+test "a flag that flips on any change is not the parameter" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const base = try sub3(ar, 0);
+    var ss: [4]Sample = undefined;
+    for (&ss, [_]f64{ 0, 1, 0.25, 0.75 }, [_][]const u8{ "0 %", "100 %", "25 %", "75 %" }) |*s, v, d|
+        s.* = .{ .norm = v, .display = d, .blob = try sub3(ar, if (v == 0) 0 else 1) };
+    const f = try infer(ar, base, &ss, .{}, null);
+    try testing.expectEqual(Confidence.low, f.confidence);
 }

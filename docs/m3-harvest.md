@@ -127,9 +127,17 @@ The tools also run on their own: `zig build plugharvest -- --help` and
   each state through `setState`, then reads `params()` and `valueToText`.
 - `src/harvest/spec.zig`: plugspec. It reads the default state twice (bytes that differ are
   marked volatile), then sets each parameter to 4 values, reads the state each time, infers the
-  encoding and runs the round trip.
+  encoding and runs the round trip. The round trip always starts from the default state, so a
+  state the plug-in ignores cannot pass. A plug-in that loads states late (Surge XT) gets the state
+  a second time; one that copies changes into its state late (ShaperBox 3) is read after a wait.
+  A plug-in that crashes on its first silent blocks is studied without running audio (VST3 and AU
+  get no song position from this host yet, and some plug-ins expect one). Any other failure is that
+  plug-in's result; the run goes on.
 - `src/harvest/blob.zig`: container unwrapping, text fields, encoding inference and spec-only
-  write-back. It is pure and unit-tested.
+  write-back. It is pure and unit-tested. Besides JUCE's own wrappers and property lists it opens
+  zlib streams behind a short header, VST2 `CcnK` chunks (also behind `VstW`), `sub3` XML and binary
+  JUCE ValueTrees; JSON values are keyed by path. Unit "own curve" means that the location is
+  known but the value follows no simple formula, only the sampled pairs.
 - `src/harvest/common.zig`: installed plug-ins from metadata (plugcheck's inventory, the AU
   registry), the never-instantiate rules, the window watchdog and progress.
 - In the host (`src/plugins/`):
