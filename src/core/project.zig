@@ -3603,8 +3603,13 @@ test "Beats settings: set, validated, undone, kept by copies" {
 pub const module_params = 4;
 
 const time_specs = [_]fx.Spec{
-    .{ .name = "Range", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Linked", "2.5 ms", "10 ms", "20 ms" } },
+    .{ .name = "Range", .min = 0, .max = 4, .def = 0, .scale = .choice, .choices = &.{ "Linked", "2.5 ms", "10 ms", "20 ms", "Look back" } },
+    // "Dry", not "Mix": shapes saved before it existed read 0 = fully shaped, as they sounded
+    .{ .name = "Dry", .unit = "%", .min = 0, .max = 1, .def = 0 },
 };
+/// Time module Range "Look back": the curve is the distance back from now, up to one whole cycle
+/// (y 1 = now, 0 = a cycle ago), so it reaches into the cycle before ("Linked" stops at its start).
+pub const time_look_back: f32 = 4;
 const width_specs = [_]fx.Spec{
     .{ .name = "Max width", .unit = "%", .min = 1, .max = 4, .def = 2 },
     .{ .name = "Output", .unit = "dB", .min = -12, .max = 12, .def = 0 },

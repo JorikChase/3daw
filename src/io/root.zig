@@ -37,6 +37,8 @@ test {
     _ = als;
     _ = als.plug;
     _ = als.plug.builtin;
+    _ = @import("als_shaperbox.zig");
+    _ = @import("als_kirchhoff.zig");
     _ = smf;
     _ = inst_preset;
     _ = specimen_file;

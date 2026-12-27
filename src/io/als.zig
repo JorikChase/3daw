@@ -25,6 +25,8 @@ const builtin = @import("builtin");
 const core = @import("core");
 const wav = @import("wav.zig");
 pub const plug = @import("als_plugins.zig");
+const shaperbox = @import("als_shaperbox.zig");
+const kirchhoff = @import("als_kirchhoff.zig");
 /// D100 live-devices: racks and Simpler → 3DAW sampler.
 pub const rack = @import("als_rack.zig");
 const Io = std.Io;
@@ -170,7 +172,11 @@ pub const Counts = struct {
     pitched_unwarped: usize = 0,
     /// Warped clips per Live warp mode: beats, tones, texture, re-pitch, complex, complex pro.
     warp_modes: [6]usize = @splat(0),
-    clips_with_fades: usize = 0,
+    /// Clips imported with their own fades, and joins of two clips that Live crossfades (imported
+    /// as a plain cut).
+    clip_fades: usize = 0,
+    clip_crossfades: usize = 0,
+    fades_bent: usize = 0,
     clip_envelopes: usize = 0,
     /// Clips (or loop passes) that start past the end of their sample, dropped.
     clips_outside_sample: usize = 0,
@@ -184,6 +190,11 @@ pub const Counts = struct {
     plugin_state_errors: usize = 0,
     /// VST2 plug-ins with no installed VST3/AU of the same name (3DAW hosts VST3, AU and CLAP).
     vst2_plugins: usize = 0,
+    /// ShaperBox devices that are not installed, rebuilt as 3DAW shapers from their saved state.
+    shaperbox_rebuilt: usize = 0,
+    kirchhoff_rebuilt: usize = 0,
+    /// ... of which VST2 (no placeholder is kept for those).
+    vst2_rebuilt: usize = 0,
     /// VST2 plug-ins loaded as the installed VST3/AU of the same name ...
     vst2_replaced: usize = 0,
     /// ... of which without their settings (parameter-list presets, AU targets).
@@ -537,7 +548,12 @@ const ClipX = struct {
     transient_env: f64 = 100,
     pitch_coarse: f64 = 0,
     pitch_fine: f64 = 0,
-    fades: bool = false,
+    /// The clip's fades in beats. On a crossfade the left clip's fade-out holds its length and the
+    /// right clip has `CrossfadeInState` set.
+    fade_in: f64 = 0,
+    fade_out: f64 = 0,
+    xfade_in: bool = false,
+    fade_bent: bool = false,
     /// D100: the clip's `Fade` switch (Live's clip-edge declick); absent = off
     declick: bool = false,
     /// (seconds in the sample, beats in the clip)
@@ -1044,8 +1060,14 @@ fn clipField(ar: std.mem.Allocator, c: *ClipX, s: []const []const u8, d: usize, 
         c.transient_loop = inum(val);
     } else if (eqPath(s, d, &.{"TransientEnvelope"})) {
         c.transient_env = fnum(val);
-    } else if (eqPath(s, d, &.{ "Fades", "FadeInLength" }) or eqPath(s, d, &.{ "Fades", "FadeOutLength" })) {
-        if (fnum(val) != 0) c.fades = true;
+    } else if (eqPath(s, d, &.{ "Fades", "FadeInLength" })) {
+        c.fade_in = @max(fnum(val), 0);
+    } else if (eqPath(s, d, &.{ "Fades", "FadeOutLength" })) {
+        c.fade_out = @max(fnum(val), 0);
+    } else if (eqPath(s, d, &.{ "Fades", "CrossfadeInState" })) {
+        c.xfade_in = inum(val) != 0;
+    } else if (eqPath(s, d, &.{ "Fades", "FadeInCurveSlope" }) or eqPath(s, d, &.{ "Fades", "FadeOutCurveSlope" })) {
+        if (fnum(val) != 0) c.fade_bent = true;
     } else if (eqPath(s, d, &.{"Fade"})) {
         c.declick = isTrue(val);
     } else if (eqPath(s, d, &.{ "WarpMarkers", "WarpMarker" })) {
@@ -1301,7 +1323,9 @@ const Builder = struct {
         if (c.vst2_replaced > 0) try b.line("{d} VST2 plug-ins loaded as their installed VST3/AU ({d} with default settings)", .{ c.vst2_replaced, c.vst2_defaults });
         if (c.vst2_plugins > 0) try b.line("{d} VST2 plug-ins skipped: not installed as VST3/AU (3DAW does not host VST2)", .{c.vst2_plugins});
         if (c.builtins_mapped > 0) try b.line("{d} Live Compressor / Glue / Delay / Reverb / Limiter / Saturator devices imported as 3DAW devices (our sound, their settings)", .{c.builtins_mapped});
-        const handled = c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped + c.builtins_mapped;
+        if (c.shaperbox_rebuilt > 0) try b.line("{d} ShaperBox devices rebuilt as 3DAW shapers from their saved settings (ShaperBox is not installed)", .{c.shaperbox_rebuilt});
+        if (c.kirchhoff_rebuilt > 0) try b.line("{d} Kirchhoff-EQ devices rebuilt as 3DAW EQs from their saved settings (Kirchhoff-EQ is not installed)", .{c.kirchhoff_rebuilt});
+        const handled = c.vst2_rebuilt + c.plugins_imported + c.vst2_plugins + c.eq8_imported + c.utility_imported + c.builtins_skipped + c.builtins_mapped;
         if (c.devices > handled) try b.line("{d} other devices skipped (on the main track, or plug-ins without an id)", .{c.devices - handled});
         if (c.automation_imported > 0) try b.line("{d} volume/pan automations imported as lanes", .{c.automation_imported});
         if (c.plugin_automation_imported + c.plugin_on_automation > 0) try b.line("{d} plug-in parameter and {d} plug-in on/off automations imported as lanes", .{ c.plugin_automation_imported, c.plugin_on_automation });
@@ -1321,7 +1345,9 @@ const Builder = struct {
         if (c.looped_clips > 0) try b.line("{d} looped clips unrolled into one clip per pass", .{c.looped_clips});
         if (c.warped_clips > 0) try b.line("{d} warped clips stretched to the set's tempo ({d} warp markers; {d} with bent warps)", .{ c.warped_clips, c.warp_markers, c.warp_beyond_straight });
         if (c.pitched_unwarped > 0) try b.line("{d} unwarped clips imported without their transpose/detune", .{c.pitched_unwarped});
-        if (c.clips_with_fades > 0) try b.line("{d} clip fades not imported", .{c.clips_with_fades});
+        if (c.clip_fades > 0) try b.line("{d} clips imported with their fades", .{c.clip_fades});
+        if (c.fades_bent > 0) try b.line("{d} clips with a bent fade curve: imported as a straight fade", .{c.fades_bent});
+        if (c.clip_crossfades > 0) try b.line("{d} crossfades between neighbouring clips imported as plain cuts", .{c.clip_crossfades});
         if (c.clips_outside_sample > 0) try b.line("{d} clip parts beyond the end of their sample dropped", .{c.clips_outside_sample});
         if (c.media_converted > 0) try b.line("{d} AIFF files converted to WAV", .{c.media_converted});
         if (c.media_decoded > 0) try b.line("{d} compressed files (MP3, AAC, …) decoded to WAV", .{c.media_decoded});
@@ -1485,6 +1511,7 @@ const Builder = struct {
         try b.mixerAutomation(tid, tr);
 
         const k = tempo / 60.0; // beats per second
+        b.crossfadesToCuts(tr.clips.items);
         for (tr.clips.items) |*c| {
             counts.arrangement_audio_clips += 1;
             try b.audioClip(tid, c, k);
@@ -1530,6 +1557,7 @@ const Builder = struct {
             const ti = b.p.trackIndex(tid).?;
             const na = b.p.tracks.items[ti].clips.items.len;
             const nm = b.p.tracks.items[ti].midi_clips.items.len;
+            b.crossfadesToCuts(lane.clips.items);
             for (lane.clips.items) |*c| {
                 if (c.midi) try b.midiClip(tid, c) else try b.audioClip(tid, c, k);
             }
@@ -1558,7 +1586,7 @@ const Builder = struct {
                 counts.warped_clips += 1;
                 counts.warp_modes[@intFromEnum(warpModeOf(c.warp_mode))] += 1;
             }
-            if (c.fades) counts.clips_with_fades += 1;
+            const faded = c.fade_in > 0 or c.fade_out > 0;
             const straight = !c.warped or straightWarp(c.markers.items, k);
             if (!straight) counts.warp_beyond_straight += 1;
             const mk = try b.mediaFor(c);
@@ -1579,17 +1607,56 @@ const Builder = struct {
             if (loops and remain > (c.loop_end - from) * unitToBeats + 1e-9) counts.looped_clips += 1;
             var passes: usize = 0;
             var first: ?core.Id = null;
+            var head: ?core.Id = null;
+            var tail: ?core.Id = null;
             while (remain > 1e-9 and passes < 4096) : (passes += 1) {
                 const avail = if (loops) (c.loop_end - from) * unitToBeats else remain;
                 const len = @min(remain, avail);
                 if (!(len > 1e-9)) break;
                 const id = try b.emit(tid, c, mk, pos, len, toSec(c, from, k), k, first);
-                if (first == null) first = id;
+                if (first == null and !faded) first = id; // linked passes would share the fades
+                if (passes == 0) head = id;
+                tail = id;
                 pos += len;
                 remain -= len;
                 if (!loops) break;
                 from = c.loop_start;
             }
+            if (faded) try b.clipFades(tid, c, head, tail);
+        }
+    }
+
+    /// Live's clip fades: straight lines by default (measured on a bounce), lengths in beats. The
+    /// fade-in goes on the first loop pass and the fade-out on the last, each within its pass.
+    fn clipFades(b: *Builder, tid: core.Id, c: *const ClipX, head: ?core.Id, tail: ?core.Id) !void {
+        if (c.fade_bent) b.report.counts.fades_bent += 1;
+        const both = head != null and tail != null and head.? == tail.?;
+        var any = false;
+        for ([_]?core.Id{ head, tail }, 0..) |maybe, i| {
+            if (both and i == 1) break;
+            const id = maybe orelse continue;
+            const len = for (b.p.tracks.items[b.p.trackIndex(tid).?].clips.items) |*x| {
+                if (x.id == id) break x.length;
+            } else continue;
+            const in = if (i == 0) @min(time.quarters(c.fade_in), len) else 0;
+            const out = if (i == 1 or both) @min(time.quarters(c.fade_out), len - in) else 0;
+            if (in == 0 and out == 0) continue;
+            _ = try b.cmd(.{ .set_clip_fades = .{ .clip = id, .fade_in = in, .fade_out = out, .shape = .linear } });
+            any = true;
+        }
+        if (any) b.report.counts.clip_fades += 1;
+    }
+
+    /// The right half of a crossfade is not stored as a fade; without this the left clip would
+    /// fade to silence before the join. Both edges become a plain (declicked) cut.
+    fn crossfadesToCuts(b: *Builder, clips: []ClipX) void {
+        for (clips) |*r| {
+            if (r.midi or !r.xfade_in) continue;
+            r.fade_in = 0;
+            for (clips) |*l| if (l != r and !l.midi and @abs(l.time + (l.cur_end - l.cur_start) - r.time) < 1e-6) {
+                if (l.fade_out > 0) b.report.counts.clip_crossfades += 1;
+                l.fade_out = 0;
+            };
         }
     }
 
@@ -2005,8 +2072,89 @@ const Builder = struct {
                 for (ps) |pv| _ = try b.cmd(.{ .set_fx_param = .{ .device = dev, .param = @intFromFloat(pv[0]), .value = pv[1] } });
                 if (ps.len > 0 and what == null) counts.midi_effects_played += 1;
                 if (what) |w| try b.line("{s} on \"{s}\": {s} not followed (passes notes through unchanged)", .{ d.displayName(), track_name, w });
-            } else try b.pluginAs(tid, track_name, d, false, envs),
+            } else if (!try b.shaperBox(tid, track_name, d, envs) and !try b.kirchhoffEq(tid, track_name, d, envs)) try b.pluginAs(tid, track_name, d, false, envs),
         }
+    }
+
+    /// ShaperBox when it is not installed → a 3DAW shaper with its saved curves. A VST3 or AU also
+    /// stays in the chain as a bypassed placeholder, so `.als` export still has it. False = not
+    /// ShaperBox, installed, or nothing readable in it: import it like any plug-in.
+    fn shaperBox(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, envs: []const EnvX) !bool {
+        if (!shaperbox.isShaperBox(d.name) or b.installedNamed(d.name) != null) return false;
+        const hex = if (d.format == .vst3) d.proc_hex else d.buffer_hex;
+        const blob = plug.liveBlob(b.ar, hex) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        const r = shaperbox.convert(b.ar, blob, b.p.tempo_bpm, b.p.beats_per_bar) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadState => {
+                try b.line("ShaperBox on \"{s}\": its saved settings are not readable", .{track_name});
+                return false;
+            },
+        };
+        const automated = onAutomated(d, envs);
+        try b.keepBypassed(tid, track_name, d, envs);
+        b.report.counts.shaperbox_rebuilt += 1;
+        if (r.modules.len > 0) {
+            const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .shaper } });
+            for (r.modules, 0..) |m, i| {
+                const at = if (i == 0) dev else try b.cmd(.{ .add_shaper_module = .{ .device = dev, .target = m.shape.target } });
+                _ = try b.cmd(.{ .set_shape = .{ .target = at, .shape = m.shape } });
+            }
+            if (!d.on) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        }
+        for (r.losses) |w| try b.line("ShaperBox on \"{s}\" not rebuilt exactly: {s}", .{ track_name, w });
+        var moved = automated;
+        for (d.params.items) |p| for (envs) |*e| if (e.events.items.len > 0 and std.mem.eql(u8, e.target, p.target)) {
+            moved = true;
+        };
+        if (moved) try b.line("ShaperBox on \"{s}\": its automation does not move the rebuilt shaper", .{track_name});
+        return true;
+    }
+
+    /// The original of a device rebuilt with ours: a VST3 / AU stays as a bypassed placeholder.
+    fn keepBypassed(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, envs: []const EnvX) !void {
+        if (d.format == .vst2) {
+            b.report.counts.vst2_rebuilt += 1;
+            return;
+        }
+        try b.pluginAs(tid, track_name, d, false, envs);
+        const t = b.p.findTrack(tid).?;
+        const id = t.devices.items[t.devices.items.len - 1].id;
+        _ = try b.cmd(.{ .set_device_bypass = .{ .device = id, .on = true } });
+    }
+
+    /// Kirchhoff-EQ when it is not installed → our EQ with its saved bands; the original is kept
+    /// like ShaperBox's. False: not one, installed, or unreadable settings.
+    fn kirchhoffEq(b: *Builder, tid: core.Id, track_name: []const u8, d: *const plug.DevX, envs: []const EnvX) !bool {
+        if (!kirchhoff.isKirchhoff(d.name) or b.installedNamed(d.name) != null) return false;
+        const hex = if (d.format == .vst3) d.proc_hex else d.buffer_hex;
+        const blob = plug.liveBlob(b.ar, hex) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        const r = kirchhoff.convert(b.ar, blob) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadState => {
+                try b.line("Kirchhoff-EQ on \"{s}\": its saved settings are not readable", .{track_name});
+                return false;
+            },
+        };
+        const automated = onAutomated(d, envs);
+        try b.keepBypassed(tid, track_name, d, envs);
+        b.report.counts.kirchhoff_rebuilt += 1;
+        const dev = try b.cmd(.{ .add_device = .{ .track = tid, .kind = .eq } });
+        for (r.bands, 0..) |v, i| _ = try b.cmd(.{ .set_eq_band = .{ .device = dev, .band = @intCast(i), .value = v } });
+        _ = try b.cmd(.{ .set_eq_config = .{ .device = dev, .value = r.config } });
+        if (!d.on or r.bypassed) _ = try b.cmd(.{ .set_device_bypass = .{ .device = dev, .on = true } });
+        for (r.losses) |w| try b.line("Kirchhoff-EQ on \"{s}\" not rebuilt exactly: {s}", .{ track_name, w });
+        var moved = automated;
+        for (d.params.items) |p| for (envs) |*e| if (e.events.items.len > 0 and std.mem.eql(u8, e.target, p.target)) {
+            moved = true;
+        };
+        if (moved) try b.line("Kirchhoff-EQ on \"{s}\": its automation does not move the rebuilt EQ", .{track_name});
+        return true;
     }
     // ---- end M4 mixer
 
@@ -2951,7 +3099,13 @@ test "synthetic set imports to the exact expected project" {
     try testing.expectEqual(@as(usize, 6), c.warp_markers); // D69: the loop's second pass shares the first's
     try testing.expectEqual(@as(usize, 2), c.warp_modes[@intFromEnum(core.project.WarpMode.beats)]);
     try testing.expectEqual(@as(usize, 1), c.warp_modes[@intFromEnum(core.project.WarpMode.complex)]);
-    try testing.expectEqual(@as(usize, 1), c.clips_with_fades);
+    try testing.expectEqual(@as(usize, 1), c.clip_fades);
+    const vox_clip = &r.project.tracks.items[2].clips.items[0];
+    try testing.expectEqualStrings("vox", vox_clip.name.slice());
+    try testing.expectEqual(time.quarters(0.1), vox_clip.fade_in);
+    try testing.expectEqual(@as(core.time.Tick, 0), vox_clip.fade_out);
+    try testing.expectEqual(core.project.FadeShape.linear, vox_clip.fade_shape);
+    try testing.expectEqual(@as(usize, 0), c.clip_crossfades);
     try testing.expect(!c.tempo_automated);
     try testing.expectEqual(@as(usize, 1), c.media_copied);
     try testing.expectEqual(@as(usize, 1), c.media_converted);
@@ -3585,6 +3739,23 @@ pub const test_device_automation_set =
     \\</Envelopes></AutomationEnvelopes></AudioTrack></Tracks>
     \\<MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120"/></Tempo></Mixer></DeviceChain></MainTrack></LiveSet></Ableton>
 ;
+
+test "clip fades: a crossfaded join becomes a cut, a fade next to a gap or a plain join stays" {
+    var rep: Report = .{ .arena = .init(testing.allocator) };
+    defer rep.deinit();
+    var b: Builder = undefined;
+    b.report = &rep;
+    var clips = [_]ClipX{
+        .{ .time = 0, .cur_start = 0, .cur_end = 4, .fade_in = 1, .fade_out = 2 },
+        .{ .time = 4, .cur_start = 4, .cur_end = 8, .xfade_in = true, .fade_out = 3 },
+        .{ .time = 8, .cur_start = 8, .cur_end = 12, .fade_in = 0.5 },
+        .{ .time = 20, .cur_start = 20, .cur_end = 24, .fade_out = 4 },
+    };
+    b.crossfadesToCuts(&clips);
+    try testing.expectEqual(@as(usize, 1), rep.counts.clip_crossfades);
+    const want = [_][2]f64{ .{ 1, 0 }, .{ 0, 3 }, .{ 0.5, 0 }, .{ 0, 4 } };
+    for (want, clips) |w, c| try testing.expectEqual(w, [2]f64{ c.fade_in, c.fade_out });
+}
 
 test "D100: device-parameter automation: EQ Eight / Glue lanes, Utility folded into the fader lane, placeholders keep theirs" {
     const gpa = testing.allocator;

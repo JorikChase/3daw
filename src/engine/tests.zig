@@ -479,6 +479,30 @@ fn oneTrack(x: []f32) !struct { p: core.Project, store: io.MediaStore, track: co
     return .{ .p = p, .store = store, .track = t, .clip = c };
 }
 
+test "clip fades: they run over a whole looped clip, also when longer than a pass" {
+    const x = try gpa.alloc(f32, 48_000);
+    @memset(x, 0.5); // DC, so the output is the fade gain itself
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const center = dsp.panGain(0)[0];
+    // passes of 2 beats less one sample: the last one is a leftover of a few samples
+    _ = try s.p.apply(gpa, .{ .set_clip_loop = .{ .clip = s.clip, .on = true, .start = 0, .end = 47_999 } });
+    _ = try s.p.apply(gpa, .{ .trim_clip = .{ .clip = s.clip, .start = 0, .length = q(6), .offset = 0 } });
+    _ = try s.p.apply(gpa, .{ .set_clip_fades = .{ .clip = s.clip, .fade_in = q(2.5), .fade_out = q(3), .shape = .linear } });
+    const out = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (out) |c| gpa.free(c);
+    const n = 144_000;
+    try testing.expectEqual(@as(usize, n), out[0].len);
+    var worst: f64 = 0;
+    for (out[0], 0..) |v, i| {
+        const fx: f64 = @floatFromInt(i);
+        const want: f64 = if (fx < 60_000) fx / 60_000 else if (fx >= n - 72_000) (n - 1 - fx) / 72_000 else 1;
+        worst = @max(worst, @abs(@as(f64, v) - 0.5 * center * want));
+    }
+    try testing.expect(dbfs(worst) < -100);
+}
+
 test "clip fades: sample-accurate curves, realtime == offline" {
     const n = 48_000;
     const x = try gpa.alloc(f32, n);

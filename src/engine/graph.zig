@@ -41,9 +41,12 @@ pub const Clip = struct {
     phase: f64 = 0,
     cutoff: f64,
     gain: f32,
-    /// Fade lengths in engine samples, measured from `start` / back from `end` (sum ≤ end-start).
+    /// Fade lengths in engine samples, measured from `fade_start` / back from `fade_end`.
     fade_in: i64 = 0,
     fade_out: i64 = 0,
+    /// The edges the fades count from: the whole clip's, also on one pass of a looped clip.
+    fade_start: i64 = 0,
+    fade_end: i64 = 0,
     fade_shape: core.project.FadeShape = .equal_power,
     /// D100: Live's clip-edge declick (edges no other clip abuts), `dk_len` samples long
     /// (`liveDeclick`), from the core clip's outer first sample `dk_start` / back from its outer
@@ -108,9 +111,9 @@ pub const Clip = struct {
     /// fade-out mirrors it, 0 at the last sample. Pure function of `t`, so realtime and offline
     /// (any block size) agree bit for bit.
     pub inline fn fadeGain(c: *const Clip, t: i64) f32 {
-        const p = t - c.start;
+        const p = t - c.fade_start;
         if (p < c.fade_in) return fadeCurve(c.fade_shape, @as(f32, @floatFromInt(p)) / @as(f32, @floatFromInt(c.fade_in)));
-        const q = c.end - 1 - t;
+        const q = c.fade_end - 1 - t;
         if (q < c.fade_out) return fadeCurve(c.fade_shape, @as(f32, @floatFromInt(q)) / @as(f32, @floatFromInt(c.fade_out)));
         return 1;
     }
@@ -1024,11 +1027,17 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
     const end = clipEdge(core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate), tick_s);
     if (end <= start) return null;
     const ratio = b.sample_rate / sample_rate;
-    const len = end - start;
     var fi: i64 = 0;
     var fo: i64 = 0;
-    if (c.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.fade_in, p.tempo_bpm, sample_rate)))) - start, 0, len);
-    if (c.fade_out > 0) fo = std.math.clamp(end - @as(i64, @intFromFloat(@round(core.time.tickToSample(c.start + c.length - c.fade_out, p.tempo_bpm, sample_rate)))), 0, len - fi);
+    // on a pass of a looped clip the fades still run over the whole clip (a fade can be longer
+    // than a pass)
+    const fc: *const core.Clip = outer orelse &c;
+    const fs = if (outer == null) start else clipEdge(core.time.tickToSample(fc.start, p.tempo_bpm, sample_rate), tick_s);
+    const fe = if (outer == null) end else clipEdge(core.time.tickToSample(fc.start + fc.length, p.tempo_bpm, sample_rate), tick_s);
+    if (fc.fade_in > 0) fi = std.math.clamp(@as(i64, @intFromFloat(@round(core.time.tickToSample(fc.start + fc.fade_in, p.tempo_bpm, sample_rate)))) - fs, 0, fe - fs);
+    if (fc.fade_out > 0) fo = std.math.clamp(fe - @as(i64, @intFromFloat(@round(core.time.tickToSample(fc.start + fc.length - fc.fade_out, p.tempo_bpm, sample_rate)))), 0, fe - fs - fi);
+    if (start >= fs + fi) fi = 0; // this pass is past the fade-in
+    if (end <= fe - fo) fo = 0; // and this one ends before the fade-out
     // Live's declick: arrangement clips only, on each outer edge of the core clip (`outer`: the
     // clip itself, or the looped clip this is a pass of) that no other clip abuts
     var dk_in = false;
@@ -1064,6 +1073,8 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
         .lanes = clanes.items,
         .fade_in = fi,
         .fade_out = fo,
+        .fade_start = fs,
+        .fade_end = fe,
         .fade_shape = c.fade_shape,
         .dk_in = dk_in,
         .dk_out = dk_out,
@@ -1212,14 +1223,12 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             if (c.loop.active()) { // Live's clip loop: one plain clip per pass
                 var buf: [1024]core.project.LoopPass = undefined;
                 const ps = core.project.audioPasses(gpa, p, c, &buf);
-                for (ps, 0..) |ps_, k| {
+                for (ps) |ps_| {
                     var z = c.*;
                     z.start = ps_.start;
                     z.length = ps_.length;
                     z.offset = @intCast(ps_.offset);
                     z.loop = .{};
-                    z.fade_in = if (k == 0) @min(c.fade_in, ps_.length) else 0;
-                    z.fade_out = if (k == ps.len - 1) @min(c.fade_out, ps_.length - z.fade_in) else 0;
                     if (try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, true, c)) |cc| try clips.append(a, cc);
                 }
                 continue;
