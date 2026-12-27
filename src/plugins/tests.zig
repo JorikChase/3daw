@@ -846,3 +846,25 @@ test "M4 installed: Surge XT (instrument) plays notes as CLAP, VST3 and AU; chun
     }
     if (found == 0) return error.SkipZigTest;
 }
+
+/// A plug-in whose state is another length at every call: +1 mostly, one jump past the slack.
+const Restless = struct {
+    var calls: i32 = 0;
+    fn get(_: *juce.PluginH, buf: ?[*]u8, cap: i32) callconv(.c) i32 {
+        calls += 1;
+        const n: i32 = if (calls == 2) 20_000 else 100 + calls;
+        const b = buf orelse return n;
+        if (n > cap) return -3;
+        @memset(b[0..@intCast(n)], 'x');
+        return n;
+    }
+};
+
+test "a state whose length changes between the size and the bytes is read whole" {
+    var dummy: u8 = 0;
+    Restless.calls = 0;
+    const st = try juce.readState(testing.allocator, Restless.get, @ptrCast(&dummy));
+    defer testing.allocator.free(st);
+    try testing.expectEqual(@as(usize, 104), st.len); // 2nd call jumped: asked again, 4th call's bytes
+    for (st) |c| try testing.expectEqual(@as(u8, 'x'), c);
+}

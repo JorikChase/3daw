@@ -136,6 +136,25 @@ const editor = @import("editor.zig");
 
 pub const max_events = 1024;
 
+/// The state through `get`, asked once for the size and then for the bytes. A state holding a time
+/// stamp or a counter (compressed, say: ShaperBox 3) comes out a little longer or shorter each time,
+/// so the buffer has slack and a miss asks again.
+pub fn readState(gpa: std.mem.Allocator, get: *const fn (*PluginH, ?[*]u8, i32) callconv(.c) i32, p: *PluginH) ![]u8 {
+    for (0..8) |_| {
+        const n = get(p, null, 0);
+        if (n < 0) return error.StateFailed;
+        const cap: i32 = n +| @divTrunc(n, 8) +| 4096;
+        const buf = try gpa.alloc(u8, @intCast(cap));
+        const got = get(p, buf.ptr, cap);
+        if (got >= 0 and got <= cap) {
+            errdefer gpa.free(buf);
+            return try gpa.realloc(buf, @intCast(got));
+        }
+        gpa.free(buf);
+    }
+    return error.StateFailed;
+}
+
 pub const Inst = struct {
     gpa: std.mem.Allocator,
     a: *const Api,
@@ -422,12 +441,7 @@ pub const Inst = struct {
     }
 
     pub fn getState(self: *Inst, gpa: std.mem.Allocator) ![]u8 {
-        const n = self.a.tdaw_plugin_get_state(self.p, null, 0);
-        if (n < 0) return error.StateFailed;
-        const buf = try gpa.alloc(u8, @intCast(n));
-        errdefer gpa.free(buf);
-        if (n > 0 and self.a.tdaw_plugin_get_state(self.p, buf.ptr, n) != n) return error.StateFailed;
-        return buf;
+        return readState(gpa, self.a.tdaw_plugin_get_state, self.p);
     }
 
     pub fn setState(self: *Inst, data: []const u8) !void {
