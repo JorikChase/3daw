@@ -465,7 +465,8 @@ test "meters: per-track and master peaks reach snapshot" {
 }
 
 /// One mono media (`x`, 48 kHz) on one track (no devices), 120 BPM.
-fn oneTrack(x: []f32) !struct { p: core.Project, store: io.MediaStore, track: core.Id, clip: core.Id } {
+const OneTrack = struct { p: core.Project, store: io.MediaStore, track: core.Id, clip: core.Id };
+fn oneTrack(x: []f32) !OneTrack {
     var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
     errdefer p.deinit(gpa);
     var store = io.MediaStore.init(gpa, testing.io);
@@ -787,6 +788,139 @@ test "shaper: volume + time lanes and a shaper device; realtime == offline acros
     const td = peakDiff(tm, d);
     std.debug.print("\n[shaper] time lane vs dry: peak diff {d:.3}; lanes+device realtime == offline (bit-exact)\n", .{td});
     try testing.expect(td > 0.05);
+}
+
+// ---- D192 tool blocks
+fn blockSong(n: usize) !OneTrack {
+    const x = try gpa.alloc(f32, n);
+    for (x, 0..) |*v, i| v.* = @floatCast(0.4 * @sin(2 * std.math.pi * 330 * @as(f64, @floatFromInt(i)) / 48_000) + 0.1 * @sin(2 * std.math.pi * 57 * @as(f64, @floatFromInt(i)) / 48_000));
+    return oneTrack(x);
+}
+
+test "D192 blocks: a lane, a clip lane, a device and a hosted module; dry outside; realtime == offline across a swap" {
+    const n = 192_000; // 8 beats at 120
+    const qt = core.time.ticks_per_quarter;
+    var s = try blockSong(n);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dry = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (dry) |c| gpa.free(c);
+    const vol = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track } })).created;
+    const tl = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track, .clip = s.clip, .target = .time } })).created;
+    const dev = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .shaper } })).created;
+    const mod = (try s.p.apply(gpa, .{ .add_shaper_module = .{ .device = dev, .target = .liquid } })).created;
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = vol, .start = qt, .length = qt, .loop = @divTrunc(qt, 4), .shape = rampShape(.volume, .quarter) } });
+    const tb = (try s.p.apply(gpa, .{ .add_block = .{ .lane = tl, .start = 3 * qt, .length = qt, .shape = rampShape(.time, .quarter) } })).created;
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = dev, .start = 5 * qt, .length = @divTrunc(qt, 2), .shape = rampShape(.volume, .quarter) } });
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = mod, .start = 6 * qt, .length = qt, .shape = rampShape(.liquid, .quarter) } });
+    var p2 = try s.p.clone(gpa);
+    defer p2.deinit(gpa);
+    _ = try p2.apply(gpa, .{ .set_block = .{ .block = tb, .start = 3 * qt, .length = 2 * qt, .loop = qt } });
+
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g1 = try graph.compile(gpa, &s.p, &s.store, 48_000, &slots);
+    defer g1.destroy(gpa);
+    const g2 = try graph.compile(gpa, &p2, &s.store, 48_000, &slots);
+    defer g2.destroy(gpa);
+    const swap_at: usize = 80_000; // inside the time block
+    const off = try renderSwaps(&.{ g1, g2 }, &.{ 0, swap_at }, n, 4096);
+    defer for (off) |c| gpa.free(c);
+
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        if (pos == swap_at) try e.publish(&p2, &s.store);
+        var m = @min(sizes[k % sizes.len], n - pos);
+        if (pos < swap_at) m = @min(m, swap_at - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+    try testing.expectEqualSlices(f32, off[1], rr);
+    // outside every block the song is untouched to the bit; inside each it is not
+    for ([_][2]usize{ .{ 0, 24_000 }, .{ 48_000, 72_000 }, .{ 132_000, 144_000 }, .{ 168_000, n } }) |w| {
+        try testing.expectEqualSlices(f32, dry[0][w[0]..w[1]], rl[w[0]..w[1]]);
+        try testing.expectEqualSlices(f32, dry[1][w[0]..w[1]], rr[w[0]..w[1]]);
+    }
+    for ([_][2]usize{ .{ 24_000, 48_000 }, .{ 72_000, 96_000 }, .{ 96_000, 120_000 }, .{ 120_000, 132_000 }, .{ 144_000, 168_000 } }) |w|
+        try testing.expect(!std.mem.eql(f32, dry[0][w[0]..w[1]], rl[w[0]..w[1]]));
+}
+
+test "D192: lanes without blocks sound bit-identical whether or not another lane has some" {
+    const n = 96_000;
+    const qt = core.time.ticks_per_quarter;
+    var s = try blockSong(n);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    for (std.enums.values(core.project.ShapeTarget)) |t| {
+        const l = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track, .target = t } })).created;
+        var sh = core.project.Shape.forTarget(t);
+        sh.points[0].y = 0.3;
+        sh.points[1].y = 0.8;
+        _ = try s.p.apply(gpa, .{ .set_shape = .{ .target = l, .shape = sh } });
+    }
+    const before = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (before) |c| gpa.free(c);
+    // the reference: every looping lane through the untouched `Shaper.processAtSample`, in series
+    const l = try gpa.dupe(f32, s.store.get(1).?.channels[0][0..n]);
+    defer gpa.free(l);
+    const r = try gpa.dupe(f32, l);
+    defer gpa.free(r);
+    for (s.p.tracks.items[0].lanes.items) |*x| {
+        var sh = try dsp.shaper.Shaper.prepare(gpa, 48_000, 2);
+        defer sh.deinit(gpa);
+        sh.setShape(&x.shape);
+        sh.processAtSample(0, 120, l, r);
+    }
+    const pg = dsp.panGain(0);
+    for (l, r) |*a, *b| {
+        a.* *= pg[0];
+        b.* *= pg[1];
+    }
+    try testing.expectEqualSlices(f32, l, before[0]);
+    try testing.expectEqualSlices(f32, r, before[1]);
+    // one more lane whose only block lies past the audio changes nothing
+    const extra = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track, .target = .filter_cutoff } })).created;
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = extra, .start = 100 * qt, .length = qt } });
+    const after = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (after) |c| gpa.free(c);
+    const m = @min(after[0].len, n);
+    try testing.expectEqualSlices(f32, before[0][0..m], after[0][0..m]);
+    try testing.expectEqualSlices(f32, before[1][0..m], after[1][0..m]);
+}
+
+test "D192: blocks that overlap after a concurrent edit: the later start wins, the rest stays" {
+    const qt = core.time.ticks_per_quarter;
+    var s = try blockSong(96_000);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const vol = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track } })).created;
+    const a = (try s.p.apply(gpa, .{ .add_block = .{ .lane = vol, .start = 0, .length = qt } })).created;
+    const b = (try s.p.apply(gpa, .{ .add_block = .{ .lane = vol, .start = qt, .length = qt } })).created;
+    for (s.p.tracks.items[0].blocks.items) |*x| {
+        if (x.id == a) x.length = 4 * qt; // as a merge leaves it
+        if (x.id == b) x.on = false; // an off block still covers its span: rest there
+    }
+    var slots: graph.SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g = try graph.compile(gpa, &s.p, &s.store, 48_000, &slots);
+    defer g.destroy(gpa);
+    const segs = g.tracks[0].lanes[0].placed.?.segs;
+    try testing.expectEqual(@as(usize, 2), segs.len);
+    try testing.expectEqual(@as(i64, 24_000), segs[0].b);
+    try testing.expectEqual(@as(i64, 48_000), segs[1].a);
+    try testing.expectEqual(@as(i64, 96_000), segs[1].b);
+    try testing.expectEqual(segs[0].org, segs[1].org);
 }
 
 // ---- Shaper modules (D62)

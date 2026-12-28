@@ -128,6 +128,14 @@ pub fn sanitize(p: *P.Project) usize {
             }
         }
         for (t.lanes.items) |*l| fx.shape(&l.shape);
+        for (t.blocks.items) |*b| { // D192
+            fx.shape(&b.shape);
+            const big: core.Tick = 1 << 60;
+            fx.int(core.Tick, &b.start, -big, big);
+            fx.int(core.Tick, &b.length, P.blocks.min_len, big);
+            fx.int(core.Tick, &b.loop, P.blocks.min_len, big);
+            fx.int(core.Tick, &b.offset, 0, big);
+        }
     }
     // M4 mixer (merged peer state can break what commands guarantee): parents must be groups and
     // acyclic, returns stay top level, sends go only to returns and never from a return; one main

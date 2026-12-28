@@ -30,6 +30,8 @@ const fastm = @import("fastm.zig");
 const core = @import("core");
 const smooth = @import("smooth.zig");
 const sat = @import("sat.zig");
+/// D192: the same modules playing placed blocks.
+pub const placed = @import("placed.zig");
 const P = core.project;
 const time = core.time;
 const Shape = core.project.Shape;
@@ -284,14 +286,14 @@ pub const scope_bins = 64;
 /// a right-channel value `c_r` (liquid spread) and the module params `p` (real values).
 pub const Ctl = struct { c: f64, c_r: f64 = 0, p: [P.module_params]f64 = @splat(0) };
 
-fn lerpCtl(a: Ctl, b: Ctl, r: f64) Ctl {
+pub fn lerpCtl(a: Ctl, b: Ctl, r: f64) Ctl {
     var o: Ctl = .{ .c = a.c + (b.c - a.c) * r, .c_r = a.c_r + (b.c_r - a.c_r) * r };
     for (&o.p, a.p, b.p) |*x, u, v| x.* = u + (v - u) * r;
     return o;
 }
 
 /// Same target and the same choice / toggle params: a change can blend the controls.
-fn blendable(a: *const Shape, b: *const Shape) bool {
+pub fn blendable(a: *const Shape, b: *const Shape) bool {
     if (a.target != b.target) return false;
     for (P.moduleSpecs(a.target), 0..) |sp, i| if (sp.scale == .choice or sp.scale == .toggle) {
         if (a.p[i] != b.p[i]) return false;
@@ -329,6 +331,8 @@ pub const Shaper = struct {
     /// D63 curve input: per-sample curve values (0..1) for the block being processed, replacing
     /// the shape's own points (set by the caller around `processAtSample`; null = own curve).
     ext: ?[]const f32 = null,
+    /// D192: state of a lane that plays blocks (`placed.process`).
+    pl: placed.State = .{},
 
     /// Module kinds whose state is warm (a kind that sat out a block restarts from rest).
     live: std.EnumSet(ShapeTarget) = .initEmpty(),
@@ -530,14 +534,7 @@ pub const Shaper = struct {
                 right[k] = @floatCast(out[1]);
                 // scope: fold |in| / |out| peaks onto the cycle (one bin store per bin change)
                 const cyc = x / w_new + self.shape.phase;
-                const bin: usize = @min(scope_bins - 1, @as(usize, @intFromFloat((cyc - @floor(cyc)) * scope_bins)));
-                if (bin != self.sc_bin) {
-                    if (self.sc_bin < scope_bins) for (0..2) |j| @atomicStore(u32, &self.scope[j][self.sc_bin], @bitCast(self.sc_peak[j]), .monotonic);
-                    self.sc_bin = bin;
-                    self.sc_peak = .{ 0, 0 };
-                }
-                self.sc_peak[0] = @max(self.sc_peak[0], @as(f32, @floatCast(@max(@abs(in[0]), @abs(in[1])))));
-                self.sc_peak[1] = @max(self.sc_peak[1], @max(@abs(left[k]), @abs(right[k])));
+                self.scopeSample(cyc, in, left[k], right[k]);
             }
             if (ramping and !self.ramp.active()) {
                 self.old = self.shape;
@@ -557,7 +554,35 @@ pub const Shaper = struct {
         };
     }
 
-    inline fn writeRing(self: *Shaper, n: u64, l: f32, r: f32) void {
+    /// D192: samples no block touches: the audio stays, the time module keeps recording.
+    pub fn placedQuiet(self: *Shaper, l: []const f32, r: []const f32) void {
+        self.live = .initEmpty();
+        self.head_valid = false;
+        self.xf_active = false;
+        if (self.ring[0].len == 0) {
+            self.count += l.len;
+            return;
+        }
+        for (l, r) |a, b| self.writeRing(self.count, a, b);
+    }
+
+    pub inline fn placedSample(self: *Shaper, c: anytype, ask: anytype, x: i64, l: *f32, r: *f32) void {
+        placed.sample(self, c, ask, x, l, r);
+    }
+
+    /// Fold one sample's |in| / |out| peaks onto the cycle for the scope.
+    pub inline fn scopeSample(self: *Shaper, cyc: f64, in: [2]f64, ol: f32, or_: f32) void {
+        const bin: usize = @min(scope_bins - 1, @as(usize, @intFromFloat((cyc - @floor(cyc)) * scope_bins)));
+        if (bin != self.sc_bin) {
+            if (self.sc_bin < scope_bins) for (0..2) |j| @atomicStore(u32, &self.scope[j][self.sc_bin], @bitCast(self.sc_peak[j]), .monotonic);
+            self.sc_bin = bin;
+            self.sc_peak = .{ 0, 0 };
+        }
+        self.sc_peak[0] = @max(self.sc_peak[0], @as(f32, @floatCast(@max(@abs(in[0]), @abs(in[1])))));
+        self.sc_peak[1] = @max(self.sc_peak[1], @max(@abs(ol), @abs(or_)));
+    }
+
+    pub inline fn writeRing(self: *Shaper, n: u64, l: f32, r: f32) void {
         if (self.ring[0].len > 0) {
             const i: usize = @intCast(n & self.mask);
             self.ring[0][i] = l;
@@ -596,7 +621,7 @@ pub const Shaper = struct {
         return o;
     }
 
-    fn apply(self: *Shaper, t: ShapeTarget, c: Ctl, n: u64, x: f64, in: [2]f64) [2]f64 {
+    pub fn apply(self: *Shaper, t: ShapeTarget, c: Ctl, n: u64, x: f64, in: [2]f64) [2]f64 {
         const warm = self.live.contains(t);
         self.live.insert(t);
         return switch (t) {
@@ -1705,4 +1730,8 @@ test "D63 CPU per shaper node (informative; -Doptimize=ReleaseFast for real numb
         const ns: u64 = @intCast(t0.durationTo(std.Io.Clock.awake.now(testing.io)).nanoseconds);
         std.debug.print("[shaper cpu] {s}: {d:.2} % of one core (stereo, 48 kHz)\n", .{ f.name, @as(f64, @floatFromInt(ns)) / 1e9 / secs * 100 });
     }
+}
+
+test {
+    _ = placed;
 }

@@ -97,6 +97,16 @@ const name_overrides = .{
     .{ "add_transient", "transient_add" },
     .{ "move_transient", "transient_move" },
     .{ "remove_transient", "transient_remove" },
+    // ---- D192 tool blocks (docs/timeline-tools.md)
+    .{ "add_block", "block_add" },
+    .{ "set_block", "block_set" },
+    .{ "set_block_shape", "block_set_shape" },
+    .{ "set_block_on", "block_set_on" },
+    .{ "split_block", "block_split" },
+    .{ "duplicate_block", "block_duplicate" },
+    .{ "remove_block", "block_remove" },
+    .{ "loop_blocks", "blocks_loop" },
+    .{ "blocks_range", "blocks_range" },
     // ---- Native instruments (docs/instruments.md)
     .{ "add_zone", "zone_add" },
     .{ "edit_zone", "zone_edit" },
@@ -781,6 +791,8 @@ test "M2 command tool names" {
         .{ "set_shaper_param", "shaper_param_set" },
         .{ "set_lane_on", "lane_set_on" },
         .{ "remove_lane", "lane_remove" },
+        .{ "add_block", "block_add" },
+        .{ "loop_blocks", "blocks_loop" },
         .{ "add_device", "device_add" },
         // D117
         .{ "add_locator", "locator_add" },

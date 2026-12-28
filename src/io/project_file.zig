@@ -27,6 +27,8 @@
 //! the default curve.
 //! Version 9 (native instruments, docs/instruments.md) adds per-track `zones` and `pads` and the
 //! sampler / drums / specimen device kinds; older files load with none.
+//! Version 11 (D192) adds per-track `blocks` (placed pieces of a tool's curve); older files load with
+//! none, so their lanes loop as before. An older build keeps them unread and plays the lane at rest.
 //! `Track.transients` (clip view transient edits) is optional: older files load with none.
 //! `Track.freeze` (docs/export.md) is optional, so older files load unfrozen and older readers
 //! ignore it.
@@ -44,7 +46,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 10;
+pub const format_version: u32 = 11;
 /// The oldest `format_version` that can read what this build writes (R32). Raise it only for a
 /// change older readers would get wrong even with everything unknown kept (SPEC §9).
 pub const min_reader_version: u32 = 10;
@@ -146,6 +148,8 @@ const ModJ = struct {
     source: core.Id = P.none,
 };
 const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{}, host: core.Id = P.none };
+/// D192 placed tool blocks (version 11; `core.Block` with only the used curve points).
+const BlockJ = struct { id: core.Id, lane: core.Id, start: core.Tick, length: core.Tick, loop: core.Tick = 0, offset: core.Tick = 0, on: bool = true, own: bool = false, shape: ShapeJ = .{} };
 const TrackJ = struct {
     id: core.Id,
     name: []const u8 = "",
@@ -161,6 +165,8 @@ const TrackJ = struct {
     clips: []const ClipJ = &.{},
     devices: []const DeviceJ = &.{},
     lanes: []const LaneJ = &.{},
+    // D192 (absent in older files: none, every lane loops as before)
+    blocks: []const BlockJ = &.{},
     auto_lanes: []const P.AutoLane = &.{},
     auto_points: []const P.AutoPoint = &.{},
     modulators: []const ModJ = &.{},
@@ -378,7 +384,11 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
         for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
         for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
-        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = t.width, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
+        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = t.width, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .blocks = bs_: {
+            const bj = try a.alloc(BlockJ, t.blocks.items.len);
+            for (t.blocks.items, bj) |*b, *ob| ob.* = .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = b.loop, .offset = b.offset, .on = b.on, .own = b.own, .shape = ShapeJ.of(&b.shape) };
+            break :bs_ bj;
+        }, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
@@ -465,6 +475,9 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
         for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host });
+        for (t.blocks) |b| if (b.length >= P.blocks.min_len) {
+            try tp.blocks.append(gpa, .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = if (b.loop >= P.blocks.min_len) b.loop else b.length, .offset = @max(0, b.offset), .on = b.on, .own = b.own, .shape = b.shape.toCore() });
+        };
         try tp.auto_lanes.appendSlice(gpa, t.auto_lanes);
         try tp.auto_points.appendSlice(gpa, t.auto_points);
         try tp.modulators.ensureTotalCapacity(gpa, t.modulators.len);
@@ -502,6 +515,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.clips.items) |c| max_id = @max(max_id, c.id);
         for (t.devices.items) |d| max_id = @max(max_id, d.id);
         for (t.lanes.items) |l| max_id = @max(max_id, l.id);
+        for (t.blocks.items) |x| max_id = @max(max_id, x.id);
         for (t.auto_lanes.items) |l| max_id = @max(max_id, l.id);
         for (t.auto_points.items) |x| max_id = @max(max_id, x.id);
         for (t.modulators.items) |x| max_id = @max(max_id, x.id);
@@ -552,6 +566,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             c.lane = P.none;
         };
     }
+    try P.blocks.normalize(&p, gpa); // D192: a block without its lane goes
     try P.normalizeLinks(&p, gpa);
     try compat.finish(gpa, &p, &kept);
     return p;
@@ -732,6 +747,8 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.host, d.host);
             try expectSameShape(&c.shape, &d.shape);
         }
+        try testing.expectEqual(x.blocks.items.len, y.blocks.items.len);
+        for (x.blocks.items, y.blocks.items) |*bx, *by| try testing.expectEqual(bx.*, by.*);
         try testing.expectEqualSlices(P.AutoLane, x.auto_lanes.items, y.auto_lanes.items);
         try testing.expectEqualSlices(P.AutoPoint, x.auto_points.items, y.auto_points.items);
         try testing.expectEqualSlices(P.Route, x.routes.items, y.routes.items);
@@ -917,6 +934,39 @@ test "json round trip: every M2 field (fades, shaper device, lanes, plugins)" {
     try testing.expectEqualStrings(text, text2);
 }
 
+test "json round trip: D192 tool blocks; a version 10 file has none; a block without its lane goes" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const q4 = core.time.ticks_per_quarter;
+    const t = p.tracks.items[0].id;
+    const lane = (try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t, .target = .filter_cutoff } })).created;
+    var sh = P.Shape.forTarget(.filter_cutoff);
+    sh.points[0].y = 0.2;
+    sh.p[1] = 0.4;
+    const b = (try p.apply(gpa, .{ .add_block = .{ .lane = lane, .start = 4 * q4, .length = 8 * q4, .loop = 3 * q4, .offset = q4, .shape = sh } })).created;
+    _ = try p.apply(gpa, .{ .set_block_shape = .{ .block = b, .shape = sh, .own = true } });
+    _ = try p.apply(gpa, .{ .set_block_on = .{ .block = b, .on = false } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    try testing.expectEqual(b, q.tracks.items[0].blocks.items[0].id);
+    try testing.expect(q.next_id > b);
+    var old = try fromJson(gpa,
+        \\{"format":"3daw-project","version":10,"min_reader":10,"tracks":[{"id":1,"lanes":[{"id":2,"shape":{"points":[{"x":0,"y":0},{"x":1,"y":1}]}}]}]}
+    );
+    defer old.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), old.tracks.items[0].blocks.items.len);
+    try testing.expectEqual(@as(f32, 0), old.tracks.items[0].lanes.items[0].shape.points[0].y);
+    var orphan = try fromJson(gpa,
+        \\{"format":"3daw-project","version":11,"min_reader":10,"tracks":[{"id":1,"blocks":[{"id":3,"lane":2,"start":0,"length":705600000}]}]}
+    );
+    defer orphan.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), orphan.tracks.items[0].blocks.items.len);
+}
+
 test "M1 (version 1) project files load with M2 defaults" {
     const gpa = testing.allocator;
     const v1 =
@@ -946,7 +996,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
     // R32: only `min_reader` decides; a newer `version` alone still opens
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":12,\"min_reader\":11}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":13,\"min_reader\":12}"));
     var newer = try fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":12,\"min_reader\":10}");
     newer.deinit(gpa);
 }

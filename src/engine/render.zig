@@ -1272,7 +1272,8 @@ pub const Renderer = struct {
         @memset(cl[o0..o1], 0);
         @memset(cr[o0..o1], 0);
         r.clipInto(w, c, r.pos, cl, cr);
-        for (c.lanes) |*l| runShaper(g, l, @floatFromInt(a - c.start), cl[o0..o1], cr[o0..o1]);
+        // D192: blocks count from the whole clip's start (`c` may be one pass of a looped clip)
+        for (c.lanes) |*l| runShaper(g, l, @floatFromInt(a - if (l.placed != null) l.placed_origin else c.start), cl[o0..o1], cr[o0..o1]);
         for (bl[o0..o1], br[o0..o1], cl[o0..o1], cr[o0..o1]) |*x, *y, u, v| {
             x.* += u;
             y.* += v;
@@ -1336,6 +1337,9 @@ fn rmsOf(bl: []const f32, br: []const f32, g: [2]f32) f32 {
 fn runShaper(g: *const Graph, ref: *const graph.ShaperRef, x0: f64, bl: []f32, br: []f32) void {
     const sh = &ref.box.shaper;
     sh.beats_per_bar = g.beats_per_bar;
+    const placed = dsp.shaper.placed;
+    if (ref.placed) |pl| return placed.process(sh, pl, &placed.Mod.of(&ref.shape), x0, g.bpm, bl, br);
+    if (sh.pl.on and placed.leave(sh, &ref.shape, x0, g.bpm, bl, br)) return; // the last block just went
     sh.setShape(&ref.shape);
     if (ref.input == .none) return sh.processAtSample(x0, g.bpm, bl, br);
     // D63: the curve comes from its input, evaluated per sample in stack-sized chunks (the kernel

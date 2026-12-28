@@ -397,6 +397,7 @@ pub fn prettyKind(kind: []const u8) []const u8 {
         .{ "source", "Clip source" },   .{ "media", "Media" },         .{ "project", "Project" },
         .{ "tune_note", "Tune note" },  .{ "zone", "Sampler zone" },   .{ "pad", "Drum pad" },
         .{ "transient", "Transient" },  .{ "blob", "Data" },
+        .{ "block", "Tool block" },
     };
     inline for (names) |n| if (std.mem.eql(u8, kind, n[0])) return n[1];
     return kind;
@@ -439,7 +440,7 @@ fn ownerTrack(docs: []const *const Doc, m_in: ?*const Map) ?u64 {
         if (getInt(m, "track")) |t| return @bitCast(t);
         const via = [_]struct { key: []const u8, kinds: []const []const u8 }{
             .{ .key = "clip", .kinds = &.{ "clip", "midi_clip" } },
-            .{ .key = "lane", .kinds = &.{ "auto_lane", "lane" } },
+            .{ .key = "lane", .kinds = &.{ "auto_lane", "lane", "device" } },
         };
         var next: ?*const Map = null;
         outer: for (via) |v| if (getInt(m, v.key)) |pid| for (v.kinds) |k| {
@@ -737,6 +738,7 @@ pub fn catOf(kind: []const u8) Cat {
         .{ "zone", Cat.device },          .{ "pad", Cat.device },              .{ "auto_lane", Cat.automation },
         .{ "auto_point", Cat.automation }, .{ "lane", Cat.automation },        .{ "note", Cat.contents },
         .{ "tune_note", Cat.contents },   .{ "warp_marker", Cat.contents },    .{ "gain_point", Cat.contents },
+        .{ "block", Cat.automation },
         .{ "transient", Cat.contents },   .{ "project", Cat.project },
     };
     inline for (m) |x| if (std.mem.eql(u8, kind, x[0])) return x[1];

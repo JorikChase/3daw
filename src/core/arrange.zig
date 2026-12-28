@@ -207,6 +207,7 @@ pub fn deleteTime(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Ran
     try clear(a, gpa, tracks, r);
     for (tracks) |tid| try clearAuto(a, gpa, tid, r);
     try shiftFrom(a, gpa, tracks, r.end, -r.len());
+    try blocksRange(a, tracks, r, .delete);
 }
 
 /// ⌘I insert silence: open a gap of `r.len()` at `r.start` on `tracks`.
@@ -214,6 +215,7 @@ pub fn insertSilence(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: 
     if (!r.valid()) return error.BadValue;
     _ = try split(a, gpa, tracks, .{ .start = r.start, .end = r.start });
     try shiftFrom(a, gpa, tracks, r.start, r.len());
+    try blocksRange(a, tracks, r, .insert);
 }
 
 /// Copy the material of `r` on `tracks` to `dst` (independent copies; clips are cut at the
@@ -233,6 +235,7 @@ fn copyRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r: Range, d
         for (a.project().tracks.items[ti].auto_points.items) |pt| if (pt.tick >= r.start and pt.tick < r.end) try pts.append(gpa, pt);
         for (pts.items) |pt| _ = try a.apply(.{ .add_auto_point = .{ .lane = pt.lane, .tick = pt.tick - r.start + dst, .value = pt.value, .bend = pt.bend } });
     }
+    try carryBlocks(a, gpa, tracks, &.{}, r, dst - r.start, true);
 }
 
 /// ⌘⇧D duplicate time: insert a copy of `r` right after it, pushing later material right.
@@ -250,6 +253,7 @@ pub fn duplicateRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, r:
     const dst: Range = .{ .start = r.end, .end = r.end + r.len() };
     try clear(a, gpa, tracks, dst);
     for (tracks) |tid| try clearAuto(a, gpa, tid, dst); // the copy's automation replaces it too
+    try blocksRange(a, tracks, dst, .clear);
     try copyRange(a, gpa, tracks, r, r.end);
     return dst;
 }
@@ -461,6 +465,9 @@ pub const ClipData = struct {
     markers: []P.WarpMarker = &.{},
     gain_points: []P.GainPoint = &.{},
     transients: []P.Transient = &.{},
+    /// D192: pinned tools and their blocks (block starts count from this piece).
+    pinned: []P.Lane = &.{},
+    blocks: []P.Block = &.{},
     // MIDI
     midi_offset: Tick = 0,
     notes: []P.NewNote = &.{},
@@ -470,6 +477,8 @@ pub const ClipData = struct {
         gpa.free(d.markers);
         gpa.free(d.gain_points);
         gpa.free(d.transients);
+        gpa.free(d.pinned);
+        gpa.free(d.blocks);
         gpa.free(d.notes);
         gpa.free(d.muted);
     }
@@ -551,6 +560,9 @@ pub fn capture(gpa: std.mem.Allocator, p: *const Project, tracks: []const Id, r:
             defer tr_.deinit(gpa);
             for (home.transients.items) |m| if (m.clip == key) try tr_.append(gpa, m);
             d.transients = try tr_.toOwnedSlice(gpa);
+            const pin = try pinnedOf(gpa, &p.tracks.items[loc.track], c.id, s0 - c.start);
+            d.pinned = pin.lanes;
+            d.blocks = pin.blocks;
         }
         try out.append(gpa, d);
     }
@@ -619,7 +631,66 @@ pub fn restore(a: anytype, gpa: std.mem.Allocator, d: ClipData, track: Id, start
     if (d.warp.preserve != .transients or d.warp.transient_loop != .back_forth or d.warp.transient_env != 100) _ = try a.apply(.{ .set_clip_beats = .{ .clip = id, .preserve = d.warp.preserve, .loop = d.warp.transient_loop, .envelope = d.warp.transient_env } });
     for (d.gain_points) |g| _ = try a.apply(.{ .add_gain_point = .{ .clip = id, .frame = g.frame, .db = g.db } });
     for (d.transients) |m| _ = try a.apply(.{ .add_transient = .{ .clip = id, .frame = m.frame, .on = m.on } });
+    try pinTo(a, track, id, d.pinned, d.blocks);
     return id;
+}
+
+/// D192: the tools pinned to clip `clip` and their blocks, by value; block starts count from
+/// `skip` ticks into the clip.
+fn pinnedOf(gpa: std.mem.Allocator, t: *const P.Track, clip: Id, skip: Tick) !struct { lanes: []P.Lane, blocks: []P.Block } {
+    var ls: std.ArrayList(P.Lane) = .empty;
+    defer ls.deinit(gpa);
+    var bs: std.ArrayList(P.Block) = .empty;
+    defer bs.deinit(gpa);
+    for (t.lanes.items) |l| if (l.clip == clip) {
+        try ls.append(gpa, l);
+        for (t.blocks.items) |b| if (b.lane == l.id) {
+            try bs.append(gpa, b);
+            bs.items[bs.items.len - 1].start -= skip;
+        };
+    };
+    const lanes = try ls.toOwnedSlice(gpa);
+    errdefer gpa.free(lanes);
+    return .{ .lanes = lanes, .blocks = try bs.toOwnedSlice(gpa) };
+}
+
+/// Pin copies of `lanes` and their `blocks` to clip `clip` on `track`.
+fn pinTo(a: anytype, track: Id, clip: Id, lanes: []const P.Lane, blocks: []const P.Block) !void {
+    for (lanes) |l| {
+        const n = (try a.apply(.{ .add_shaper_lane = .{ .track = track, .clip = clip, .target = l.shape.target } })).created;
+        var sh = l.shape;
+        if (sh.input != none and !a.project().isCurveInput(sh.input)) sh.input = none; // its source is gone
+        _ = try a.apply(.{ .set_shape = .{ .target = n, .shape = sh } });
+        for (blocks) |b| if (b.lane == l.id) {
+            const id = (try a.apply(.{ .add_block = .{ .lane = n, .start = b.start, .length = b.length, .loop = b.loop, .offset = b.offset, .shape = b.shape } })).created;
+            if (b.own) _ = try a.apply(.{ .set_block_shape = .{ .block = id, .shape = b.shape, .own = true } });
+            if (!b.on) _ = try a.apply(.{ .set_block_on = .{ .block = id, .on = false } });
+        };
+        _ = try a.apply(.{ .set_lane_on = .{ .lane = n, .on = l.on } });
+    }
+}
+
+/// D192: `op` on the timeline blocks of every track of `tracks` over `r`.
+fn blocksRange(a: anytype, tracks: []const Id, r: Range, op: P.blocks.RangeOp) !void {
+    if (!r.valid()) return;
+    for (tracks) |tid| {
+        const ti = a.project().trackIndex(tid) orelse continue;
+        if (a.project().tracks.items[ti].blocks.items.len == 0) continue; // no empty commands
+        _ = try a.apply(.{ .blocks_range = .{ .track = tid, .start = r.start, .end = r.end, .op = op } });
+    }
+}
+
+/// D151 for blocks: carry the blocks inside `r` along by `delta`, onto `to` when given.
+fn carryBlocks(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []const Id, r: Range, delta: Tick, copy: bool) !void {
+    _ = gpa;
+    // moving several tracks onto each other: the order that never overwrites unread blocks
+    const down = to.len > 0 and (a.project().trackIndex(to[0]) orelse 0) > (a.project().trackIndex(tracks[0]) orelse 0);
+    for (0..tracks.len) |i| {
+        const k = if (down) tracks.len - 1 - i else i;
+        const ti = a.project().trackIndex(tracks[k]) orelse continue;
+        if (a.project().tracks.items[ti].blocks.items.len == 0) continue;
+        _ = try a.apply(.{ .blocks_range = .{ .track = tracks[k], .start = r.start, .end = r.end, .op = if (copy) .copy else .move, .delta = delta, .to = if (to.len > 0) to[k] else none } });
+    }
 }
 
 // ------------------------------------------------------------------ reverse (R)
@@ -661,6 +732,11 @@ pub fn reverseClip(a: anytype, gpa: std.mem.Allocator, id: Id, media: P.MediaId,
         _ = try a.apply(.{ .add_transient = .{ .clip = n, .frame = F - m.frame, .on = m.on } });
     };
     if (c.lane != none) _ = try a.apply(.{ .set_clip_lane = .{ .clip = n, .lane = c.lane } });
+    // D192: the sample turns around, its pinned tools keep their place and rhythm
+    const pin = try pinnedOf(gpa, &a.project().tracks.items[a.project().findClip(id).?.track], id, 0);
+    defer gpa.free(pin.lanes);
+    defer gpa.free(pin.blocks);
+    try pinTo(a, tid, n, pin.lanes, pin.blocks);
     _ = try a.apply(.{ .remove_clip = .{ .clip = id } });
     return n;
 }
@@ -754,6 +830,7 @@ pub fn moveRange(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: []c
     // D153: only what the moved pieces cover is replaced; empty space in the range erases nothing
     try movePieces(a, gpa, tracks, if (across) to else &.{}, ids.items, delta);
     _ = try auto.moveRange(a, gpa, tracks, if (across) to else &.{}, .{ .start = r.start, .end = r.end }, delta, false);
+    try carryBlocks(a, gpa, tracks, if (across) to else &.{}, r, delta, false);
     return dst;
 }
 
@@ -847,6 +924,7 @@ pub fn copyRangeTo(a: anytype, gpa: std.mem.Allocator, tracks: []const Id, to: [
     }
     // D151 (read before the clips change): the automation inside the range is copied too
     _ = try auto.moveRange(a, gpa, tracks, if (across) to else &.{}, .{ .start = r.start, .end = r.end }, delta, true);
+    try carryBlocks(a, gpa, tracks, if (across) to else &.{}, r, delta, true);
     for (tracks, 0..) |tid, k| {
         const dt = if (across) to[k] else tid;
         // D153: a copy replaces only what its clips cover
@@ -939,6 +1017,17 @@ fn stretchAudio(a: anytype, gpa: std.mem.Allocator, id: Id, start: Tick, length:
     if (c.fade_in != 0 or c.fade_out != 0) {
         const fi = @min(scaleT(c.fade_in, k), length);
         _ = try a.apply(.{ .set_clip_fades = .{ .clip = id, .fade_in = fi, .fade_out = @min(scaleT(c.fade_out, k), length - fi), .shape = c.fade_shape } });
+    }
+    // D192: pinned blocks stretch with the audio they sit on
+    const pin = try pinnedOf(gpa, &a.project().tracks.items[loc.track], id, 0);
+    defer gpa.free(pin.lanes);
+    defer gpa.free(pin.blocks);
+    std.mem.sort(P.Block, pin.blocks, {}, P.blocks.before);
+    for (0..pin.blocks.len) |i| { // the far one first when growing, so none cuts the next
+        const b = pin.blocks[if (k > 1) pin.blocks.len - 1 - i else i];
+        const s0 = scaleT(b.start, k);
+        const len = @max(P.blocks.min_len, scaleT(b.start + b.length, k) - s0);
+        _ = try a.apply(.{ .set_block = .{ .block = b.id, .start = s0, .length = len, .loop = @max(P.blocks.min_len, scaleT(b.loop, k)), .offset = scaleT(b.offset, k) } });
     }
 }
 
@@ -1056,6 +1145,7 @@ pub fn run(a: anytype, gpa: std.mem.Allocator, r: Request) !Outcome {
             if (r.range.valid()) {
                 try clear(a, gpa, r.tracks, r.range);
                 for (r.tracks) |tid| try clearAuto(a, gpa, tid, r.range);
+                try blocksRange(a, r.tracks, r.range, .clear);
             }
             for (r.clips) |id| if (spanOf(a.project(), id)) |sp| try remove(a, sp);
             return .{};
