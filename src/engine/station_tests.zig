@@ -464,6 +464,34 @@ test "station: every type sounds the same built later and beside another station
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "station: the filter routing the patch view draws is the one that is heard" {
+    if (!station.available) return error.SkipZigTest;
+    var l: [9600]f32 = undefined;
+    var rr: [9600]f32 = undefined;
+    // filter 1 lets nothing of the note through, filter 2 is off: what is heard went past filter 1
+    const Case = struct { cfg: f32, route: f32, heard: bool };
+    for ([_]Case{
+        .{ .cfg = 0, .route = 0, .heard = false }, .{ .cfg = 0, .route = 1, .heard = false }, // serial: "Both" is filter 1
+        .{ .cfg = 0, .route = 2, .heard = true }, .{ .cfg = 2, .route = 2, .heard = false }, // Serial 3: filter 2 feeds back only
+        .{ .cfg = 3, .route = 0, .heard = false }, .{ .cfg = 3, .route = 1, .heard = true }, .{ .cfg = 3, .route = 2, .heard = true },
+    }) |k| {
+        var r = try Rig.init();
+        defer r.deinit();
+        r.set(S.at(0, S.s.type1), 2);
+        r.set(S.at(0, S.s.cutoff1), 60);
+        r.set(S.at(0, S.s.type2), 0);
+        r.set(S.at(0, S.s.config), k.cfg);
+        r.set(S.at(0, S.s.mix + 3), k.route);
+        r.build();
+        const on: dsp.inst.Ev = .{ .offset = 0, .kind = .on, .key = 72, .value = 0.8, .note_id = 1, .tick = 0 };
+        r.run(&.{on}, &l, &rr);
+        r.run(&.{}, &l, &rr);
+        var e: f32 = 0;
+        for (l) |x| e += x * x;
+        try testing.expectEqual(k.heard, 10 * std.math.log10(e / l.len + 1e-12) > -60);
+    }
+}
+
 test "station: cost per voice and to build an engine" {
     if (!station.available) return error.SkipZigTest;
     var r = try Rig.init();

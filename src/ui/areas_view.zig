@@ -903,6 +903,7 @@ pub fn prefsKey(v: *const View) u64 {
     h.update(std.mem.asBytes(&v.ctx.style));
     h.update(std.mem.asBytes(&v.lab.pref));
     h.update(std.mem.asBytes(&v.lab.pref_jalt));
+    vw.station.hashPrefs(v, &h); // D195
     return h.final();
 }
 
@@ -926,7 +927,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
     const lab = @import("lab_ui.zig");
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene" });
+    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene", .station = try vw.station.writePrefs(v, a) });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -953,6 +954,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.list = fresh;
     v.ws.active = 0;
     @import("lab_ui.zig").setPrefName(v, prefs.specimen_look, prefs.specimen_journey);
+    vw.station.readPrefs(v, &prefs.station); // D195
     if (std.meta.stringToEnum(vw.ctx_menu.Style, prefs.menu_style)) |st0| {
         const st: vw.ctx_menu.Style = if (st0 == .radial and prefs.default_rev < wsp.list_menu_rev) .list else st0; // D172
         v.ctx.pref = st;

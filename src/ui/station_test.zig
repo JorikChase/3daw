@@ -154,3 +154,238 @@ test "station panel: a type picked from its list brings that type's own controls
     try testing.expectEqual(@as(f32, @floatFromInt(want)), f.fx()[ty]);
     try testing.expect(f.v.station.pop == .none);
 }
+
+fn key(f: *F, k: T.Key, mods: T.Mods) !void {
+    try f.v.inject(.{ .key = .{ .key = k, .mods = mods } });
+    try f.frame();
+}
+fn hover(f: *F, a: [2]f32) !void {
+    try f.v.inject(.{ .pointer_move = .{ .x = a[0], .y = a[1] } });
+    try f.frame();
+}
+fn doubleClick(f: *F, a: [2]f32) !void {
+    for ([_]u8{ 1, 2 }) |n| {
+        try f.v.inject(.{ .pointer_down = .{ .x = a[0], .y = a[1], .clicks = n } });
+        try f.frame();
+        try f.v.inject(.{ .pointer_up = .{ .x = a[0], .y = a[1] } });
+        try f.frame();
+    }
+}
+fn typed(f: *F, a: [2]f32, s: []const u8) !void {
+    try hover(f, a);
+    try key(f, .enter, .{});
+    try f.v.inject(.{ .text = .{ .text = s } });
+    try f.frame();
+    try key(f, .enter, .{});
+    try f.frame();
+}
+
+test "station panel: every design draws at every size, in the area and the rack, and changes no parameter" {
+    for ([_][2]f32{ .{ 1440, 900 }, .{ 2560, 1400 }, .{ 900, 560 } }) |wh| {
+        var f = try F.init(testing.allocator, wh[0], wh[1]);
+        defer f.deinit();
+        const before = f.fx().*;
+        for (std.enums.values(st.lay.Design)) |d| {
+            f.v.station.arr.design = @intFromEnum(d);
+            f.v.station.rack_design = d;
+            for (&S.presets.all, 0..) |*p, i| {
+                if (i % 5 != 0) continue;
+                const l = f.p.findDevice(f.dev_id).?;
+                p.params(&f.p.tracks.items[l.track].devices.items[l.device].fx);
+                for (0..2) |sc| {
+                    f.v.station.scene = @intCast(sc);
+                    try f.frame();
+                    try testing.expect(f.v.station.n_rec[0] > 15);
+                    try testing.expect(f.v.station.n_rec[0] < f.v.station.rec[0].len);
+                }
+            }
+            const l = f.p.findDevice(f.dev_id).?;
+            f.p.tracks.items[l.track].devices.items[l.device].fx = before;
+            try f.frame();
+        }
+        if (wh[0] < 1000) continue;
+        for ([_]usize{ 1, 2, 0 }) |d| try f.click(.design, d);
+        try testing.expectEqualSlices(f32, &before, f.fx());
+    }
+}
+
+test "station panel D193: values reset, copy, paste and type in their own units" {
+    var f = try F.init(testing.allocator, 1600, 1000);
+    defer f.deinit();
+    const cut = S.at(0, S.s.cutoff1);
+    const at = try f.knob(cut);
+    const def = f.fx()[cut];
+    try typed(&f, at, "1.2 kHz");
+    try testing.expectApproxEqRel(@as(f32, 1200), f.fx()[cut], 0.01);
+    try typed(&f, at, "80");
+    try testing.expectApproxEqRel(@as(f32, 80), f.fx()[cut], 0.01);
+    try typed(&f, at, "3 st"); // the wrong unit changes nothing
+    try testing.expectApproxEqRel(@as(f32, 80), f.fx()[cut], 0.01);
+    // copy, reset, paste
+    try hover(&f, at);
+    try key(&f, .c, .{ .cmd = true });
+    try testing.expect(f.v.val.copied.len > 0);
+    try doubleClick(&f, at);
+    try testing.expectApproxEqRel(def, f.fx()[cut], 0.001);
+    try hover(&f, at);
+    try key(&f, .v, .{ .cmd = true });
+    for (0..4) |_| try f.frame();
+    try testing.expectApproxEqRel(@as(f32, 80), f.fx()[cut], 0.02);
+    // a time, typed in either unit; a percentage; a type's own parameter resets to the type's value
+    const att = S.at(0, S.s.amp);
+    try typed(&f, try f.knob(att), "250 ms");
+    try testing.expectApproxEqRel(@as(f32, 0.25), f.fx()[att], 0.02);
+    try typed(&f, try f.knob(att), "1.5 s");
+    try testing.expectApproxEqRel(@as(f32, 1.5), f.fx()[att], 0.02);
+    const osc = S.oscParam(0, 0, 0);
+    try typed(&f, try f.knob(osc), "35 %");
+    var b: [48]u8 = undefined;
+    try testing.expectEqualStrings("35 %", S.text(f.fx(), osc, f.fx()[osc], &b));
+    try doubleClick(&f, try f.knob(osc));
+    try testing.expectApproxEqAbs(S.dynOf(f.fx(), osc).?.def, f.fx()[osc], 1e-4);
+    // a cable's depth is a value too, and its double-click still removes the cable
+    try f.drag(try f.at(.src, 17), try f.knob(cut));
+    const k = S.findRoute(f.fx(), 17, cut).?;
+    try typed(&f, try f.at(.dot, cut), "-40");
+    try testing.expectApproxEqAbs(@as(f32, -0.4), f.fx()[S.routeDepth(k)], 0.005);
+    try doubleClick(&f, try f.at(.dot, cut));
+    try testing.expect(S.findRoute(f.fx(), 17, cut) == null);
+}
+
+test "station panel D195: sections resize and swap, a layout is saved, named, recalled and kept in prefs" {
+    var f = try F.init(testing.allocator, 1700, 1000);
+    defer f.deinit();
+    const s = &f.v.station;
+    const a = try f.at(.divide, 0);
+    try f.drag(a, .{ a[0] + 90, a[1] });
+    try testing.expect(s.arr.cols[0] > 0.3);
+    const b = try f.at(.divide, 6);
+    try f.drag(b, .{ b[0] + 40, b[1] - 60 });
+    try testing.expect(s.arr.rows < 0.48);
+    try f.drag(try f.at(.grab, 0), try f.at(.grab, 5));
+    try testing.expectEqual(@as(u8, 5), s.arr.order[0]);
+    try testing.expectEqual(@as(u8, 0), s.arr.order[5]);
+    const mine = s.arr;
+    try f.click(.arrs, 0);
+    try f.click(.arr_save, 0);
+    try key(&f, .backspace, .{ .cmd = true });
+    try f.v.inject(.{ .text = .{ .text = "Bass work" } });
+    try f.frame();
+    try key(&f, .enter, .{});
+    try testing.expectEqualStrings("Bass work", s.saved[0].nameOf());
+    try f.click(.arr_reset, 0);
+    try testing.expect(s.arr.eql(&.{}));
+    try f.click(.arrs, 0);
+    try f.click(.arr_row, 0);
+    try testing.expect(s.arr.eql(&mine));
+    s.scene = 1;
+    s.lfo = 7;
+    // through the prefs file and back
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    const h0 = av.prefsKey(&f.v);
+    try av.writePrefs(&f.v, &aw.writer);
+    const src = try testing.allocator.dupeZ(u8, aw.written());
+    defer testing.allocator.free(src);
+    s.* = .{};
+    try testing.expect(av.prefsKey(&f.v) != h0);
+    try testing.expect(av.readPrefs(&f.v, src));
+    try testing.expect(s.arr.eql(&mine));
+    try testing.expectEqualStrings("Bass work", s.saved[0].nameOf());
+    try testing.expectEqual([2]u8{ 1, 7 }, .{ s.scene, s.lfo });
+    // a double-click puts a divider back, and a saved layout can go
+    s.arr = .{ .rows = 0.7 };
+    try f.frame();
+    try f.frame();
+    try doubleClick(&f, try f.at(.divide, 6));
+    try testing.expectEqual(@as(f32, 0.5), s.arr.rows);
+    try f.click(.arrs, 0);
+    try f.click(.arr_del, 0);
+    try testing.expectEqual(@as(u8, 0), s.n_saved);
+}
+
+test "station patch view: add, cable, route, reorder and remove, each one undo step" {
+    const P = st.patch;
+    var f = try F.init(testing.allocator, 2300, 1300);
+    defer f.deinit();
+    try f.click(.design, 1);
+    const kind = struct {
+        fn at(q: *F, k: usize) f32 {
+            return q.fx()[S.fxType(S.fx_order[k])];
+        }
+    }.at;
+    // three effects at the end of the chain
+    for (12..16) |k| if (kind(&f, k) != 0) try f.click(.mod_del, P.fx + k);
+    const start = f.fx().*;
+    for ([_]usize{ 1, 9, 11 }) |ty| {
+        try f.click(.add, 2);
+        try f.click(.add_row, 32 + ty);
+    }
+    try testing.expectEqual([3]f32{ 1, 9, 11 }, .{ kind(&f, 12), kind(&f, 13), kind(&f, 14) });
+    // the first carried onto the last: the others close up
+    try f.drag(try f.at(.mod, P.fx + 12), try f.at(.mod, P.fx + 14));
+    try testing.expectEqual([3]f32{ 9, 11, 1 }, .{ kind(&f, 12), kind(&f, 13), kind(&f, 14) });
+    _ = try f.h.undo(f.gpa, &f.p);
+    try testing.expectEqual([3]f32{ 1, 9, 11 }, .{ kind(&f, 12), kind(&f, 13), kind(&f, 14) });
+    try f.frame();
+    // over to the sends
+    try f.drag(try f.at(.mod, P.fx + 13), try f.at(.add, 1));
+    try testing.expectEqual(@as(f32, 9), kind(&f, 8));
+    _ = try f.h.undo(f.gpa, &f.p);
+    // an LFO: shown, cabled by its plug, bead = depth, double-click = gone
+    try f.click(.add, 2);
+    try f.click(.add_row, 6);
+    try testing.expectEqual(@as(u16, 1), @popCount(f.v.station.shown));
+    const l: usize = @ctz(f.v.station.shown);
+    const vol = S.at(0, S.s.volume);
+    try f.drag(try f.at(.src, S.src_lfo1 + l), try f.knob(vol));
+    const k = S.findRoute(f.fx(), S.src_lfo1 + l, vol).?;
+    const bead = try f.at(.wire, k);
+    try f.drag(bead, .{ bead[0], bead[1] - 36 });
+    try testing.expectApproxEqAbs(@as(f32, 0.55), f.fx()[S.routeDepth(k)], 0.01);
+    try doubleClick(&f, try f.at(.wire, k));
+    try testing.expect(S.findRoute(f.fx(), S.src_lfo1 + l, vol) == null);
+    // filters side by side: an oscillator plays into both, then one end comes off
+    const ed = struct {
+        fn set(q: *F, i: usize, x: f32) !void {
+            _ = try q.h.do(q.gpa, &q.p, .{ .set_fx_param = .{ .device = q.dev_id, .param = @intCast(i), .value = x } }, 0);
+        }
+    }.set;
+    try ed(&f, S.at(0, S.s.type1), 2);
+    try ed(&f, S.at(0, S.s.type2), 5);
+    try ed(&f, S.at(0, S.s.config), 3);
+    try ed(&f, S.at(0, S.s.mix + 1), 0);
+    try ed(&f, S.at(0, S.s.mix + 3), 0);
+    try f.frame();
+    try f.frame();
+    const f2 = f.v.station.pv[0].box[P.filter + 1].?;
+    try f.drag(try f.at(.jack, 0), .{ f2.x + 6, f2.y + f2.h - 4 });
+    try testing.expectEqual(@as(f32, 1), f.fx()[S.at(0, S.s.mix + 3)]);
+    try f.click(.unroute, 0);
+    try testing.expectEqual(@as(f32, 2), f.fx()[S.at(0, S.s.mix + 3)]);
+    // an automated effect stays where it is, so its lane keeps its meaning
+    const loc = f.p.findDevice(f.dev_id).?;
+    _ = try f.h.do(f.gpa, &f.p, .{ .add_auto_lane = .{ .track = f.p.tracks.items[loc.track].id, .addr = .{ .owner = f.dev_id, .param = @intCast(S.fxParam(S.fx_order[12], 0)) } } }, 0);
+    try f.drag(try f.at(.mod, P.fx + 12), try f.at(.mod, P.fx + 13));
+    try testing.expectEqual([2]f32{ 1, 9 }, .{ kind(&f, 12), kind(&f, 13) });
+    try f.click(.mod_del, P.filter + 1);
+    try testing.expectEqual(@as(f32, 0), f.fx()[S.at(0, S.s.type2)]);
+    _ = start;
+}
+
+test "station playing view: the pad moves two macros in one undo step, a sound loads from the open list" {
+    var f = try F.init(testing.allocator, 1700, 1000);
+    defer f.deinit();
+    try f.click(.design, 2);
+    const m = try f.at(.pad, 0);
+    try f.drag(m, .{ m[0] + 60, m[1] - 60 });
+    try testing.expect(f.fx()[S.macro0] > 0.55 and f.fx()[S.macro0 + 1] > 0.55);
+    _ = try f.h.undo(f.gpa, &f.p);
+    try testing.expectEqual(@as(f32, 0), f.fx()[S.macro0]);
+    try testing.expectEqual(@as(f32, 0), f.fx()[S.macro0 + 1]);
+    try f.click(.pad_axis, 1);
+    try testing.expectEqual(@as(u8, 2), f.v.station.arr.xy[1]);
+    try f.click(.preset_cat, 0);
+    try f.click(.preset_row, 0);
+    try testing.expectEqual(@as(usize, 1), f.notes_on);
+}

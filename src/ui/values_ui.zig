@@ -57,6 +57,8 @@ pub const Unit = enum {
     choice,
     /// A plug-in's own text; x is normalised.
     host,
+    /// The Synth Station's own text (units depend on types and sync); x is normalised.
+    station,
 };
 
 pub const Val = struct {
@@ -153,7 +155,8 @@ pub fn read(v: *const View, p: *const core.Project, t: Target) ?Val {
             .loop_len => return .{ .x = @floatFromInt(v.status.loop_end - v.status.loop_start), .def = @floatFromInt(tpq * @as(Tick, p.beats_per_bar) * 4), .min = @floatFromInt(@divTrunc(tpq, 4)), .max = 1e12, .unit = .bars, .name = "Loop length", .bpb = p.beats_per_bar, .step = 1 },
             else => return null,
         },
-        .fx_param => |r| return fxVal(p, r.dev, r.param),
+        .fx_param => |r| return if (vw.station.valueOf(p, r.dev, r.param)) |x| x else fxVal(p, r.dev, r.param),
+        .station => |h| return vw.station.valueOfHit(p, h.dev, h.code),
         .rv_knob => |r| return fxVal(p, r.dev, r.param),
         .lab => |c| {
             const r = @import("lab_ui.zig").paramOf(v, c) orelse return null;
@@ -290,7 +293,7 @@ pub fn write(v: *View, p: *const core.Project, t: Target, x_in: f64, key: u64) v
     var x = x_in;
     if (val.step > 0) x = @round(x / val.step) * val.step;
     x = std.math.clamp(x, val.min, val.max);
-    const f: f32 = @floatCast(x);
+    const f: f32 = if (val.unit == .station) vw.station.realOf(val.addr.?.param, @floatCast(x)) else @floatCast(x);
     if (pui.ofTarget(v, p, t)) |addr| if (val.unit != .host) if (pui.field(p, addr)) |fd| { // touch / latch automation
         const u: f32 = if (fd == .fx) F.toNorm(F.specs(core.project.fxKind(dev(p, addr.owner).?.kind).?)[addr.param], f) else pui.fromReal(fd, f);
         v.req(.{ .param_gesture = .{ .addr = addr, .value = pui.current(v, p, addr) orelse u, .gesture = .begin } });
@@ -318,6 +321,7 @@ pub fn write(v: *View, p: *const core.Project, t: Target, x_in: f64, key: u64) v
             v.req(.{ .transport = .{ .set_loop = if (h.kind == .loop_start) .{ .start = tick, .end = tick + (s.loop_end - s.loop_start), .coalesce = key } else .{ .start = s.loop_start, .end = s.loop_start + tick, .coalesce = key } } });
         },
         .fx_param => |r| v.edit(.{ .set_fx_param = .{ .device = r.dev, .param = r.param, .value = f } }, key),
+        .station => |h| vw.station.setHit(v, p, h.dev, h.code, f, key),
         .rv_knob => |r| v.edit(.{ .set_fx_param = .{ .device = r.dev, .param = r.param, .value = f } }, key),
         .lab => |c| v.edit(.{ .set_fx_param = .{ .device = v.lab.dev, .param = @import("lab_ui.zig").paramOf(v, c).?, .value = f } }, key),
         .pad_param => |r| v.edit(.{ .set_pad_param = .{ .pad = r.pad, .param = r.param, .value = f } }, key),
@@ -428,6 +432,7 @@ pub fn format(v: *const View, val: Val, x: f64, buf: []u8) []const u8 {
             break :blk p(buf, "{d}.{d}.{d}", .{ @divFloor(t, bar) + base, @divFloor(@mod(t, bar), tpq) + base, @divFloor(@mod(t, tpq), @divTrunc(tpq, 4)) + base });
         },
         .choice => p(buf, "{s}", .{if (val.choices.len == 0) "" else val.choices[@intFromFloat(std.math.clamp(@round(x), 0, @as(f64, @floatFromInt(val.choices.len - 1))))]}),
+        .station => vw.station.valueText(v.project orelse return "", val.addr.?, @floatCast(x), buf),
         .host => {
             if (v.param_info) |pi| if (val.addr) |a| {
                 const s = std.mem.trim(u8, pi.format(pi.ctx, a, @floatCast(x), buf), " ");
@@ -451,6 +456,7 @@ pub fn parse(v: *const View, val: Val, text_in: []const u8) Parsed {
         return .not_a_number;
     }
     if (val.unit == .bbs or val.unit == .bars) return parseBbs(val, str);
+    if (val.unit == .station) return vw.station.parseValue(v.project orelse return .not_a_number, val.addr.?, str);
     if (val.unit == .pan and eqi(str, "C")) return .{ .ok = 0 };
     if (std.mem.startsWith(u8, str, "\u{221e}")) return if (val.unit == .ratio) .{ .ok = val.max } else .not_a_number;
     var nb: [32]u8 = undefined;
@@ -505,7 +511,7 @@ pub fn parse(v: *const View, val: Val, text_in: []const u8) Parsed {
         .ratio => if (bare or eqi(u, ":1")) .{ .ok = x } else .wrong_unit,
         .turn => if (bare or eqi(u, "\u{b0}") or eqi(u, "deg")) .{ .ok = x / 360 } else .wrong_unit,
         .host => hostValue(v, val, x, u),
-        .bbs, .bars, .choice => unreachable,
+        .station, .bbs, .bars, .choice => unreachable,
     };
 }
 
@@ -624,6 +630,7 @@ fn flash(v: *View, t: ?Target, comptime f: []const u8, args: anytype) void {
 /// then handles the press).
 pub fn doubleClick(v: *View, p: *const core.Project, t: Target) bool {
     const val = read(v, p, t) orelse return false;
+    if (t == .station) return false; // its own double-click: remove the cable
     if (val.unit == .choice) return false; // two quick clicks step twice
     const def = val.def orelse {
         flash(v, t, "{s} has no initial value", .{val.name});
@@ -661,7 +668,7 @@ fn put(v: *View, p: *const core.Project, t: Target, str: []const u8, verb: []con
     var b: [64]u8 = undefined;
     const c = &v.val.copied;
     const clean = std.mem.trim(u8, str, " \t\r\n");
-    const same = c.len > 0 and std.mem.eql(u8, clean, c.text[0..c.len]) and c.unit == val.unit and val.unit != .host;
+    const same = c.len > 0 and std.mem.eql(u8, clean, c.text[0..c.len]) and c.unit == val.unit and val.unit != .host and val.unit != .station;
     const res: Parsed = if (same) .{ .ok = c.x } else parse(v, val, str);
     switch (res) {
         .ok => |x| {

@@ -133,6 +133,8 @@ pub const Prefs = struct {
     /// workspace is the old default (3DAW Default) move to Arrange + Session once; files from
     /// before D172 that saved "radial" (the old default style) open as a list once.
     default_rev: u32 = 0,
+    /// D195: the Synth Station panel's arrangement and the saved ones.
+    station: @import("station_layout.zig").Prefs = .{},
 };
 
 /// The decision number `Prefs.default_rev` carries in files written since (D122, then D172).
