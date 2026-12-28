@@ -117,6 +117,9 @@ const GpuWindow = struct {
     vsync: ?vsync_mod.Vsync = null,
     media: std.AutoHashMapUnmanaged(core.MediaId, view_mod.MediaGpu) = .empty,
     next_slice: usize = 0,
+    /// D192: GPU places of `heard_slices` slices each, used again when nobody drew them lately.
+    heard: std.ArrayListUnmanaged(HeardSlot) = .empty,
+    heard_frame: u64 = 0,
     clear: [4]f64 = .{ 0, 0, 0, 1 },
     last: gpu_mod.FrameTimes = .{},
     /// CPU ms of the last frame: events + layout/draw list + upload/encode/submit (excl. vsync wait).
@@ -171,6 +174,9 @@ const GpuWindow = struct {
         w.view.resize(sz.w, sz.h, sz.scale);
         w.view.glyphs = w.atlas.glyphs();
         w.view.media = .{ .ctx = w, .get = lookup };
+        w.heard = .empty;
+        w.heard_frame = 0;
+        if (opts.heard) |h| w.view.heard = .{ .ctx = w, .piece = h.piece_frames, .get = heardGet };
         w.view.response = opts.response;
         w.view.eq_provider = opts.eq_provider;
         w.view.tune_provider = opts.tune_provider;
@@ -236,6 +242,7 @@ const GpuWindow = struct {
         w.themes.deinit();
         w.atlas.deinit(w.gpa);
         w.media.deinit(w.gpa);
+        w.heard.deinit(w.gpa);
         const gpa = w.gpa;
         gpa.destroy(w);
     }
@@ -243,6 +250,46 @@ const GpuWindow = struct {
     fn lookup(ctx: *anyopaque, id: core.MediaId) ?*const view_mod.MediaGpu {
         const w: *GpuWindow = @ptrCast(@alignCast(ctx));
         return w.media.getPtr(id);
+    }
+
+    const heard_slices = 4096;
+    const HeardSlot = struct { gen: u64, used: u64, at: usize, mg: view_mod.MediaGpu };
+
+    /// D192: the picture of piece `k` of a track after its tools, uploaded when first drawn.
+    fn heardGet(ctx: *anyopaque, track: core.Id, k: u32) ?view_mod.MediaGpu {
+        const w: *GpuWindow = @ptrCast(@alignCast(ctx));
+        const prov = w.opts.heard orelse return null;
+        const pc = prov.get(prov.ctx, track, k) orelse return null;
+        var old: ?usize = null; // the place unused for longest (never one of this or the last frame)
+        for (w.heard.items, 0..) |*s, i| {
+            if (s.gen == pc.gen) {
+                s.used = w.heard_frame;
+                return s.mg;
+            }
+            if (s.used + 2 < w.heard_frame and (old == null or s.used < w.heard.items[old.?].used)) old = i;
+        }
+        if (old == null) {
+            w.heard.append(w.gpa, .{ .gen = 0, .used = 0, .at = w.next_slice, .mg = undefined }) catch return null;
+            w.next_slice += heard_slices;
+            old = w.heard.items.len - 1;
+        }
+        const slot = &w.heard.items[old.?];
+        var mg: view_mod.MediaGpu = .{ .sample_rate = pc.sample_rate, .hop = pc.hop, .levels = 0 };
+        var pos = slot.at;
+        for (0..@min(pc.levels, 32)) |q| {
+            const lv = pc.level(pc.ctx, @intCast(q));
+            const n = lv.words.len / 2;
+            if (pos + n > slot.at + heard_slices) break;
+            mg.base[q] = @intCast(pos);
+            mg.len[q] = @intCast(n);
+            mg.levels += 1;
+            w.gpu.writeSummary(pos * 2, lv.words, pos * 16, lv.spectrum[0..@min(lv.spectrum.len, n * 16)]);
+            pos += n;
+        }
+        slot.gen = pc.gen;
+        slot.used = w.heard_frame;
+        slot.mg = mg;
+        return mg;
     }
 
     pub fn shouldClose(_: *const GpuWindow) bool {
@@ -337,6 +384,7 @@ const GpuWindow = struct {
         w.view.resize(sz.w, sz.h, sz.scale);
         if (comptime @hasDecl(@TypeOf(w.os), "fullscreen")) w.view.fullscreen = w.os.fullscreen();
         w.syncMedia(p);
+        w.heard_frame += 1;
         if (w.opts.look.len > 0) if (w.themes.poll(false)) |t| w.view.setTokens(t); // hot reload
         if (w.view.theme_gen != w.theme_gen) w.setClear();
         w.auxBefore();

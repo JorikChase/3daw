@@ -91,6 +91,7 @@ fn panelRows(p: Panel) []const Row {
             .{ .keys = "P", .what = "Open tool row: walk its curve bar (arrows, Enter, Esc)" },
             .{ .keys = "1 … 6", .what = "Open tool row: line, bend, S, steps, hold or smooth between selected points" },
             .{ .keys = "F  R  S", .what = "Open tool row: flip, reverse, simplify the selected points" },
+            .{ .keys = "⌥O", .what = "Clips as they sound after the tools / the original audio" },
             .{ .keys = "O  ⇧O", .what = "Open tool row over the audio / hide or show all tool rows" },
             .{ .keys = "⌘E  ⌘D  0  [  ]", .what = "In a tool row: split, copy, on or off, loop length" },
             .{ .keys = "⌘-click a control", .what = "Add an automation lane for it" },
