@@ -76,9 +76,14 @@ test "link engine: alone, Play starts at once and the transport is the session's
     try a.init(120);
     defer a.deinit();
     a.on(false);
+    // Switching Link on resets its session on Link's own thread. A Play committed in the same
+    // moment can get lost in that reset (no person is that fast): let it happen first.
+    sleepMs(100);
     const t0 = a.l.link.clockMicros();
     try a.e.transport(.play);
     a.run(t0);
+    // Another Link program on this network: not alone, and Play rightly waits for its bar.
+    if (a.l.link.peers() != 0) return error.SkipZigTest;
     try testing.expect(a.e.snapshot().playing); // no peers: no wait
     try testing.expect(!a.l.waiting.load(.acquire));
     var t = t0 + block_us;
@@ -101,7 +106,16 @@ test "link engine: alone, Play starts at once and the transport is the session's
     var st = try link.SessionState.create();
     defer st.destroy();
     a.l.link.captureApp(st);
-    const sb = st.beatAtTime(t, 4);
+    var sb = st.beatAtTime(t, 4);
+    // Link hands the audio thread's Play to the app side on its own thread: wait for it, at most 1 s.
+    var waited: usize = 0;
+    while (@abs(sb - a.beat()) > 0.002 and waited < 100) : (waited += 1) {
+        sleepMs(10);
+        a.l.link.captureApp(st);
+        sb = st.beatAtTime(t, 4);
+    }
+    // One that joined meanwhile moves the session to its beat: nothing to compare.
+    if (a.l.link.peers() != 0) return error.SkipZigTest;
     try testing.expectApproxEqAbs(sb, a.beat(), 0.002); // block rounding of the µs clock
     // Alone the playhead never jumps. A rate glide (D145) may happen when the machine is slow
     // to run the blocks against the real Link clock (seen on a loaded M1); it is not an error.
