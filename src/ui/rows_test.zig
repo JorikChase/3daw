@@ -815,3 +815,50 @@ test "D192 step 5: the handle on a selected range writes one block per drag in t
     try testing.expectApproxEqAbs(@as(f32, 0.7), pan.shape.points[0].y, 0.02);
 }
 const repeats_n = rows.grips.repeats.len;
+
+test "D192 rows: opening a row low in the arrangement scrolls just enough to show it and its curve bar" {
+    var f = try F.init();
+    defer f.deinit();
+    const gpa = f.gpa;
+    var last: [2]core.Id = undefined;
+    for (0..16) |_| {
+        const t = (try f.p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("T"), .color = 0x4c9bff } })).created;
+        last = .{ t, (try f.p.apply(gpa, .{ .add_shaper_lane = .{ .track = t, .target = .volume } })).created };
+    }
+    try f.frame();
+    try f.frame();
+    const fits = struct {
+        fn check(g: *F) !void {
+            const L = g.v.layout();
+            const r = rows.openRect(&g.v, L, &g.p) orelse return error.NotOpen;
+            const bottom = L.arr.y + L.arr.h - @import("live_hdr_ui.zig").reserve(&g.v, L);
+            try testing.expect(r.y >= L.lanes.y - 0.01);
+            try testing.expect(r.y + r.h <= bottom + 0.01);
+        }
+    }.check;
+    // the first tool row is in view already: opening it moves nothing
+    const first = f.p.tracks.items[1].lanes.items[0].id;
+    try f.click(.{ .part = .name, .lane = first }, .{}, 1);
+    try testing.expectEqual(@as(f32, 0), f.v.scroll_y);
+    try fits(&f);
+    // the last one is below the edge
+    rows.openLane(&f.v, &f.p, last[1]);
+    try f.frame();
+    try testing.expect(f.v.scroll_y > 0);
+    try fits(&f);
+    // its settings make it taller: still all in view
+    const y = f.v.scroll_y;
+    f.v.rows.sets = true;
+    try f.frame();
+    try testing.expect(f.v.scroll_y > y);
+    try fits(&f);
+    // scrolling away afterwards is left alone; opening the first one again comes back up
+    f.v.scroll_y = 100;
+    try f.frame();
+    try testing.expectEqual(@as(f32, 100), f.v.scroll_y);
+    f.v.scroll_y = 1e6;
+    try f.frame();
+    rows.openLane(&f.v, &f.p, first);
+    try f.frame();
+    try fits(&f);
+}

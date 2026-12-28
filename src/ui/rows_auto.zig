@@ -77,7 +77,8 @@ pub fn name(v: *const View, p: *const core.Project, a: Addr, buf: []u8) []const 
     const loc = p.findDevice(a.owner) orelse return F(buf, "{s}", .{n}) catch "";
     const d = &p.tracks.items[loc.track].devices.items[loc.device];
     return switch (d.kind) {
-        .eq, .shaper => F(buf, "{s}", .{n}),
+        .eq => if (std.mem.startsWith(u8, n, "EQ ")) F(buf, "{s}", .{n}) else F(buf, "EQ {d} {s}", .{ a.param / 8 + 1, n }),
+        .shaper => F(buf, "{s}", .{n}),
         else => F(buf, "{s} · {s}", .{ n, @import("devices_ui.zig").deviceName(d) }),
     } catch F(buf, "Parameter", .{}) catch "";
 }

@@ -314,7 +314,9 @@ fn parts(v: *const View, L: Layout, s: Span, w: f32) ?Parts {
     const x0 = @max(v.tickToX(L, s.start), L.lanes.x);
     const x1 = @min(v.tickToX(L, s.end), L.lanes.x + L.lanes.w);
     if (x1 - x0 < 2 or row.y > L.lanes.y + L.lanes.h or row.y + row.h < L.lanes.y + 8) return null;
-    const x = @round(std.math.clamp((x0 + x1 - w) / 2, L.lanes.x + 2, @max(L.lanes.x + 2, L.lanes.x + L.lanes.w - w - 2)));
+    // beside the range, never in it: a drag or a right-click inside a selection already has a meaning
+    const right = L.lanes.x + L.lanes.w;
+    const x = @round(if (x1 + 5 + w <= right) x1 + 5 else if (x0 - 5 - w >= L.lanes.x) x0 - 5 - w else right - w - 3);
     // low in the track: the waveform's middle and the clip's title stay free
     const y = @round(if (row.h >= 52) row.y + row.h - pill_h - 5 else row.y + (row.h - pill_h) / 2);
     const r = Rect{ .x = x, .y = y, .w = w, .h = pill_h };
@@ -420,6 +422,10 @@ pub fn picks(v: *const View, p: *const core.Project, track: Id, out: []ae.Pick) 
         if (r.src == .clip) continue;
         const lv = rows.laneView(p, r.lane) orelse continue;
         if (lv.auto == null and !free(tr, r.lane, &lv.shape)) continue; // repeats through the song
+        const listed = lv.auto == null and for (kinds_first) |k| {
+            if (laneOf(tr, k) == r.lane) break true;
+        } else false;
+        if (listed) continue; // the tool above writes to it
         if (!head) ae.put(out, &n, .{ .owner = none, .param = 0 }, "Rows of this track", true);
         head = true;
         var nb: [96]u8 = undefined;

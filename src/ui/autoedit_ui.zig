@@ -98,7 +98,8 @@ pub fn params(v: *const View, p: *const core.Project, track: Id, out: []Pick) []
                 if (!d.eq[b].on) continue;
                 for ([_]u32{ M.params.eq_freq, M.params.eq_gain, M.params.eq_q }) |f| {
                     const addr: M.ParamAddr = .{ .owner = d.id, .param = M.params.eq(@intCast(b), f) };
-                    put(out, &n, addr, prm.name(v, p, addr, &nb), false);
+                    var eb: [96]u8 = undefined;
+                    put(out, &n, addr, vw.rows.autos.name(v, p, addr, &eb), false); // with its band number
                 }
             },
             .shaper => for ([_]u32{ M.params.shaper_depth, M.params.shaper_phase }) |f| {

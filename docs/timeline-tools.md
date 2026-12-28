@@ -84,6 +84,40 @@ its own range.
 One selected point next to a smooth segment shows slope handles: drag to set the slope,
 double-click for automatic. A curve holds 32 points at most.
 
+### The tool's settings, and a block's own
+
+`Settings` in the curve bar shows the tool's settings (a pitch tool's range, a time tool's reach).
+With `Own settings` on, the selected block keeps its own copy and the tool's other blocks do not
+change.
+
+### Rows for any other parameter
+
+Track volume and pan, EQ, compressor, every other built-in device and any hosted plug-in can have
+the same rows, with the same blocks, sources, presets and curves.
+
+- `⌥P` with a track selected, the `+` on the track's first row, or `Row for a parameter…` in the
+  track's menu opens a list. The parameters you moved last come first.
+- `⌥⌘`-click a control to give it a row at once.
+- A new block starts flat at the present value, so nothing changes until you draw. Outside its
+  blocks the parameter follows its breakpoints from the `A` view, or keeps its own value.
+- `Amount` mixes between that outside value and the curve.
+- `Remove row` takes away a row without blocks. Breakpoints stay in the `A` view, where the
+  blocks show as tinted areas.
+
+A row with blocks is always there. A row without blocks stays until the project is closed.
+
+### The handle on the audio
+
+Select a stretch of time on an audio track and a small handle appears right beside it. Drag it up or down
+and a block of exactly that range is written in the matching row.
+
+- It changes volume at first. Its arrow offers pitch, time, pan, filter and every row of the track.
+- Pitch moves in whole semitones; `Shift` or `Cmd` allows anything between.
+- Time: up repeats the start of the range 2, 3, 4 … 16 times; down plays it slower, to a stop.
+- `⌥↑` and `⌥↓` do the same from the keyboard.
+- One drag is one undo step, even when it had to add the tool. The same range again changes the
+  same block.
+
 ### Over the audio
 
 `O`, or `Over audio` in the header, also draws the open row's curve over the track's audio, with
@@ -166,4 +200,14 @@ real units and back. A block drag is previewed and written as one command on rel
 `arrangement.track.T.row.LANE`, `.block.B`, `.point.N`, and the header's `.value`, `.add`,
 `.split`, `.copy`, `.loop`, `.whole`, `.amount`, `.over`.
 
-Tests: `src/ui/rows_test.zig` and `scripts/usertest_timeline_tools.py`.
+`src/ui/rows_auto.zig` holds the parameter rows. Such a row is the parameter's automation lane:
+`Block.lane` is the lane's id. The engine reads `automation.Target.says(x)`: breakpoints first,
+then the block at `x` laid over them (`dsp/placed.zig`, 5 ms fades inside the block). A plug-in
+keeps the last value it was sent, so its first block also writes one breakpoint to come back to.
+
+`src/ui/rows_grip.zig` is the handle. A new lane and block exist only a frame after they are asked
+for, so a drag states what it wants and `step` writes the next missing piece each frame, all under
+one coalesce key. Tree ids: `arrangement.track.T.handle` and `.handle.tool`, `.rows.add`.
+
+Tests: `src/ui/rows_test.zig`, `scripts/usertest_timeline_tools.py`, `usertest_timeline_heard.py`,
+`usertest_timeline_params.py` and `usertest_timeline_handle.py`.

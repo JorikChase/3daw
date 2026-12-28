@@ -70,6 +70,7 @@ def run(S):
     L = S.tree()[row]["bounds"]
     clip = next(v["bounds"] for k, v in S.tree().items() if k.startswith(f"{base}.clip.") and k.count(".") == 4)
     X = lambda bar: clip[0] + clip[2] / 8 * bar
+    S.call("track_set_mute", track=ids[1], on=True)  # only the edited track is measured
     ref = os.path.join(S.scratch, "a.wav")
     S.call("render_offline", path=ref, start=0, end=8 * BAR)
     R.drag((X(2) + 3, L[1] - 10), (X(4) - 3, L[1] - 10))
@@ -82,7 +83,7 @@ def run(S):
     S.check("sound", "a_new_block_changes_nothing", max(abs(x - y) for x, y in zip(A, B)) < 2e-3, max(abs(x - y) for x, y in zip(A, B)))
     S.call("ui_click", id=f"{row}.block.{b[0]['id']}.point.1")
     S.call("ui_click", id=f"{row}.value")
-    S.call("ui_text", text="-30")
+    S.call("ui_type", text="-30")
     R.key("enter")
     S.shot("typed-value")
     S.call("render_offline", path=out, start=0, end=8 * BAR)
@@ -95,7 +96,7 @@ def run(S):
     # an LFO on the EQ's second band
     S.call("ui_click", id=f"{base}.rows.add")
     items = {k: v for k, v in S.tree().items() if k.startswith("automation.picker.item.")}
-    f = next((k for k, v in items.items() if v["name"].endswith("Freq")), None)
+    f = next((k for k, v in items.items() if v["name"] == "EQ 2 Frequency"), None)
     S.check("picker", "plus_button_opens_it", f is not None, [v["name"] for v in items.values()][:20])
     S.call("ui_click", id=f)
     S.flush()
@@ -123,6 +124,29 @@ def run(S):
     S.check("settings", "own", R.blocks(sh)[0].get("own") is True, R.blocks(sh)[0])
     S.shot("settings-own")
     S.call("ui_click", id=f"{prow}.tool.5")
+    # a long song: a row opened low in the arrangement scrolls into view, with its curve bar
+    many = [S.call("track_add", name=f"Track {i + 3}", color=0x7E57C2)["created"] for i in range(15)]
+    lanes = [S.call("lane_add", track=x, target="volume")["created"] for x in many]
+    S.flush()
+    n = S.tree()
+    end = min(v["bounds"][1] for k, v in n.items() if k.startswith("arrangement.track.") and k.count(".") == 2 and v.get("name") == "Main")
+    low = max((x for x in zip(many, lanes) if f"arrangement.track.{x[0]}.row.{x[1]}.name" in n and n[f"arrangement.track.{x[0]}.row.{x[1]}.name"].get("visible") is not False and n[f"arrangement.track.{x[0]}.row.{x[1]}.name"]["bounds"][1] < end - 20), key=lambda x: n[f"arrangement.track.{x[0]}.row.{x[1]}.name"]["bounds"][1], default=None)
+    S.check("scroll", "a_low_row_exists", low is not None, end)
+    lrow = f"arrangement.track.{low[0]}.row.{low[1]}"
+    y0 = n[f"{lrow}.name"]["bounds"][1]
+    S.call("ui_click", id=f"{lrow}.name")
+    S.flush()
+    q = S.tree()[f"{lrow}.tool.1"]["bounds"]
+    S.check("scroll", "open_row_and_bar_are_seen", q[1] + q[3] <= end, [y0, q, end])
+    S.shot("low-row-opened")
+    y1 = S.tree()[f"{lrow}.name"]["bounds"][1]
+    S.call("ui_click", id=f"{lrow}.name")
+    S.call("ui_click", id=f"{lrow}.name")
+    S.check("scroll", "no_move_when_it_fits", S.tree()[f"{lrow}.name"]["bounds"][1] == y1, y1)
+    S.call("ui_click", id=f"{lrow}.name")
+    for x in many:
+        S.call("track_remove", track=x)
+    S.flush()
     for look in ("3die-paper", "alien-studio", "studio-light", "terminal", "classic"):
         S.call("ui_theme_set", id=look)
         S.call("ui_click", id=f"{frow}.name")

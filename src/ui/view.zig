@@ -1858,6 +1858,7 @@ pub const View = struct {
         collab_ui.applyFollow(v, p); // collab polish: mirror the followed peer's view
         av.sync(v); // an event may have changed the area tree or the bottom area's editor
         const L2 = v.layout(); // M4: an event may have switched the bottom area's editor (size)
+        rows.reveal(v, L2, p); // D192: an opened tool row is seen whole
         v.clampScroll(L2, p);
         rows.holdDraft(v, p);
         v.emit(L2, p);

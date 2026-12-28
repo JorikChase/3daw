@@ -69,6 +69,8 @@ pub const State = struct {
     pins: autos.Set = .empty,
     touched: autos.Touched = .{},
     grip: grips.State = .{},
+    /// The open row and its height when it was last brought into view.
+    seen: struct { lane: Id = none, h: f32 = 0 } = .{},
     /// As `want_lane`, for automation lanes.
     want_auto: ?Id = null,
     /// A lane of the open row.
@@ -520,6 +522,26 @@ fn rowRect(v: *const View, L: Layout, tr: *const core.Track, i: usize, rs: []con
 fn curveArea(L: Layout, rr: Rect, open: bool) Rect {
     if (!open) return .{ .x = L.lanes.x, .y = rr.y + 2, .w = L.lanes.w, .h = rr.h - 5 };
     return .{ .x = L.lanes.x, .y = rr.y + strip_h + 6, .w = L.lanes.w, .h = open_h - strip_h - 12 };
+}
+
+/// A row that opens, or grows by a tray, scrolls just enough to show all of it with its curve bar;
+/// one that fits does not move, and later scrolling is left alone.
+pub fn reveal(v: *View, L: Layout, p: *const core.Project) void {
+    const s = &v.rows;
+    if (v.drag != .none) return; // nothing moves under the pointer
+    const h = openHeight(v);
+    if (s.open == s.seen.lane and (s.open == none or h <= s.seen.h)) {
+        s.seen.h = h;
+        return;
+    }
+    s.seen = .{ .lane = s.open, .h = h };
+    if (s.open == none or s.all_hidden) return;
+    const lv = laneView(p, s.open) orelse return;
+    if (live.dockOff(v, lv.track) != null) return; // Returns and Main do not scroll
+    const r = openRect(v, L, p) orelse return;
+    const top = L.lanes.y;
+    const bottom = L.arr.y + L.arr.h - live.reserve(v, L);
+    if (r.y < top or r.h > bottom - top) v.scroll_y += r.y - top else if (r.y + r.h > bottom) v.scroll_y += r.y + r.h - bottom;
 }
 
 /// The open row on screen.
