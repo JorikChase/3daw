@@ -1,0 +1,132 @@
+{
+ "part": "timeline-params",
+ "date": "2026-12-28",
+ "passed": 14,
+ "total": 14,
+ "checks": [
+  {
+   "step": "picker",
+   "id": "opens_with_the_tracks_parameters",
+   "pass": true,
+   "detail": "['Track volume', 'Volume', 'Pan', 'Width', 'EQ 2 Frequency', 'EQ 2 Gain', 'EQ 2 Q', 'Threshold', 'Ratio', 'Knee', 'Attack', 'Release']"
+  },
+  {
+   "step": "picker",
+   "id": "last_touched_first",
+   "pass": true,
+   "detail": "['Track volume', 'Volume', 'Pan']"
+  },
+  {
+   "step": "row",
+   "id": "opens",
+   "pass": true,
+   "detail": "{'tool': 'parameter', 'from': 'auto', 'open': True, 'loops': False, 'depth': 1.0, 'readout': '5.0 dB', 'at': 0}"
+  },
+  {
+   "step": "block",
+   "id": "drawn_flat_at_the_present_value",
+   "pass": true,
+   "detail": "[{'id': 9, 'lane': 8, 'start': 5644800, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 0.9848484992980957, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 0.9848484992980957, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "sound",
+   "id": "a_new_block_changes_nothing",
+   "pass": true,
+   "detail": "0.0"
+  },
+  {
+   "step": "sound",
+   "id": "falls_in_the_block_only",
+   "pass": true,
+   "detail": "-32.79200718986762"
+  },
+  {
+   "step": "undo",
+   "id": "typing_is_one_step",
+   "pass": true,
+   "detail": "[{'id': 9, 'lane': 8, 'start': 5644800, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 0.9848484992980957, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 0.9848484992980957, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "picker",
+   "id": "plus_button_opens_it",
+   "pass": true,
+   "detail": "['Track volume', 'Volume', 'Pan', 'Width', 'EQ 2 Frequency', 'EQ 2 Gain', 'EQ 2 Q', 'Threshold', 'Ratio', 'Knee', 'Attack', 'Release', 'Detector', 'Lookahead', 'Makeup', 'Mix']"
+  },
+  {
+   "step": "source",
+   "id": "lfo_on_a_parameter",
+   "pass": true,
+   "detail": "{'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 5, 'points': [{'x': 0, 'y': 0, 'bend': 0, 'seg': 'smooth', 'tan': 0}, {'x': 0.25, 'y': 0.5, 'bend': 0, 'seg': 'smooth', 'tan': 0.8038134574890137}, {'x': 0.5, 'y': 1, 'bend': 0, 'seg': 'smooth', 'tan': 0}, {'x': 0.75, 'y': 0.5, 'bend': 0, 'seg': 'smooth', 'tan': -0.8038134574890137}, {'x': 1, 'y': 0, 'bend': 0, 'seg': 'smooth', 'tan': 0}], 'p': [0, 0, 0, 0], 'input': 0, 'src': 'lfo', 'wave': 'sine', 'sp': [0.5, 0, 0, 0]}"
+  },
+  {
+   "step": "settings",
+   "id": "own",
+   "pass": true,
+   "detail": "{'id': 13, 'lane': 12, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': True, 'shape': {'target': 'pitch', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 0.5, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 0.5, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [12, 1, 50, 1], 'input': 0}}"
+  },
+  {
+   "step": "scroll",
+   "id": "a_low_row_exists",
+   "pass": true,
+   "detail": "661.0"
+  },
+  {
+   "step": "scroll",
+   "id": "open_row_and_bar_are_seen",
+   "pass": true,
+   "detail": "[575.0, [302.0, 572.0, 27.0, 16.0], 661.0]"
+  },
+  {
+   "step": "scroll",
+   "id": "no_move_when_it_fits",
+   "pass": true,
+   "detail": "453.0"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-picker.png",
+  "02-empty-row.png",
+  "03-typed-value.png",
+  "04-eq-lfo.png",
+  "05-eq-over-audio.png",
+  "06-settings.png",
+  "07-settings-own.png",
+  "08-low-row-opened.png",
+  "09-look-3die-paper.png",
+  "10-look-alien-studio.png",
+  "11-look-studio-light.png",
+  "12-look-terminal.png",
+  "13-look-classic.png"
+ ],
+ "data": {
+  "gain_control": "arrangement.track.2.header.gain",
+  "picker": [
+   "Track volume",
+   "Volume",
+   "Pan",
+   "Width",
+   "EQ 2 Frequency",
+   "EQ 2 Gain",
+   "EQ 2 Q",
+   "Threshold",
+   "Ratio",
+   "Knee",
+   "Attack",
+   "Release",
+   "Detector",
+   "Lookahead",
+   "Makeup",
+   "Mix"
+  ],
+  "last_quarter_bar_db": -32.79200718986762,
+  "wall_seconds": 13.3
+ }
+}

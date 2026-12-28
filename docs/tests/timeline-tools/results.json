@@ -246,10 +246,11 @@
   "44-look-studio-dark.png",
   "45-look-studio-light.png",
   "46-look-terminal.png",
-  "47-look-warm-paper.png"
+  "47-look-vantage.png",
+  "48-look-warm-paper.png"
  ],
  "data": {
   "points_per_bar": 80.0,
-  "wall_seconds": 39.0
+  "wall_seconds": 41.2
  }
 }

@@ -114,9 +114,30 @@ pub const Target = struct {
     /// Lane points (sorted, engine samples); empty = no automation.
     points: []const Point = &.{},
     routes: []const RouteC = &.{},
+    /// D192: placed blocks on top of the points (null: none).
+    placed: ?*const dsp.shaper.placed.Lane = null,
+    /// Fade at a block's edges, samples.
+    edge: i64 = 1,
 
-    /// automation(x) or base.
+    /// The lane says something at `x` (a plug-in without breakpoints is left alone between blocks).
+    pub fn says(t: *const Target, x: i64) bool {
+        if (t.points.len > 0) return true;
+        return if (t.placed) |l| l.covers(x) else false;
+    }
+
+    /// automation(x) or base, blocks included.
     pub fn auto(t: *const Target, x: i64) f32 {
+        const u = t.line(x);
+        return if (t.placed) |l| dsp.shaper.placed.over(l, x, u, t.edge) else u;
+    }
+
+    pub fn autoHint(t: *const Target, x: i64, hint: *u32) f32 {
+        const u = t.lineHint(x, hint);
+        return if (t.placed) |l| dsp.shaper.placed.over(l, x, u, t.edge) else u;
+    }
+
+    /// The breakpoints at x, or base.
+    fn line(t: *const Target, x: i64) f32 {
         const pts = t.points;
         if (pts.len == 0) return t.base;
         if (x <= pts[0].x) return pts[0].v;
@@ -125,10 +146,10 @@ pub const Target = struct {
         return segValue(pts[lo], pts[lo + 1], x);
     }
 
-    /// `auto` with a cursor (perf pass): `hint` is the segment found last time for this target;
+    /// `line` with a cursor (perf pass): `hint` is the segment found last time for this target;
     /// playback moves forward, so the segment is usually the same or a few points on. Finds the
     /// same (unique) segment as the binary search, so the value is bit-identical.
-    pub fn autoHint(t: *const Target, x: i64, hint: *u32) f32 {
+    fn lineHint(t: *const Target, x: i64, hint: *u32) f32 {
         const pts = t.points;
         if (pts.len == 0) return t.base;
         if (x <= pts[0].x) return pts[0].v;

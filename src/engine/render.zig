@@ -938,7 +938,7 @@ pub const Renderer = struct {
             };
             if (pk.idx != idx) continue;
             const ps = psentFor(st, box, pk.id) orelse continue;
-            if (tg.points.len > 0 and np < w.pev.len) {
+            if (tg.says(x0) and np < w.pev.len) {
                 const v = tg.auto(x0);
                 if (@abs(v - ps.value) > plugin_resolution) {
                     w.pev[np] = .{ .offset = 0, .param = pk.id, .value = v };

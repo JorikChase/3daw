@@ -34,6 +34,7 @@ const gel_ink = tk.rgba(0x0b, 0x2a, 0x40, 255);
 
 pub const bar_h: f32 = 21;
 pub const tray_h: f32 = 64;
+pub const sets_h: f32 = 20;
 pub const max_saved = 64;
 
 /// A curve the user kept (`<prefs>/curves.zon`, every project).
@@ -43,11 +44,12 @@ pub const Saved = struct { name: core.Name = .{}, shape: Shape = .{} };
 pub const LiveSpan = struct { lane: Id, block: Id, q: Shape, cycles: u8, base: Shape, out: Shape, span: [2]f32 };
 
 /// A copied curve and what its values meant where it came from.
-pub const Clip = struct { shape: Shape, unit: units.Ctx };
+pub const Clip = struct { shape: Shape, unit: units.Ctx, auto: bool = false };
 
 // item ids
 pub const id_src = 0; // + Source
 pub const id_tray = 4;
+pub const id_sets = 5;
 pub const id_wave = 8; // + Wave
 pub const id_sp = 16; // + 0..3
 pub const id_phase = 20;
@@ -66,8 +68,10 @@ pub const id_save = 56;
 pub const id_rename = 57;
 pub const id_remove = 58;
 pub const id_page = 59;
+pub const id_own = 60;
 pub const id_preset = 64;
 pub const id_saved = 128;
+pub const id_param = 200; // + module param
 
 pub const Kind = enum { text, icon, slider, thumb };
 pub const Item = struct { id: u8, r: Rect, label: []const u8, name: []const u8, kind: Kind = .text, on: bool = false, frac: f32 = 0 };
@@ -82,7 +86,7 @@ const segs = [_]Seg{
     .{ .name = "Hold (5)", .seg = .hold, .bend = 0 },
     .{ .name = "Smooth spline (6)", .seg = .smooth, .bend = 0 },
 };
-const short_names = [_][2][]const u8{ .{ "Envelope", "Env" }, .{ "Random", "Rnd" }, .{ "Presets", "Pre" }, .{ "To points", "Pts" }, .{ "Reverse", "Rev" }, .{ "Simplify", "Simp" } };
+const short_names = [_][2][]const u8{ .{ "Envelope", "Env" }, .{ "Random", "Rnd" }, .{ "Presets", "Pre" }, .{ "Settings", "Set" }, .{ "To points", "Pts" }, .{ "Reverse", "Rev" }, .{ "Simplify", "Simp" } };
 const src_names = [_][2][]const u8{ .{ "Draw", "Drawn points" }, .{ "LFO", "LFO" }, .{ "Envelope", "Envelope" }, .{ "Random", "Random steps" } };
 const wave_names = [_][]const u8{ "Sine", "Triangle", "Saw up", "Saw down", "Square", "Pulse" };
 
@@ -256,6 +260,23 @@ fn hzOf(c: *const Cur, p: *const core.Project) f64 {
 const hz_lo = 0.05;
 const hz_hi = 40.0;
 
+/// Setting `id` of the tool (null: another item).
+fn specOf(c: *const Cur, id: u8) ?core.fx.Spec {
+    if (c.auto != null) return null;
+    const ss = P.moduleSpecs(c.shape.target);
+    return if (id >= id_param and id - id_param < ss.len) ss[id - id_param] else null;
+}
+
+/// A setting of the tool, or of the block when it has its own.
+fn setParam(v: *View, c: *const Cur, id: u8, x: f32, key: u64) void {
+    const i = id - id_param;
+    if (!c.own) return v.edit(.{ .set_shaper_param = .{ .target = c.lane, .param = i, .value = x } }, key);
+    var s = c.shape;
+    s.p = c.p;
+    s.p[i] = x;
+    rows.setCurve(v, c.block, c.lane, s, key);
+}
+
 /// Slider place 0..1 of a setting, and its text.
 fn fracOf(v: *const View, p: *const core.Project, c: *const Cur, q: *const Shape, id: u8) f32 {
     return switch (id) {
@@ -275,6 +296,10 @@ fn fracOf(v: *const View, p: *const core.Project, c: *const Cur, q: *const Shape
 pub fn itemText(v: *const View, p: *const core.Project, c: *const Cur, it: *const Item, buf: []u8) []const u8 {
     const q = subject(v, c);
     const F = std.fmt.bufPrint;
+    if (specOf(c, it.id)) |sp| {
+        var b: [24]u8 = undefined;
+        return F(buf, "{s} {s}", .{ sp.name, core.fx.formatSpec(sp, c.p[it.id - id_param], &b) }) catch it.label;
+    }
     return (switch (it.id) {
         id_sp...id_sp + 3 => blk: {
             const ps = curves.params(q.src);
@@ -325,6 +350,8 @@ pub fn items(v: *const View, L: Layout, p: *const core.Project, rr: Rect, buf: *
     const part = span(v, &c.shape) != null;
     for (src_names, 0..) |n, i| l.text(@intCast(id_src + i), n[0], n[1], (!part or live) and @intFromEnum(q.src) == i);
     l.text(id_tray, "Presets", "Preset curves and your own", v.rows.tray);
+    const ss = P.moduleSpecs(c.shape.target);
+    if (ss.len > 0 and c.auto == null) l.text(id_sets, "Settings", "The tool's settings, and a block's own", v.rows.sets);
     const first = l.n;
     if (q.src == .drawn or (mask(v) != 0 and !live)) {
         const m = mask(v);
@@ -369,6 +396,22 @@ pub fn items(v: *const View, L: Layout, p: *const core.Project, rr: Rect, buf: *
         if (i == first) x += 10 * k;
         it.r = .{ .x = x, .y = rr.y + rows.open_h + 2, .w = it.r.w * k, .h = 16 };
         x += it.r.w + 3 * k;
+    }
+    if (v.rows.sets and ss.len > 0) {
+        const y1 = rr.y + rows.open_h + bar_h;
+        const room = L.lanes.w - 16;
+        var x1 = L.lanes.x + 6;
+        if (c.block != none) {
+            const w1 = @min(92, room * 0.24);
+            l.add(.{ .id = id_own, .r = .{ .x = x1, .y = y1, .w = w1, .h = 16 }, .label = if (w1 < 80) "Own" else "Own settings", .name = "This block has its own settings", .on = c.own });
+            x1 += w1 + 10;
+        }
+        const each = @min(130, (L.lanes.x + 6 + room - x1) / @as(f32, @floatFromInt(ss.len)) - 3);
+        for (ss, 0..) |sp, i| {
+            const stepped = sp.scale == .choice or sp.scale == .toggle;
+            l.add(.{ .id = @intCast(id_param + i), .r = .{ .x = x1, .y = y1, .w = each, .h = 16 }, .label = sp.name, .name = sp.name, .kind = if (stepped) .text else .slider, .on = sp.scale == .toggle and c.p[i] >= 0.5, .frac = core.fx.toNorm(sp, c.p[i]) });
+            x1 += each + 3;
+        }
     }
     if (!v.rows.tray) return buf[0..l.n];
 
@@ -541,6 +584,7 @@ pub fn activate(v: *View, p: *const core.Project, id: u8, mods: T.Mods) void {
     switch (id) {
         id_tray => {
             st.tray = !st.tray;
+            st.sets = false;
             st.naming = false;
         },
         id_cat...id_cat + cat_mine => {
@@ -549,6 +593,23 @@ pub fn activate(v: *View, p: *const core.Project, id: u8, mods: T.Mods) void {
             st.naming = false;
         },
         id_page => st.page +%= 1,
+        id_sets => {
+            st.sets = !st.sets;
+            st.tray = false;
+            st.naming = false;
+        },
+        id_own => if (c.block != none) {
+            var s = c.shape;
+            s.p = c.p; // starts as it sounds now
+            v.edit(.{ .set_block_shape = .{ .block = c.block, .shape = s, .own = !c.own } }, 0);
+            vw.av.say(v, "{s}", .{if (c.own) "The block follows the tool's settings" else "The block has its own settings"});
+        },
+        id_param...id_param + P.module_params - 1 => {
+            const sp = specOf(&c, id) orelse return;
+            if (sp.scale != .choice and sp.scale != .toggle) return;
+            const n = @round(sp.max - sp.min) + 1;
+            setParam(v, &c, id, sp.min + @mod(c.p[id - id_param] - sp.min + (if (mods.shift) n - 1 else 1), n), 0);
+        },
         id_rate => rows.stepLoop(v, p, c.lane, mods.shift),
         id_save => save(v, &c),
         id_rename => if (st.saved_sel != null) {
@@ -584,6 +645,7 @@ pub fn activate(v: *View, p: *const core.Project, id: u8, mods: T.Mods) void {
 pub fn setFrac(v: *View, p: *const core.Project, id: u8, f_in: f32, key: u64) void {
     const c = target(v, p) orelse return;
     const f = std.math.clamp(f_in, 0, 1);
+    if (specOf(&c, id)) |sp| return setParam(v, &c, id, core.fx.fromNorm(sp, f), key);
     var q = subject(v, &c);
     var cycles = cyclesOf(v, &c);
     switch (id) {
@@ -629,6 +691,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: rows.Hit, x: 
     const c = target(v, p) orelse return;
     const key = v.dragKey(192, c.lane ^ c.block);
     if (clicks >= 2) { // back to its default
+        if (specOf(&c, h.idx)) |sp| return setParam(v, &c, h.idx, sp.def, 0);
         const q = subject(v, &c);
         const ps = curves.params(q.src);
         if (h.idx >= id_sp and h.idx < id_sp + ps.len) {
@@ -696,7 +759,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 pub fn copy(v: *View, p: *const core.Project) bool {
     const c = target(v, p) orelse return false;
     const s = if (span(v, &c.shape)) |q| curves.extract(&c.shape, q[0], q[1]) orelse return false else c.shape;
-    v.rows.curve = .{ .shape = s, .unit = c.unit(p.tempo_bpm) };
+    v.rows.curve = .{ .shape = s, .unit = c.unit(p.tempo_bpm), .auto = c.auto != null };
     v.rows.clip = null;
     vw.av.say(v, "Curve copied", .{});
     return true;
@@ -711,7 +774,7 @@ pub fn paste(v: *View, p: *const core.Project) void {
     const to = c.unit(p.tempo_bpm);
     // (a time curve that follows its own cycle has no fixed value to keep)
     const cycle = to.kind == .time and @round(to.p[0]) == 0;
-    if (k.unit.kind == to.kind and !cycle and !std.meta.eql(k.unit, to)) {
+    if (!k.auto and c.auto == null and k.unit.kind == to.kind and !cycle and !std.meta.eql(k.unit, to)) {
         q.src = .drawn;
         for (q.points[0..q.n]) |*pt| {
             const r = units.real(k.unit, pt.y, pt.x);
@@ -753,6 +816,7 @@ fn save(v: *View, c: *const Cur) void {
     st.saved.append(v.gpa, .{ .name = .from(nm), .shape = s }) catch return;
     st.saved_sel = @intCast(st.saved.items.len - 1);
     st.tray = true;
+    st.sets = false;
     st.cat = cat_mine;
     st.page = @intCast(@min(255, (st.saved.items.len - 1) / perPage(v.layout())));
     savePrefs(v);

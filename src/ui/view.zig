@@ -1687,6 +1687,7 @@ pub const View = struct {
 
     pub fn edit(v: *View, cmd: core.Command, coalesce: u64) void {
         v.requests.append(v.gpa, .{ .edit = .{ .cmd = cmd, .coalesce = coalesce } }) catch {};
+        rows.autos.noteEdit(v, cmd); // D192: last touched parameters
         if (coalesce != 0) v.val.press_key = coalesce; // D193: a reset joins its first click's step
         // D166 UX review: a track the user adds gets selected (as Live), so the next step (load
         // a kit, double-click a device) acts on it instead of answering "Select a track first"
@@ -1697,6 +1698,7 @@ pub const View = struct {
         };
     }
     pub fn req(v: *View, r: T.Request) void {
+        if (r == .plugin_param) v.rows.touched.note(.{ .owner = r.plugin_param.device, .param = r.plugin_param.param });
         v.requests.append(v.gpa, r) catch {};
     }
     /// Several events can arrive in one frame (MCP bursts, fast double presses) while the model
@@ -1847,6 +1849,7 @@ pub const View = struct {
         collab_ui.applyFollow(v, p); // collab polish: mirror the followed peer's view
         av.sync(v); // an event may have changed the area tree or the bottom area's editor
         const L2 = v.layout(); // M4: an event may have switched the bottom area's editor (size)
+        rows.reveal(v, L2, p); // D192: an opened tool row is seen whole
         v.clampScroll(L2, p);
         rows.holdDraft(v, p);
         v.emit(L2, p);
@@ -2545,6 +2548,7 @@ pub const View = struct {
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
         if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
+        if (v.ae.picker != null) return autoedit.scrollPicker(v, p, dy);
         if (v.dialog == .collab) return; // the chat panel is not modal
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (@import("patlib_ui.zig").scrolled(v, x, y, dy)) return; // D94 pattern list
@@ -2809,6 +2813,7 @@ pub const View = struct {
             seldrag.emit(v, &e, L, p); // where dragged material lands (⌥: a copy)
             drop_ui.emit(v, &e, L, p); // D188: where a dragged browser sample lands
             trackorg.emit(v, &e, L, p, true); // D121 drop line / group outline
+            rows.grips.emit(v, &e, L, p); // D192 the handle on the selected audio
             arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);

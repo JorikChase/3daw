@@ -1,0 +1,100 @@
+{
+ "part": "timeline-handle",
+ "date": "2026-12-28",
+ "passed": 11,
+ "total": 11,
+ "checks": [
+  {
+   "step": "handle",
+   "id": "none_without_a_selection",
+   "pass": true,
+   "detail": "None"
+  },
+  {
+   "step": "handle",
+   "id": "shows_on_the_selection",
+   "pass": true,
+   "detail": "{'id': 'arrangement.selection', 'parent': 'arrangement', 'role': 'status', 'name': 'Selection', 'bounds': [261.0, 112.0, 1055.0, 637.0], 'states': {'visible': True}, 'value': {'on': True, 'start': 5644800, 'end': 11289600, 'tracks': [2], 'clips': [], 'clipboard': 0, 'grid': '1/4', 'grid_ticks': 705600, 'snap': True, 'triplet': False, 'fixed': False, 'follow': True}, 'actions': []}"
+  },
+  {
+   "step": "volume",
+   "id": "one_block_on_the_range",
+   "pass": true,
+   "detail": "[{'id': 7, 'lane': 6, 'start': 5644800, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 0.5384615659713745, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 0.5384615659713745, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "volume",
+   "id": "sounds_as_it_reads",
+   "pass": true,
+   "detail": "[-5.376905800148402, '-5.4 dB']"
+  },
+  {
+   "step": "volume",
+   "id": "same_outside",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "volume",
+   "id": "one_undo_step",
+   "pass": true,
+   "detail": "0"
+  },
+  {
+   "step": "pitch",
+   "id": "whole_semitones",
+   "pass": true,
+   "detail": "+7 st"
+  },
+  {
+   "step": "time",
+   "id": "repeats",
+   "pass": true,
+   "detail": "Repeat 4 x"
+  },
+  {
+   "step": "time",
+   "id": "the_same_sound_again",
+   "pass": true,
+   "detail": "0.0"
+  },
+  {
+   "step": "keys",
+   "id": "option_down_is_one_step_back",
+   "pass": true,
+   "detail": "Repeat 3 x"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-handle.png",
+  "02-volume.png",
+  "03-pitch.png",
+  "04-menu.png",
+  "05-time.png",
+  "06-look-3die-paper.png",
+  "07-look-alien-studio.png",
+  "08-look-studio-light.png",
+  "09-look-terminal.png"
+ ],
+ "data": {
+  "volume_text": "-5.4 dB",
+  "menu": [
+   "Volume",
+   "Pitch",
+   "Time",
+   "Pan",
+   "Filter"
+  ],
+  "pitch_text": "+7 st",
+  "time_text": "Repeat 4 x",
+  "wall_seconds": 9.0
+ }
+}
