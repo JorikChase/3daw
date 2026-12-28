@@ -2541,6 +2541,7 @@ pub const View = struct {
             .hist_node, .hist_seg, .hist_canvas, .hist_branch, .hist_link => if (history_ui.wheel(v, x, dx, dy, mods)) return,
             else => {},
         }
+        if (editors.mixerWheel(v, x, y, dx, dy, mods)) return;
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (clip_view.scrolled(v, p, x, y, dx, dy, mods)) return; // the sample editor's own zoom / scroll
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;

@@ -524,8 +524,16 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
     bodyBg(v, e, i, body);
     const sw = zoomed(v, i, 78);
     var x = body.x + 4;
+    const win = mixWindow(v, p, sw, body.w);
+    var nth: usize = 0;
     for (p.tracks.items, 0..) |*tr, ti| {
         if (@import("mixer_ui.zig").hidden(v, p, ti)) continue; // D121: inside a folded group
+        if (win.pin_main and tr.role == .main) {
+            x = body.x + body.w - sw - 4;
+        } else {
+            defer nth += 1;
+            if (nth < win.first or nth >= win.first + win.fit) continue;
+        }
         if (x + sw > body.x + body.w) break;
         const col = Rect{ .x = x, .y = body.y + 4, .w = sw, .h = body.h - 8 };
         { // D121: the title drags to reorder (and into / out of groups)
@@ -573,6 +581,51 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
         x += sw + 2;
     }
+}
+
+const MixWindow = struct { first: usize = 0, fit: usize = std.math.maxInt(usize), pin_main: bool = false };
+
+/// Which strips show when they do not all fit: Main stays at the right edge, the others scroll
+/// (wheel), and a newly selected track comes into view.
+fn mixWindow(v: *View, p: *const core.Project, sw: f32, w: f32) MixWindow {
+    const st = &v.ws;
+    var n: usize = 0;
+    var main = false;
+    var sel: ?usize = null;
+    for (p.tracks.items, 0..) |*tr, ti| {
+        if (@import("mixer_ui.zig").hidden(v, p, ti)) continue;
+        if (tr.role == .main) {
+            main = true;
+            continue;
+        }
+        if (v.sel_track != null and v.sel_track.? == tr.id) sel = n;
+        n += 1;
+    }
+    const step = sw + 2;
+    const room: usize = @intFromFloat(@max(0, @floor((w - 8 + 2) / step)));
+    if (n + @intFromBool(main) <= room or room < 2) return .{};
+    const fit = room - @intFromBool(main);
+    if (st.mix_seen != v.sel_track) {
+        st.mix_seen = v.sel_track;
+        if (sel) |k| {
+            if (k < st.mix_first) st.mix_first = k else if (k >= st.mix_first + fit) st.mix_first = k + 1 - fit;
+        }
+    }
+    st.mix_first = @min(st.mix_first, n - fit);
+    return .{ .first = st.mix_first, .fit = fit, .pin_main = main };
+}
+
+/// The wheel over a mixer panel scrolls its strips, one at a time.
+pub fn mixerWheel(v: *View, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
+    if (mods.cmd or mods.alt) return false;
+    const i = av.areaUnderPointer(v) orelse return false;
+    _ = .{ x, y };
+    if (av.tree(v).nodes[i].editor != .mixer) return false;
+    v.ws.mix_wheel += if (@abs(dx) > @abs(dy)) dx else dy;
+    const k = @trunc(v.ws.mix_wheel / 30);
+    v.ws.mix_wheel -= k * 30;
+    if (k > 0) v.ws.mix_first += @intFromFloat(k) else v.ws.mix_first -|= @intFromFloat(-k);
+    return true;
 }
 
 /// One mixer strip in the instrument drawing: framed module in the track colour, title in the
@@ -756,7 +809,12 @@ pub fn mixDrag(v: *View, y: f32, mods: T.Mods) void {
 pub fn toolDevice(v: *const View, i: u16) ?Id {
     const n = &av.tree(v).nodes[i];
     if (n.tool_dev != 0) return n.tool_dev;
-    return v.sel_device;
+    if (v.sel_device) |d| return d;
+    // nothing chosen yet: the selected track's first device, so a layout
+    // with a big editor never opens empty
+    const p = v.project orelse return null;
+    const tr = &p.tracks.items[p.trackIndex(v.sel_track orelse return null) orelse return null];
+    return if (tr.devices.items.len > 0) tr.devices.items[0].id else null;
 }
 
 /// A visible tool area shows device `dev` (the rack then shows a compact summary, D67).
@@ -797,7 +855,7 @@ fn tool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r
     }
     if (loc == null) {
         bodyBg(v, e, i, body);
-        note(v, e, body, "Select a device (its tab in the device rack): its full editor opens here.");
+        note(v, e, body, "Select a track or a device: its full editor opens here.");
         return;
     }
     if (!devices.emitTool(v, e, L, p, body, dev.?)) {

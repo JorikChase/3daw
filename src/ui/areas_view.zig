@@ -124,6 +124,10 @@ pub const State = struct {
     arr: u16 = nil,
     bar: u16 = nil,
     last_bottom: vw.Bottom = .devices,
+    /// Mixer panels: the first strip shown, the wheel's rest, and the selection last brought into view.
+    mix_first: usize = 0,
+    mix_wheel: f32 = 0,
+    mix_seen: ?core.Id = null,
     menu: Menu = .{},
     preview: Preview = .none,
     browser: eds.Browser = .{},
@@ -436,6 +440,7 @@ pub fn arrive(v: *View, p: *const core.Project) void {
     for (p.tracks.items) |*t| if (t.role == .main) {
         if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, t.id, .{}) else v.sel_track = t.id;
         v.sel_clip = null;
+        v.sel_device = null;
     };
 }
 

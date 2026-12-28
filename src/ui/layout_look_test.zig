@@ -268,3 +268,26 @@ test "D160 the six workflow presets: ⌃⌥2–7, first in the list, Live's head
     f.key(.digit1, .{ .ctrl = true, .alt = true });
     try testing.expect(v.lh.show[0]); // In/Out hidden for mixing only
 }
+
+test "D160 mixer panel: Main stays at the right, the wheel and the selection reach every track" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const v = &f.v;
+    const main = try core.project.ensureMain(&f.p, f.gpa);
+    var ids: [30]core.Id = undefined;
+    for (&ids, 0..) |*t, i| t.* = (try f.p.apply(f.gpa, .{ .add_track = .{ .name = core.Name.from("T"), .index = @intCast(i) } })).created;
+    _ = f.frame();
+    f.key(.digit3, .{ .ctrl = true, .alt = true });
+    try testing.expect(f.v.findNode(.{ .strip_title = main }) != null);
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[0] }) != null);
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[29] }) == null);
+    v.sel_track = ids[29];
+    _ = f.frame();
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[29] }) != null and f.v.findNode(.{ .strip_title = main }) != null);
+    const r = f.v.findNode(.{ .strip_title = main }).?.rect;
+    try v.inject(.{ .pointer_move = .{ .x = r.x + 5, .y = r.y + 5 } });
+    _ = f.frame();
+    try testing.expect(@import("editors_ui.zig").mixerWheel(v, r.x + 5, r.y + 5, 0, -3000, .{}));
+    _ = f.frame();
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[0] }) != null);
+}

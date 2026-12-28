@@ -179,7 +179,7 @@ pub fn emitGainLines(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proje
             const r = v.clipRect(L, i, c);
             if (r.h < 36 or r.x > L.lanes.x + L.lanes.w or r.x + r.w < L.lanes.x or r.y > L.arr.y + L.arr.h or r.y + r.h < L.arr.y) continue;
             const b = bodyOf(r);
-            const clip = b.intersect(L.lanes);
+            const clip = b.intersect(@import("live_hdr_ui.zig").laneClip(v, L, i)); // not over the docked Main
             var buf: [64]M.GainPoint = undefined;
             const pts = pointsOf(p, tr, c, &buf);
             if (pts.len == 0) {
@@ -386,7 +386,8 @@ pub fn drawTimeRuler(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proje
     e.rect(r, t.surface_panel, 0, r);
     e.rect(.{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, t.line_divider, 0, r);
     v.node(.{ .area_body = i }, r, r);
-    e.text(.micro, "Min:Sec", r.x + 8, r.y + r.h / 2 + 3, t.text_dim, r);
+    const lx = if (L.lanes.x >= r.x + 48) r.x + 8 else L.lanes.x + L.lanes.w + 8;
+    e.text(.micro, "Min:Sec", lx, r.y + r.h / 2 + 3, t.text_dim, r);
     if (L.lanes.w <= 0) return;
     const lanes = Rect{ .x = @max(r.x, L.lanes.x), .y = r.y, .w = @max(0, @min(r.x + r.w, L.lanes.x + L.lanes.w) - @max(r.x, L.lanes.x)), .h = r.h };
     const spq = 60.0 / p.tempo_bpm; // seconds per quarter
