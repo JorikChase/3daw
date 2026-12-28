@@ -142,6 +142,8 @@ pub const Prefs = struct {
     specimen_journey: []const u8 = "",
     /// D187: "off" = floating panels are solid; anything else = Clear glass.
     glass: []const u8 = "",
+    /// Layouts ▸ Motion: "on", "calm" or "off"; "" = as the system says.
+    motion: []const u8 = "",
     /// D196: the app's look and colours, and the palettes the user made.
     app_look: []const u8 = "",
     app_palette: []const u8 = "",

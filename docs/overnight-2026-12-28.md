@@ -57,3 +57,32 @@ Suite on merged main: 118/118 steps, 1193 of 1214 tests passed, 21 skipped.
 Open: the presets were measured, not listened to. The Synth Station's knobs do not follow D193 yet
 (next synth step). Building with the engine needs `src/synth/fetch-deps.sh` once (about 1 GB);
 without it 3DAW builds and the device stays silent.
+
+### Merge 2: timeline rows and curves, palettes and presets, the synth's patch view (05b10a9)
+
+Suite on merged main: 118/118 steps, 1239 of 1260 tests passed, 21 skipped.
+
+| | Works now | Report |
+|---|---|---|
+| Timeline tools (D192, D198) | a row of blocks per tool; drawn points, LFO, envelope, random, presets, splines; several points at once; own curves | [timeline tools](tests/timeline-tools/report.md) |
+| Palettes (D195, D196) | live preview on hover, colours apart from the look, own palette from three colours, undo in the sheet | [interface](tests/interface/report.md) |
+| Workflow presets | Production, Mixing, Mastering, Sound design, Recording, Editing | same |
+| Synth Station (D194, D195) | Page, Patch and Play designs, cables, up to 8 own layouts, D193 values | [synth station](tests/synth-station/report.md) |
+
+The Link test "alone, Play starts at once" failed now and then because it compared positions while a
+drift correction was running. It lets the correction land first now, with the same tolerance; eight
+repeats passed.
+
+### Merge 3: Vantage HUD look and the waveform after the tools (761810e)
+
+Suite on merged main: 118/118 steps, 1245 of 1266 tests passed, 21 skipped. The run before it had one
+failure, the plug-in scanner's "quiet scan" test: a one-second limit missed while other builds were
+running. Five repeats and the full rerun passed; the test is unchanged.
+
+| | Works now | Report |
+|---|---|---|
+| Vantage HUD (D195, D196) | an original near-future look for the app or any panel; Layouts > Motion (On, Calm, Off) | [study](ux/hud-look-study.md), [pictures](tests/hud-look/) |
+| Waveform after the tools (D192) | clips drawn as they sound after the shaper tools, the original as an outline; Option-O | [report](tests/timeline-tools/heard/report.md) |
+
+Limits: the waveform leaves out EQ, compressors and plug-ins, and is not in the web version, on frozen
+tracks or on take lanes. The HUD look was not tried with colour-blind viewers.
