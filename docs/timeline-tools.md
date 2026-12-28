@@ -12,6 +12,7 @@ nothing in between.
   (drawn inside their clips), then track lanes, then the shaper devices and the modules inside
   them. That is the order the sound passes through them.
 - Click a ribbon or its name to open it. One row is open at a time.
+  The arrangement scrolls just enough to show the whole row; if it already fits, nothing moves.
 - The `v` on the first ribbon folds a track's rows into one line; click that line to unfold.
 - `Shift+O` hides or shows the rows of every track. While they are hidden, tools without
   blocks are drawn over the track as they were before D192.

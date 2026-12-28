@@ -22,11 +22,11 @@
 - **Splines sound as drawn**: a volume block with a spline, an S curve and an LFO is compared with
   the drawn curve sample by sample, realtime and offline (`src/engine/tests.zig`).
 
-Results with `main` merged in: full suite 116 of 116 steps, 1214 of 1247 tests passed, 33 skipped,
-none failed. User test 32 of 32. The only commit merged after that run changes the README and a
-note.
+Results with `main` merged in: full suite 118 of 118 steps, 1254 of 1275 tests passed, 21 skipped,
+none failed. User tests: rows 32 of 32, parameters 14 of 14, handle 11 of 11, waveform after the
+tools 7 of 7.
 
-One test outside this work fails now and then: "link engine: alone, Play starts at once…". It
+One test outside this work failed now and then in earlier runs: "link engine: alone, Play starts at once…". It
 compares with the real clock, off by 0.0024 to 0.0043 beats where 0.002 is allowed. In six
 alternating runs each on a busy Mac, `main` failed once and this branch twice; that is too few to
 say whether the two differ. This work does not change the Link code or that test.
@@ -66,6 +66,8 @@ Found by the tests and by looking at the pictures, and fixed:
 - EQ parameters did not say which band they belong to.
 - The handle first sat inside the selection and took over dragging and right-clicking there. It now
   sits beside it.
+- A block's last point was reported at the block's start, so the position beside the value was wrong
+  and a click by name over MCP hit the first point.
 - An emptied automation lane turned into a tool row by itself.
 
 ## Frame cost
