@@ -1079,6 +1079,16 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "glass", .name = a.mode } };
         }
     }.f),
+    hand("ui_panel_look", "Panel look", "D196: give one panel its own look and / or palette (theme ids, see ui_theme_list); saved with the layout. Also: right-click the panel ▸ Customize, or the Layout & Look sheet's Panels part.", struct {
+        area: []const u8,
+        look: []const u8 = "",
+        palette: []const u8 = "",
+        pub const docs = .{ .area = "Area name (area_list).", .look = "Theme id, or \"app\" = same as the app (empty: unchanged).", .palette = "Theme id whose colours to use, or \"look\" = the look's own (empty: unchanged)." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "panel_look", .area = a.area, .name = a.look, .dir = a.palette } };
+        }
+    }.f),
     hand("ui_layout_look", "Layout & Look", "D191: the visual Layout & Look sheet (also ⌘⌥⇧W, ⇧Space \"Layout & Look\", the Layouts menu). Opens it on a part, or closes it; `variant` picks one of the Phase 1 sketches.", struct {
         part: []const u8 = "",
         variant: []const u8 = "",

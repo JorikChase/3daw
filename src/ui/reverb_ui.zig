@@ -224,7 +224,7 @@ fn knob(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: [
         .custom = drawKnob,
         .custom_ctx = k.keep(KnobCtx, .{ .t = &v.tok, .u = u, .bipolar = s.min < 0, .big = big, .hot = hot, .pressed = pressed, .bypass = dev.bypass, .time = extra.time, .sub = if (v.rv_compact) "" else extra.sub, .value = if (v.rv_compact and !big) k.fmt("{s}", .{disp}) else "" }),
     });
-    if (!big and !v.rv_compact) k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = if (hot or pressed) col.value else col.label });
+    if (!big and !v.rv_compact) k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = if (hot or pressed) col.value else col.label }, .{ .value_of = target });
 }
 
 fn knobId(param: u32) []const u8 {
@@ -613,7 +613,7 @@ fn smallParam(v: *View, dev: *const core.Device, did: []const u8, param: u32, la
         .custom = wg.drawBar,
         .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
     });
-    k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = col.value });
+    k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = col.value }, .{ .value_of = .{ .fx_param = .{ .dev = dev.id, .param = param } } });
 }
 
 fn handleLabel(dev: *const core.Device, h: Handle, buf: []u8) []const u8 {
@@ -655,7 +655,6 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
         .rv_knob => |kn| {
             const d = devOf(p, kn.dev) orelse return;
             const s = F.specs(.reverb)[kn.param];
-            if (clicks >= 2) return setReal(v, kn.dev, kn.param, s.def, 0);
             const key = v.dragKey(31, kn.dev ^ (@as(u64, kn.param) << 48));
             v.drag = .{ .rv_knob = .{ .dev = kn.dev, .param = kn.param, .y0 = y, .v0 = F.toNorm(s, d.fx[kn.param]), .key = key } };
         },

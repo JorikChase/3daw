@@ -495,6 +495,106 @@ pub fn check(t: *const Tokens, w: *Warnings) void {
     if ((t.focus_ring >> 24) == 0) w.add("focus.ring is transparent (D57: never hidden)", .{});
 }
 
+// ------------------------------------------------------------------ D196: palettes and readable text
+
+/// The solid colours text is drawn on, as they look on screen (translucent surfaces over the
+/// ground under them). Only backgrounds of the text's own side (light on dark, or dark on light)
+/// count from `n_core` on: a white data well in a dark look has its own ink (skin.legibleAt).
+pub const n_core = 5;
+pub fn textGrounds(t: *const Tokens) [9]Rgba {
+    const l = &t.look;
+    const app = over(t.bg_app, tk.rgba(0, 0, 0, 255));
+    const aero = l.aeroOn() and l.aero.glass > 0;
+    const g = if (aero) over(l.aero.glass_tint, app) else app;
+    const panel = over(t.surface_panel, g);
+    return .{
+        g,                          panel,                   over(t.surface_raised, g), over(t.area_header, g),
+        over(l.device_body, panel), over(l.track_plate, g),  over(t.surface_inset, g),  over(l.display_well, g),
+        over(if (t.arrangement_lane != 0) t.arrangement_lane else t.bg_app, g),
+    };
+}
+
+fn worst(c: Rgba, bgs: []const Rgba) f32 {
+    var m: f32 = 99;
+    for (bgs) |b| m = @min(m, contrast(over(c, b), b));
+    return m;
+}
+
+/// `c` moved toward `pole` (black or white) just far enough to reach `min`:1 on every `bgs`.
+fn reach(c: Rgba, pole: Rgba, bgs: []const Rgba, min: f32) Rgba {
+    var k: f32 = 0;
+    while (k < 1) : (k += 0.03125) {
+        const x = tk.mix(c, pole, k);
+        if (worst(x, bgs) >= min) return x;
+    }
+    return pole;
+}
+
+/// Raises text.primary / secondary / dim (and the optional ink roles) to 4.5:1 on every surface
+/// they are drawn on; a look that already reads is left exactly as designed. The three levels stay
+/// apart: secondary keeps a step over dim.
+pub fn fixText(t: *Tokens) void {
+    const all = textGrounds(t);
+    const core_bg = all[0..n_core];
+    const white = tk.rgba(255, 255, 255, 255);
+    const black = tk.rgba(0, 0, 0, 255);
+    const pole = if (worst(white, core_bg) >= worst(black, core_bg)) white else black;
+    t.text_primary = reach(t.text_primary, pole, core_bg, 4.5);
+    var bgs: [all.len]Rgba = undefined;
+    var n: usize = 0;
+    for (all, 0..) |b, i| if (i < n_core or worst(pole, &.{b}) >= 7) {
+        bgs[n] = b;
+        n += 1;
+    };
+    t.text_primary = reach(t.text_primary, pole, bgs[0..n], 4.5);
+    t.text_dim = reach(t.text_dim, pole, bgs[0..n], 4.5);
+    t.text_secondary = reach(t.text_secondary, pole, bgs[0..n], 5.2);
+    if (t.control_text != 0) t.control_text = reach(t.control_text, pole, bgs[0..n], 4.5);
+    if (t.text_on_accent != 0 and contrast(t.text_on_accent, t.accent) < 4.5)
+        t.text_on_accent = if (contrast(white, t.accent) > contrast(black, t.accent)) white else black;
+}
+
+/// The colours of `pal` in the shapes, type and drawing of `t` (a look and a palette are chosen
+/// apart). An Aero look keeps its glass and sky, tinted from the palette.
+pub fn applyPalette(t: *Tokens, pal: *const Tokens) void {
+    const old = t.look;
+    inline for (@typeInfo(Tokens).@"struct".fields) |f| {
+        if (f.type == Rgba or f.type == [8]Rgba or f.type == [10]Rgba or f.type == [16]Rgba) @field(t, f.name) = @field(pal, f.name);
+    }
+    t.meter_stops = pal.meter_stops;
+    t.sel_lane_alpha = pal.sel_lane_alpha;
+    const l = &t.look;
+    inline for (@typeInfo(lk.Look).@"struct".fields) |f| {
+        if (f.type == Rgba) @field(l, f.name) = @field(pal.look, f.name);
+    }
+    l.tool = pal.look.tool;
+    l.light = pal.look.light;
+    l.die.chevrons = pal.look.die.chevrons;
+    l.die.hot = pal.look.die.hot;
+    // a palette made for glass (translucent surfaces) used without it: the colours it shows
+    const g = textGrounds(pal);
+    if (!(old.aeroOn() and old.aero.glass > 0)) {
+        t.bg_app = g[0];
+        t.surface_panel = g[1];
+        t.surface_raised = g[2];
+        t.area_header = g[3];
+        l.device_body = g[4];
+        l.track_plate = g[5];
+        t.surface_inset = g[6];
+        l.display_well = g[7];
+        t.surface_hover = over(t.surface_hover, g[0]);
+    } else if (!pal.look.aeroOn()) {
+        l.aero.sky = .{ tk.mix(g[2], pal.accent, 0.35), tk.mix(g[0], pal.accent, 0.18), g[0] };
+        l.aero.glass_tint = tk.withAlpha(g[1], 235);
+        l.aero.shadow = tk.rgba(0, 0, 0, 70);
+    } else {
+        l.aero.sky = pal.look.aero.sky;
+        l.aero.glass_tint = pal.look.aero.glass_tint;
+        l.aero.shadow = pal.look.aero.shadow;
+    }
+    fixText(t);
+}
+
 // ------------------------------------------------------------------ resolving a stack
 
 /// Reads a theme file by id (or null if missing); bytes owned by the caller's allocator.
@@ -568,6 +668,7 @@ pub fn resolveWith(gpa: std.mem.Allocator, tokens_json: []const u8, reader: Read
     if (t.look.skin == .studio and t.look.framed()) t.look.skin = .console;
     lockLayout(&t, &base);
     applyTransform(&t);
+    fixText(&t); // D196: text reads at 4.5:1 in every look
     t.look.id = lk.Name.from(if (id.len == 0) "base" else id);
     t.look.name = lk.Name.from(name);
     out.tokens = t;
@@ -720,6 +821,19 @@ pub const Store = struct {
             return s.loadKeepPatch(id);
         }
         return t;
+    }
+
+    /// Look `id` in palette `pal` ("" = its own colours) for one panel; the app's look stays.
+    pub fn mixOf(s: *Store, id: []const u8, pal: []const u8) Error!Tokens {
+        const tj = readPath(s.gpa, s.tokens_path[0..s.tokens_len]);
+        defer if (tj) |b| s.gpa.free(b);
+        const rd: Reader = .{ .ctx = s, .read = readerFn };
+        var r = try resolve(s.gpa, tj orelse "", rd, id);
+        if (pal.len > 0 and !std.mem.eql(u8, pal, id)) {
+            const q = try resolve(s.gpa, tj orelse "", rd, pal);
+            applyPalette(&r.tokens, &q.tokens);
+        }
+        return r.tokens;
     }
 
     fn loadKeepPatch(s: *Store, id: []const u8) Error!Tokens {

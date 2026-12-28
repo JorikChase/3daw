@@ -176,6 +176,9 @@ pub const Node = struct {
     time_zoom: f32 = 0,
     /// D191: this panel's glass when it floats (auto = the app setting, D187).
     glass: Glass = .auto,
+    /// D196: this panel's own look and palette (theme ids; empty = same as the app / the look's).
+    look: Name = .{},
+    palette: Name = .{},
     live: bool = true,
 
     pub fn isSplit(n: *const Node) bool {

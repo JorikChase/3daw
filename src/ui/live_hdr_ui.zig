@@ -67,7 +67,6 @@ pub const State = struct {
     /// Heights before a fold (unfold restores them).
     unfold: std.AutoHashMapUnmanaged(Id, ?f32) = .empty,
     /// Clip gain typed entry (clip bar).
-    gain_edit: ?struct { clip: Id, buf: [16]u8 = undefined, len: u8 = 0 } = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.dock_off.deinit(gpa);
@@ -433,13 +432,12 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
     }
     if (row.h >= (if (tr.role == .main) @as(f32, 20) else 37) and shown(v, .mixer)) {
         // volume and pan fields (Live: numbers you drag)
-        var nb: [24]u8 = undefined;
-        const typing = v.num_edit != null;
+        const typing = vw.values.editing(v);
         if (vw.wg.collapsed(H.gain) and !typing) { // D167: too narrow for the number: a glyph
             vw.wg.drawGlyph(e, t, H.gain, std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1), "V", tk.withAlpha(t.modulation, 160), clip);
         } else {
             e.rect(H.gain, tk.withAlpha(t.modulation, 120), t.radius_sm, clip);
-            const gs = vw.num_edit.label(v, tr.id, .gain, &nb) orelse dbText(&buf, tr.gain_db, vw.gain_min); // D154 H.52 typing
+            const gs = dbText(&buf, tr.gain_db, vw.gain_min);
             const gw = e.measure(.micro, gs);
             e.text(.micro, gs, H.gain.x + (H.gain.w - gw) / 2, H.gain.y + 10.5, t.text_primary, H.gain.intersect(clip));
         }
@@ -448,7 +446,7 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
             vw.wg.drawGlyph(e, t, H.pan, (tr.pan + 1) / 2, "P", tk.withAlpha(t.accent, 170), clip);
         } else {
             e.rect(H.pan, t.surface_inset, t.radius_sm, clip);
-            const ps = vw.num_edit.label(v, tr.id, .pan, &nb) orelse if (@abs(tr.pan) < 0.005) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
+            const ps = if (@abs(tr.pan) < 0.005) "C" else std.fmt.bufPrint(&buf, "{d:.0}{s}", .{ @abs(tr.pan) * 50, if (tr.pan < 0) "L" else "R" }) catch "";
             const pw = e.measure(.micro, ps);
             e.text(.micro, ps, H.pan.x + (H.pan.w - pw) / 2, H.pan.y + 10.5, t.text_primary, H.pan.intersect(clip));
         }
@@ -597,7 +595,6 @@ fn flip(v: *View, s: Switch) void {
 /// Before the generic arrangement handling. True if consumed.
 pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: T.Mods, clicks: u8) bool {
     _ = L;
-    if (v.lh.gain_edit != null and target != .clip_gain_bar) commitGain(v); // a click elsewhere commits
     switch (target) {
         .view_switch => |k| {
             if (k < switch_labels.len) flip(v, @enumFromInt(k));
@@ -611,7 +608,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             selectHeader(v, p, id, .{});
             return true;
         },
-        .clip_gain_bar => |id| return gainDown(v, p, id, x, y, clicks),
+        .clip_gain_bar => |id| return gainDown(v, p, id, x, y),
         else => {},
     }
     if (!on(v)) return false;
@@ -651,14 +648,9 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
 pub const gain_min: f32 = -70;
 pub const gain_max: f32 = 24;
 
-fn gainDown(v: *View, p: *const core.Project, id: Id, x: f32, y: f32, clicks: u8) bool {
+fn gainDown(v: *View, p: *const core.Project, id: Id, x: f32, y: f32) bool {
     const loc = p.findClip(id) orelse return true;
     const g = p.tracks.items[loc.track].clips.items[loc.clip].gain_db;
-    if (clicks >= 2) {
-        v.lh.gain_edit = null;
-        v.edit(.{ .set_clip_gain = .{ .clip = id, .db = 0 } }, 0);
-        return true;
-    }
     const n = @import("states_ui.zig").topNode(v, .{ .clip_gain_bar = id });
     const w = if (n) |nn| nn.rect.w else 80;
     v.drag = .{ .clip_gain_bar = .{ .clip = id, .x0 = x, .y0 = y, .db0 = g, .w = w, .moved = false } };
@@ -669,7 +661,6 @@ pub fn gainDrag(v: *View, x: f32, y: f32, mods: T.Mods) void {
     const d = &v.drag.clip_gain_bar;
     if (!d.moved and @abs(x - d.x0) + @abs(y - d.y0) < 3) return;
     d.moved = true;
-    v.lh.gain_edit = null;
     const k: f32 = if (mods.shift) 0.1 else 1;
     // the bar reads both ways (UX audit F6): right / up raises; 1 dB per 2 pt at full speed
     const db = std.math.clamp(d.db0 + v.valueDelta(d.x0, d.y0, x, y) * 0.5 * k, gain_min, gain_max);
@@ -677,68 +668,14 @@ pub fn gainDrag(v: *View, x: f32, y: f32, mods: T.Mods) void {
 }
 
 /// Release without moving: type a value (Live: click the control, type, Return).
-pub fn gainUp(v: *View) void {
+pub fn gainUp(v: *View, p: *const core.Project) void {
     const d = v.drag.clip_gain_bar;
     if (d.moved) return;
-    v.lh.gain_edit = .{ .clip = d.clip };
+    _ = vw.values.begin(v, p, .{ .clip_gain_bar = d.clip });
 }
 
-pub fn gainEditing(v: *const View) bool {
-    return v.lh.gain_edit != null;
-}
-
-/// Keys while typing a clip gain. Always consumes them.
-pub fn gainKey(v: *View, key: T.Key) void {
-    const g = &(v.lh.gain_edit orelse return);
-    _ = g;
-    const ge = &v.lh.gain_edit.?;
-    switch (key) {
-        .escape => v.lh.gain_edit = null,
-        .enter, .tab => commitGain(v),
-        .backspace, .delete => {
-            if (ge.len == 0) { // Live: Delete puts a control back to its default
-                const clip = ge.clip;
-                v.lh.gain_edit = null;
-                v.edit(.{ .set_clip_gain = .{ .clip = clip, .db = 0 } }, 0);
-            } else ge.len -= 1;
-        },
-        else => {},
-    }
-}
-
-pub fn gainText(v: *View, s: []const u8) void {
-    const ge = &(v.lh.gain_edit orelse return);
-    _ = ge;
-    const g = &v.lh.gain_edit.?;
-    for (s) |ch| {
-        const ok = (ch >= '0' and ch <= '9') or ch == '.' or ch == ',' or ch == '-' or ch == '+';
-        if (!ok or g.len >= g.buf.len) continue;
-        g.buf[g.len] = if (ch == ',') '.' else ch;
-        g.len += 1;
-    }
-}
-
-/// Parses the typed text ("−6", "+3.5", "-inf" is not offered: −70 dB is the floor).
-pub fn parseGain(s: []const u8) ?f32 {
-    const txt = std.mem.trim(u8, s, " ");
-    if (txt.len == 0) return null;
-    const val = std.fmt.parseFloat(f32, if (txt[0] == '+') txt[1..] else txt) catch return null;
-    if (std.math.isNan(val)) return null;
-    return std.math.clamp(val, gain_min, gain_max);
-}
-
-fn commitGain(v: *View) void {
-    const g = v.lh.gain_edit orelse return;
-    v.lh.gain_edit = null;
-    const db = parseGain(g.buf[0..g.len]) orelse return;
-    v.edit(.{ .set_clip_gain = .{ .clip = g.clip, .db = @round(db * 10) / 10 } }, 0);
-}
-
-/// Text shown in the gain slider (the typed text while typing).
-pub fn gainLabel(v: *const View, cid: Id, db: f32, buf: []u8) []const u8 {
-    if (v.lh.gain_edit) |g| if (g.clip == cid) {
-        return std.fmt.bufPrint(buf, "{s}\u{2502} dB", .{g.buf[0..g.len]}) catch "";
-    };
+/// Text shown in the gain slider.
+pub fn gainLabel(db: f32, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}{d:.1} dB", .{ if (db > 0) "+" else "", db }) catch "";
 }
 

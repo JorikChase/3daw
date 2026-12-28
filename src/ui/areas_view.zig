@@ -13,6 +13,7 @@ const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const fglass = @import("float_glass.zig");
+const plooks = @import("panel_looks.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const at = @import("area_tree.zig");
@@ -1361,6 +1362,10 @@ pub fn emitAreas(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     for (t.nodes[0..t.n_nodes], 0..) |*n, ii| {
         const i: u16 = @intCast(ii);
         if (!n.live or n.isSplit() or !s.shown[i] or t.floatOf(i) != null) continue;
+        if (isLegacy(n.editor) and hosts(v, i)) continue; // the View draws it (with its look)
+        const pl = plooks.begin(v, i); // D196: the panel's own look
+        defer plooks.end(v, pl);
+        if (pl) plooks.ground(v, e, s.rect[i]);
         drawArea(v, e, L, p, &s, i);
     }
 }
@@ -1496,11 +1501,16 @@ pub fn emitFloats(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project)
         const r = s.rect[i];
         const n = &t.nodes[i];
         const legacy_host = isLegacy(n.editor) and hosts(v, i);
+        const pl = plooks.begin(v, i); // D196: the panel's own look
+        defer plooks.end(v, pl);
+        // a panel with its own look shows its own colours: glass only when asked for
+        const gl: at.Glass = if (pl and n.glass == .auto) .solid else n.glass;
         // shadow + frame (floating only: a detached window is its own frame)
         // D187: a floating area is Clear glass (its editor draws on top); detached = own window
-        const glassy = !f.detached and !legacy_host and fglass.panelFor(v, e, r, 4, n.glass); // D191: per panel
+        const glassy = !f.detached and !legacy_host and fglass.panelFor(v, e, r, 4, gl); // D191: per panel
         if (!f.detached and !glassy) e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 90), 2, .{ .w = v.w, .h = v.h });
         if (!legacy_host) {
+            if (!glassy and pl) plooks.ground(v, e, r);
             if (!glassy) e.rect(r, tok.surface_panel, 0, r);
             v.node(.{ .area_body = i }, r, r);
             const c = content(v, &s, i);
@@ -1755,7 +1765,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
         .browser_row, .browser_folder, .overview, .info_body, .session_slot, .tool_pick => eds.pointerDown(v, target, x, y, clicks),
         .orb_spec, .orb_act, .orb_pond, .sample_orb => @import("aero_ui.zig").pointerDown(v, target, x, clicks),
         .magic_tool, .magic_map => @import("magic_ui.zig").pointerDown(v, target, x, y, mods),
-        .lab => @import("lab_ui.zig").pointerDown(v, target, x, y, clicks, mods),
+        .lab => @import("lab_ui.zig").pointerDown(v, target, x, y, mods),
         else => return false,
     }
     return true;
@@ -2237,6 +2247,16 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
     }
     const i = areaArg(v, c.area) orelse return error.NotFound;
     const t = tree(v);
+    if (std.mem.eql(u8, op, "panel_look")) { // D196: "app" / "look" = same as the app / the look's own
+        const lk: ?[]const u8 = if (c.name.len == 0) null else if (std.mem.eql(u8, c.name, "app")) "" else c.name;
+        const pal: ?[]const u8 = if (c.dir.len == 0) null else if (std.mem.eql(u8, c.dir, "look")) "" else c.dir;
+        const n = &t.nodes[i];
+        const l1 = lk orelse n.look.slice();
+        const p1 = pal orelse n.palette.slice();
+        if (l1.len + p1.len > 0 and v.plook.loader != null and plooks.tokens(v, if (l1.len > 0) l1 else v.tok.look.id.slice(), p1) == null) return error.ThemeNotFound;
+        plooks.set(v, i, lk, pal);
+        return w.print("{{\"ok\":true,\"area\":\"{s}\",\"look\":\"{s}\",\"palette\":\"{s}\"}}", .{ n.name.slice(), n.look.slice(), n.palette.slice() });
+    }
     var res: u16 = i;
     if (std.mem.eql(u8, op, "area_split")) {
         const dir: at.Split = if (std.mem.eql(u8, c.dir, "horizontal") or std.mem.eql(u8, c.dir, "h")) .horizontal else .vertical;
@@ -2333,7 +2353,7 @@ fn writeNode(v: *const View, w: *std.Io.Writer, s: *const at.Solution, i: u16) !
         try w.writeAll("]}");
         return;
     }
-    try w.print(",\"editor\":\"{s}\",\"zoom\":{d:.2},\"focused\":{},\"maximized\":{}}}", .{ @tagName(n.editor), n.zoom, t.focus == i, t.maximized == i });
+    try w.print(",\"editor\":\"{s}\",\"zoom\":{d:.2},\"focused\":{},\"maximized\":{},\"look\":\"{s}\",\"palette\":\"{s}\"}}", .{ @tagName(n.editor), n.zoom, t.focus == i, t.maximized == i, n.look.slice(), n.palette.slice() });
 }
 
 /// UI-tree nodes (`ui_get_tree`): `workspace.tabs.*`, `area.<name>` per area with role, editor,

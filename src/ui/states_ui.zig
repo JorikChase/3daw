@@ -30,7 +30,7 @@ pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
 pub fn kind(t: Target) Kind {
     return switch (t) {
         .rv_set, .play, .stop, .record, .loop_toggle, .punch_in_toggle, .punch_out_toggle, .tap_tempo, .capture_midi, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_beats, .clip_gain_step, .clip_loop, .clip_loop_step, .fx_key, .palette_item, .palette_orb, .palette_chip, .collab_button, .settings_button, .layouts_button, .help_button, .file_button, .edit_button, .guide_btn, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
-        .gain, .pan, .width, .send, .tempo, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param, .eq_ctl => .value,
+        .gain, .pan, .width, .send, .tempo, .position, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param, .eq_ctl => .value,
         .clip, .midi_clip, .piano_note, .loop_body, .eq_band, .shape_point, .auto_point, .mod_handle, .rv_handle => .grab,
         .clip_l, .clip_r, .midi_clip_l, .midi_clip_r, .piano_note_r, .loop_l, .loop_r, .fade_in, .fade_out, .dev_resize => .resize_ew,
         .track_resize => .resize_ns,
@@ -132,7 +132,7 @@ fn ring(e: *draw.Emitter, n: vw.Node, c: tk.Rgba, w: f32) void {
 
 /// Last in the frame: hover, pressed and focus over whatever drew the control.
 pub fn emit(v: *View, e: *draw.Emitter) void {
-    const t = &v.tok;
+    const t = tokensAt(v, v.hover); // D196: the marks of the panel they lie on
     const pressed_on = v.pressed != .none and std.meta.eql(v.pressed, v.hover);
     // reverb knobs/handles and EQ v2 nodes/knobs draw their own round hover/pressed look
     // D109: so do the glass switches (the overlay would lie over the glass knob)
@@ -145,13 +145,25 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
         .button, .value, .grab => if (topNode(v, v.hover)) |n| overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm),
         else => {},
     };
-    if (v.focus_visible) if (topNode(v, v.focus)) |n| ring(e, n, t.focus_ring, 1.5);
+    if (v.focus_visible) if (topNode(v, v.focus)) |n| ring(e, n, tokensAt(v, v.focus).focus_ring, 1.5);
+}
+
+/// The tokens of the panel a control sits in (a menu or dialog over it is the app's).
+fn tokensAt(v: *View, target: Target) *const @import("tokens.zig").Tokens {
+    if (v.dialog != .none or v.ctx.open or v.pal.open or v.ws.menu.open) return &v.tok;
+    const n = topNode(v, target) orelse return &v.tok;
+    const pl = @import("panel_looks.zig");
+    return pl.of(v, pl.under(v, n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2) orelse return &v.tok);
 }
 
 // ------------------------------------------------------------------ keyboard focus
 
 fn focusable(v: *const View, n: vw.Node) bool {
-    if (kind(n.target) != .button) return false;
+    switch (n.target) {
+        .piano_vel => return false, // one per note: content
+        else => {},
+    }
+    if (kind(n.target) != .button and kind(n.target) != .value) return false; // D193: values too (⌘C ⌘V ⏎ ↑ ↓)
     const r = n.rect.intersect(n.clip);
     return r.w > 2 and r.h > 2 and r.x >= 0 and r.y >= 0 and r.x < v.w and r.y < v.h;
 }

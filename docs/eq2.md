@@ -121,7 +121,7 @@ Gaps (not done in this pass):
 - EQ Match, EQ Sketch, Spectrum Grab, instance list, brickwall cuts, all-pass shape, per-band
   phase blend, character modes: not built.
 - Marquee multi-select and relative gain scaling of several bands: not built.
-- Typed value entry ("2k", "A4") in the band panel: not built (drag/wheel/double-click reset only).
+- Typed value entry ("2k") in the band panel: Return over a knob, or a digit (D193). Note names ("A4"): not built.
 - Themes (D59): the EQ editor uses its own Pro-Q-matching palette constants, not tokens yet.
 - Bypass in natural/linear mode is a hard switch (the graph latency changes with it).
 - Resonant shelves are limited to Q 2 (beyond it the 44.1/48 kHz matched design cannot follow

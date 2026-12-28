@@ -53,6 +53,9 @@ const global_rows = [_]Row{
     .{ .keys = "⌘L", .what = "Loop on / off" },
     .{ .keys = "Home  Return", .what = "Go to the start" },
     .{ .keys = "Delete", .what = "Delete the selected clip (⌘Delete: track)" },
+    .{ .keys = "Double-click a value", .what = "Back to its initial value" },
+    .{ .keys = "⌘C  ⌘V over a value", .what = "Copy it / paste a number (units convert)" },
+    .{ .keys = "Return, 1–9 over a value", .what = "Type it" },
     .{ .keys = "Esc", .what = "Clear the selection" },
     .{ .keys = "V", .what = "Cycle waveform view (⇧V clip, ⌥V track)" },
     .{ .keys = "⌘⌥←  ⌘⌥→", .what = "Previous / next workspace" },
@@ -63,7 +66,7 @@ const global_rows = [_]Row{
 
 /// Tab and Shift+Tab: only when the workspace does not bind them (Arrange + Session does).
 const tab_rows = [_]struct { key: T.Key, mods: T.Mods, row: Row }{
-    .{ .key = .tab, .mods = .{}, .row = .{ .keys = "Tab", .what = "Next control (Return presses it)" } },
+    .{ .key = .tab, .mods = .{}, .row = .{ .keys = "Tab", .what = "Next control (Return presses or types, ↑ ↓ change a value)" } },
     .{ .key = .tab, .mods = .{ .shift = true }, .row = .{ .keys = "⇧Tab", .what = "Hide / show the bottom area" } },
 };
 

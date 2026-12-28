@@ -221,6 +221,7 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     };
     app.atlas = try ui.text.Atlas.initBytes(gpa, reg, med, .{ tok.font_sm, tok.font_xs, tok.font_micro, tok.font_xl }, scale);
     app.view = try ui.View.init(gpa, tok);
+    app.view.plook.loader = ui.panel_looks.storeLoader(&app.themes); // D196
     app.view.resize(w, h, scale);
     app.view.glyphs = app.atlas.glyphs();
     app.view.media = .{ .ctx = app, .get = lookup };
