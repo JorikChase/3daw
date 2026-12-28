@@ -297,12 +297,13 @@ test "D196: your own colours read in every look, wherever the background is; the
     f.frame();
     const before = v.tok.surface_panel;
     try press(f, .{ .ll = ll.code(.own_new, 0) });
-    try press(f, .{ .ll = ll.code(.own_pick, 4) }); // a green background
+    try press(f, .{ .ll = ll.code(.own_pick, 8) }); // a green background
     try hoverOn(f, .{ .ll = ll.code(.done, 0) });
     try testing.expect(v.tok.surface_panel != before); // shown while it is made
     try press(f, .{ .ll = ll.code(.own_save, 0) });
     try testing.expectEqualStrings("own-1", v.plook.pal.slice());
     const made = v.tok.surface_panel;
+    try testing.expect(made >> 24 == 255 and (made >> 8 & 0xff) > (made & 0xff) + 10); // green, solid
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try av.writePrefs(v, &out.writer);

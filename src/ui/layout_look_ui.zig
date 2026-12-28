@@ -666,6 +666,63 @@ pub fn kindColor(t: *const tk.Tokens, e: at.Editor) tk.Rgba {
     };
 }
 
+/// What a panel holds, as a few strokes, so a layout reads at a glance: clips on lanes, faders,
+/// notes, knobs, step pads, a curve, or lines of a list.
+fn sketch(t: *const tk.Tokens, e: *draw.Emitter, ed: at.Editor, r: Rect, clip: Rect) void {
+    if (r.w < 6 or r.h < 5) return;
+    const ink = tk.withAlpha(t.text_primary, 110);
+    const soft = tk.withAlpha(t.text_primary, 55);
+    const c = r.intersect(clip);
+    const S = struct {
+        fn frac(k: usize) f32 { // steady, uneven 0–1
+            return @as(f32, @floatFromInt((k * 37 + 11) % 64)) / 64;
+        }
+        fn many(room: f32, step: f32) usize {
+            return @intFromFloat(@max(1, @min(48, room / step)));
+        }
+    };
+    switch (ed) {
+        .arrangement, .magic => {
+            const cols = [_]tk.Rgba{ t.accent, t.modulation, t.state_play };
+            for (0..S.many(r.h, 7)) |k| {
+                const y = r.y + @as(f32, @floatFromInt(k)) * 7;
+                const a = S.frac(k) * 0.4;
+                const m = a + 0.2 + S.frac(k + 5) * 0.25;
+                e.rect(.{ .x = r.x + a * r.w, .y = y, .w = (m - a) * r.w, .h = 4 }, tk.withAlpha(cols[k % 3], 200), 1, c);
+                e.rect(.{ .x = r.x + (m + 0.03) * r.w, .y = y, .w = (0.97 - m) * r.w * (0.4 + 0.6 * S.frac(k + 9)), .h = 4 }, tk.withAlpha(cols[k % 3], 140), 1, c);
+            }
+        },
+        .mixer, .session => for (0..S.many(r.w, 8)) |k| {
+            const x = r.x + @as(f32, @floatFromInt(k)) * 8;
+            e.rect(.{ .x = x + 2, .y = r.y, .w = 1, .h = r.h }, soft, 0, c);
+            e.rect(.{ .x = x, .y = r.y + r.h * (0.15 + 0.5 * S.frac(k)), .w = 5, .h = 3 }, ink, 1, c);
+        },
+        .clip => for (0..S.many(r.w, 7)) |k| e.rect(.{ .x = r.x + @as(f32, @floatFromInt(k)) * 7, .y = r.y + S.frac(k * 3) * (r.h - 3), .w = 6, .h = 2 }, tk.withAlpha(t.accent, 200), 0, c),
+        .step_seq => for (0..S.many(r.h, 6)) |line| for (0..16) |k| {
+            const w = r.w / 16;
+            e.rect(.{ .x = r.x + @as(f32, @floatFromInt(k)) * w, .y = r.y + @as(f32, @floatFromInt(line)) * 6, .w = @max(1, w - 1.5), .h = 4 }, if ((k * (line + 2)) % 4 == 0) tk.withAlpha(t.accent, 220) else soft, 0, c);
+        },
+        .device_chain, .synth_station => for (0..S.many(r.w, 22)) |k| {
+            const x = r.x + @as(f32, @floatFromInt(k)) * 22;
+            e.rect(.{ .x = x, .y = r.y, .w = 19, .h = r.h }, soft, 1, c);
+            for (0..3) |q| e.rect(.{ .x = x + 2 + @as(f32, @floatFromInt(q)) * 5.5, .y = r.y + 3, .w = 4, .h = 4 }, ink, 2, c);
+        },
+        .tool => {
+            e.rect(.{ .x = r.x, .y = r.y + r.h * 0.5, .w = r.w, .h = 1 }, soft, 0, c);
+            for (0..S.many(r.w, 2)) |k| {
+                const u = @as(f32, @floatFromInt(k)) * 2 / r.w;
+                e.rect(.{ .x = r.x + u * r.w, .y = r.y + r.h * (0.5 - 0.28 * @sin(u * 7) * (1 - u * 0.5)), .w = 2, .h = 2 }, tk.withAlpha(t.accent, 220), 1, c);
+            }
+        },
+        .organism, .specimen_lab, .orbs => for (0..7) |k| {
+            const d = (0.16 + 0.2 * S.frac(k)) * @min(r.w, r.h);
+            e.rect(.{ .x = r.x + S.frac(k * 5 + 1) * (r.w - d), .y = r.y + S.frac(k * 11 + 3) * (r.h - d), .w = d, .h = d }, tk.withAlpha(if (k % 2 == 0) t.modulation else t.accent, 150), d / 2, c);
+        },
+        .browser, .patterns, .clip_list, .history, .groove_pool, .info => for (0..S.many(r.h, 5)) |k| e.rect(.{ .x = r.x + (if (k % 4 == 0) @as(f32, 0) else 3), .y = r.y + @as(f32, @floatFromInt(k)) * 5, .w = (r.w - 3) * (0.45 + 0.5 * S.frac(k)), .h = 1.5 }, if (k % 4 == 0) ink else soft, 0, c),
+        else => {},
+    }
+}
+
 fn drawThumb(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const th: *const Thumb = @ptrCast(@alignCast(ctx));
     const t = th.t;
@@ -679,6 +736,7 @@ fn drawThumb(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void
         const b = Rect{ .x = r.x + q[0] * r.w + 0.5, .y = r.y + q[1] * r.h + 0.5, .w = @max(1, q[2] * r.w - 1), .h = @max(1, q[3] * r.h - 1) };
         if (th.float[k]) e.rect(.{ .x = b.x + 1, .y = b.y + 2, .w = b.w, .h = b.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 110), 1, clip);
         e.rect(b, kindColor(t, th.ed[k]), 1, clip);
+        sketch(t, e, th.ed[k], .{ .x = b.x + 3, .y = b.y + 3, .w = b.w - 6, .h = b.h - 6 }, clip);
         if (th.float[k]) e.rect(.{ .x = b.x, .y = b.y, .w = b.w, .h = 1 }, t.text_dim, 0, clip);
     }
 }

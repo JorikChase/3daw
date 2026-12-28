@@ -607,7 +607,7 @@ pub fn readable(c: Rgba, bg: Rgba, min: f32) Rgba {
 
 /// A colour from hue (0–360), saturation and lightness (0–1): the "your own colours" strips.
 pub fn colorAt(h: f32, s: f32, l: f32) Rgba {
-    return fromHsl(h, s, l, 1);
+    return fromHsl(h / 360, s, l, 255);
 }
 
 /// Your own palette from three colours: background, main colour, second colour. `base` gives the
