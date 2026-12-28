@@ -176,6 +176,7 @@ pub fn apply(app: *App, r: T.SettingsReq) !void {
             s.sample_rate = hz;
             if (hz != app.engine.sample_rate) app.say("Sample rate {d:.1} kHz applies when 3DAW restarts (now {d:.1} kHz)", .{ hz / 1000, app.engine.sample_rate / 1000 });
         },
+        .buffer_offer_no => return app.dt.drops.dismiss(),
         .buffer => |n| st.buffer_frames = std.math.clamp(n, 16, 4096),
         .in_channel => |c| if (c.ch < 32) {
             const bit = @as(u32, 1) << @intCast(c.ch);
@@ -246,6 +247,10 @@ pub fn fillStatus(app: *App, out: *T.Status) void {
     }
     a.pending_rate = if (s.sample_rate > 0 and s.sample_rate != app.engine.sample_rate) s.sample_rate else 0;
     a.buffer = app.engine.deviceBuffer() orelse s.setup.buffer_frames;
+    if (!out.recording) { // changing it restarts the device: not in the middle of a take
+        a.offer_buffer = app.dt.drops.offer();
+        a.offer_count = app.dt.drops.count;
+    }
     a.driver_comp_ms = s.setup.driver_comp_ms;
     a.in_mask = s.setup.in_mask;
     a.out_pair = s.setup.out_pair;

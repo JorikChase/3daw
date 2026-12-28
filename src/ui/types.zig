@@ -163,6 +163,9 @@ pub const AudioView = struct {
     fake_input: bool = false,
     /// One line: what is wrong with input and how to fix it ("" = fine).
     problem: []const u8 = "",
+    /// The audio keeps dropping out: the buffer to offer (0 = no offer) and how often it did.
+    offer_buffer: u32 = 0,
+    offer_count: u32 = 0,
 };
 
 /// Record quantisation grids (Settings ▸ Record), in 1/n of a whole note; 0 = none, T = triplet.
@@ -189,6 +192,8 @@ pub const SettingsReq = union(enum) {
     out_device: []const u8,
     sample_rate: f64,
     buffer: u32,
+    /// "Not now" on the offer of a larger buffer (dropout_ui.zig).
+    buffer_offer_no,
     in_channel: struct { ch: u8, on: bool },
     out_pair: u8,
     driver_comp_ms: f32,

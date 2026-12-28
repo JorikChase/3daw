@@ -201,3 +201,23 @@ test "Audio panel: opens from Settings ▸ Audio, shows the meters and latencies
     @import("audio_prefs_ui.zig").pointerDown(&f.v, .audio_menu);
     try testing.expect(f.v.dialog == .none and f.v.ctx.open and f.v.ctx.depth == 1);
 }
+
+test "dropouts: the card offers the larger buffer, one click takes it, Not now sends it away" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    _ = f.frame();
+    try testing.expect(f.v.lk.byId("dropouts", null) == null);
+    f.status.audio.offer_buffer = 256;
+    f.status.audio.offer_count = 5;
+    _ = f.frame();
+    for ([_][]const u8{ "dropouts.use", "dropouts.no" }, 0..) |id, i| {
+        const r = view.LK.rectOf(f.v.lk.byId(id, null) orelse return error.TestUnexpectedResult);
+        const x = r.x + r.w / 2;
+        const y = r.y + r.h / 2;
+        try f.v.inject(.{ .pointer_down = .{ .x = x, .y = y } });
+        try f.v.inject(.{ .pointer_up = .{ .x = x, .y = y } });
+        const q = f.frame();
+        try testing.expect(q.len == 1 and q[0] == .settings);
+        if (i == 0) try testing.expectEqual(@as(u32, 256), q[0].settings.buffer) else try testing.expect(q[0].settings == .buffer_offer_no);
+    }
+}

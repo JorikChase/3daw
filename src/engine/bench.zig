@@ -19,6 +19,7 @@
 //!   zig build bench -- --seconds 10         shorter
 //!   zig build bench -- --tracks 100         smaller project
 //!   zig build bench -- --device             also run on CoreAudio for real xruns (≤ −30 dBFS)
+//!   zig build bench -- --dropouts           17-track song against the clock (bench_dropouts.zig)
 //!   zig build bench -- --workers 3          one worker count only (0 = single thread)
 const std = @import("std");
 const core = @import("core");
@@ -38,6 +39,7 @@ const Opts = struct {
     seconds: f64 = 30,
     device: bool = false,
     breakdown: bool = false,
+    dropouts: bool = false,
     /// Only this worker count (default: single thread and the automatic count).
     workers: ?u32 = null,
     /// Only this breakdown row (for profiling one feature).
@@ -278,6 +280,7 @@ pub fn main(init: std.process.Init) !void {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (std.mem.eql(u8, a, "--device")) o.device = true
+        else if (std.mem.eql(u8, a, "--dropouts")) o.dropouts = true
         else if (std.mem.eql(u8, a, "--breakdown")) o.breakdown = true
         else if (std.mem.eql(u8, a, "--workers") and i + 1 < args.len) {
             i += 1;
@@ -301,6 +304,7 @@ pub fn main(init: std.process.Init) !void {
     const ticks_ns = @as(f64, @floatFromInt(tb.numer)) / @as(f64, @floatFromInt(tb.denom));
     const audit = core.rt.tripwire.init();
 
+    if (o.dropouts) return @import("bench_dropouts.zig").main(gpa, sio, o.seconds, o.workers, ticks_ns);
     if (o.breakdown) return breakdown(gpa, sio, o, ticks_ns);
     const t0 = mach_absolute_time();
     var song = try buildSong(gpa, sio, o, .{});

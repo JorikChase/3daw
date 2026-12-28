@@ -78,6 +78,7 @@ test {
     _ = panels;
     _ = autorec;
     _ = @import("inst_ctl.zig");
+    _ = @import("dropouts.zig");
     _ = rack_ctl;
     _ = reverse_ctl;
     _ = consolidate_ctl;

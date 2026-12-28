@@ -68,6 +68,7 @@ test {
     _ = @import("inst_tests.zig");
     _ = @import("station_tests.zig"); // D194 // native instruments
     _ = @import("specimen_seed_tests.zig"); // D125 seeded per-note randomness
+    _ = @import("keep.zig"); // dropouts: audio kept in physical memory
     _ = @import("metronome.zig"); // Live workflow: the click
     _ = engine.io_setup;
     _ = @import("link_tests.zig"); // D139
