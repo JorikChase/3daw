@@ -9,6 +9,8 @@
 //!   cannot know: choices that depend on a type, the engine's own cables, displays.
 //! - Cables: drag a source chip onto a control, or click the chip (armed) and drag the dot of any
 //!   control it can move. The ring around a knob is the depth, the bright dot the value right now.
+//! - Three designs over the same parameters (D195, `station_layout.zig`): this page, the patch view
+//!   (`station_patch.zig`) and the playing view (`station_play.zig`). Switching changes no parameter.
 //! - Edits are `set_fx_param` commands; everything one gesture does shares a key (one undo step).
 const std = @import("std");
 const core = @import("core");
@@ -17,6 +19,11 @@ const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const prim = @import("prim.zig");
 const vw = @import("view.zig");
+const values = @import("values_ui.zig");
+const states = @import("states_ui.zig");
+pub const lay = @import("station_layout.zig");
+pub const patch = @import("station_patch.zig");
+const playing = @import("station_play.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;
@@ -24,32 +31,34 @@ const Id = core.Id;
 const S = core.station;
 const s_ = S.s;
 const F = core.fx;
-const Params = [F.max_params]f32;
+pub const Params = [F.max_params]f32;
 
 pub const Section = enum(u8) { osc, filter, env, lfo, voice, effects, mod, macro, out };
 const section_names = [_][]const u8{ "Oscillators", "Filters", "Envelopes", "LFOs", "Voice", "Effects", "Modulation", "Macros", "Output" };
 const n_sections = section_names.len;
 
 /// What a click or drag on `.station` means: kind << 16 | index.
-pub const Hit = enum(u16) { pick, choose, toggle, sect, big, scene, osc, flt, env, lfo, slot, src, dot, cable, cable_del, preset, preset_prev, preset_next, preset_cat, preset_row, key, close, flt_xy, env_pt };
+pub const Hit = enum(u16) { pick, choose, toggle, sect, big, scene, osc, flt, env, lfo, slot, src, dot, cable, cable_del, preset, preset_prev, preset_next, preset_cat, preset_row, key, close, flt_xy, env_pt, design, arrs, arr_row, arr_save, arr_ren, arr_del, arr_reset, divide, grab, canvas, body, mod, mod_del, wire, jack, unroute, add, add_row, add_to, pad, pad_axis };
 pub fn code(h: Hit, i: usize) u32 {
     return (@as(u32, @intFromEnum(h)) << 16) | @as(u32, @intCast(i));
 }
-fn hitOf(c: u32) Hit {
+pub fn hitOf(c: u32) Hit {
     return @enumFromInt(c >> 16);
 }
 
-/// Not a button: a picture, the backdrop of a list, the keys.
-pub fn isPlain(c: u32) bool {
+pub fn kindOf(c: u32) states.Kind {
     return switch (hitOf(c)) {
-        .close, .flt_xy, .key => true,
-        else => false,
+        // a picture, the backdrop of a list, the keys: nothing lights up under the pointer
+        .close, .flt_xy, .key, .canvas, .body, .pad => .none,
+        .divide => if (c & 0xffff == 6 or c & 0xffff == 7) .resize_ns else .resize_ew,
+        .grab => .grab,
+        else => .button,
     };
 }
 
-const Rec = struct { param: bool, code: u32, r: Rect };
-const Pop = union(enum) { none, choice: u16, presets };
-const Drag = union(enum) {
+const Rec = struct { param: bool, code: u32, r: Rect, canvas: bool = false };
+const Pop = union(enum) { none, choice: u16, presets, arrs, add };
+pub const Drag = union(enum) {
     none,
     /// A cable being pulled from source `src` (moved = it left the chip).
     wire: struct { src: u8, x0: f32, y0: f32, moved: bool = false },
@@ -58,6 +67,17 @@ const Drag = union(enum) {
     flt_xy: Rect,
     env_pt: struct { which: u8, x0: f32, y0: f32, v0: f32, w0: f32 },
     note,
+    /// A divider of the page or the patch view.
+    divide: struct { i: u8, x0: f32, y0: f32, moved: bool = false },
+    /// A section's title, carried onto another section.
+    section: struct { sec: u8, x0: f32, y0: f32, moved: bool = false },
+    /// The patch view's background.
+    pan: struct { x0: f32, y0: f32, p0: [2]f32 },
+    /// A module's title: an effect can be carried along the chain.
+    module: struct { m: u8, x0: f32, y0: f32, moved: bool = false },
+    /// A sound cable being pulled from oscillator output `o`.
+    route: struct { o: u8, x0: f32, y0: f32, moved: bool = false },
+    pad: Rect,
 };
 
 pub const State = struct {
@@ -91,6 +111,25 @@ pub const State = struct {
     scope: [T.StationLive.scope_len]f32 = @splat(0),
     srcs: [2][T.StationLive.n_src]f32 = @splat(@splat(0)),
     live: bool = false,
+    arr: lay.Arr = .{},
+    /// The device rack's design (the area's is `arr.design`).
+    rack_design: lay.Design = .page,
+    saved: [lay.max_saved]lay.Saved = @splat(.{}),
+    n_saved: u8 = 0,
+    ren: ?struct { i: u8, buf: [lay.max_name]u8 = undefined, len: u8 = 0 } = null,
+    /// Where the page's rows are (dividers read it) and the whole panel, per place.
+    rows_at: Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    full_at: [2]Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
+    pv: [2]patch.View = @splat(.{}),
+    /// What the patch view's editor shows, and where "Add" puts an effect (0 insert, 1 send, 2 global).
+    insp: Section = .osc,
+    add_to: u8 = 2,
+    /// LFOs shown in the patch view although nothing is cabled to them yet (bit per LFO).
+    shown: u16 = 0,
+
+    pub fn designIn(s: *const State, host: u8) lay.Design {
+        return if (host == 0) s.arr.designOf() else s.rack_design;
+    }
 };
 
 // ------------------------------------------------------------------ finding the device
@@ -114,7 +153,7 @@ pub fn stationOf(v: *const View, p: *const core.Project) ?Found {
 
 // ------------------------------------------------------------------ drawing: the context
 
-const Ctx = struct {
+pub const Ctx = struct {
     v: *View,
     e: *draw.Emitter,
     t: *const tk.Tokens,
@@ -129,46 +168,50 @@ const Ctx = struct {
     dim: tk.Rgba,
     acc: tk.Rgba,
     mod: tk.Rgba,
+    /// Drawing the patch canvas: where each control's cables end.
+    spots: ?*patch.Spots = null,
+    /// The largest a knob grows, points.
+    knob_max: f32 = 44,
 
-    fn st(c: *const Ctx) *State {
+    pub fn st(c: *const Ctx) *State {
         return &c.v.station;
     }
-    fn hit(c: *const Ctx, h: Hit, i: usize, r: Rect) void {
+    pub fn hit(c: *const Ctx, h: Hit, i: usize, r: Rect) void {
         const k = code(h, i);
         c.v.node(.{ .station = .{ .dev = c.dev, .code = k } }, r, c.clip);
         c.rec(false, k, r);
     }
-    fn param(c: *const Ctx, i: usize, r: Rect) void {
+    pub fn param(c: *const Ctx, i: usize, r: Rect) void {
         c.v.node(.{ .fx_param = .{ .dev = c.dev, .param = @intCast(i) } }, r, c.clip);
         c.rec(true, @intCast(i), r);
     }
-    fn rec(c: *const Ctx, is_param: bool, k: u32, r: Rect) void {
+    pub fn rec(c: *const Ctx, is_param: bool, k: u32, r: Rect) void {
         const s = c.st();
         const q = r.intersect(c.clip);
         if (q.w < 2 or q.h < 2) return;
         if (s.n_rec[c.host] < s.rec[0].len) {
-            s.rec[c.host][s.n_rec[c.host]] = .{ .param = is_param, .code = k, .r = q };
+            s.rec[c.host][s.n_rec[c.host]] = .{ .param = is_param, .code = k, .r = q, .canvas = c.spots != null };
             s.n_rec[c.host] += 1;
         }
     }
-    fn label(c: *const Ctx, s: []const u8, x: f32, base: f32, w: f32, col: tk.Rgba) void {
+    pub fn label(c: *const Ctx, s: []const u8, x: f32, base: f32, w: f32, col: tk.Rgba) void {
         vw.textFit(c.e, .micro, s, x, base, col, w, c.clip);
     }
-    fn centered(c: *const Ctx, s: []const u8, r: Rect, base: f32, col: tk.Rgba) void {
+    pub fn centered(c: *const Ctx, s: []const u8, r: Rect, base: f32, col: tk.Rgba) void {
         const w = @min(r.w, c.e.measure(.micro, s));
         vw.textFit(c.e, .micro, s, r.x + (r.w - w) / 2, base, col, r.w + 0.5, c.clip);
     }
     /// A button; `on` fills it with the accent.
-    fn chip(c: *const Ctx, r: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
+    pub fn chip(c: *const Ctx, r: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
         const bg = if (on) c.acc else c.t.surface_raised;
         c.e.rect(r, bg, c.t.radius_sm, c.clip);
-        c.centered(s, r.inset(2), r.y + r.h / 2 + 3.5, if (on) onColor(c.t) else c.ink);
+        c.centered(s, r.inset(2), r.y + r.h / 2 + 3.5, if (on) onColor(c.t, c.acc) else c.ink);
         c.hit(h, i, r);
     }
 };
 
 /// A small filled arrow: down (a list), left or right.
-fn arrow(c: *const Ctx, cx: f32, cy: f32, dir: enum { down, left, right }, col: tk.Rgba) void {
+pub fn arrow(c: *const Ctx, cx: f32, cy: f32, dir: enum { down, left, right }, col: tk.Rgba) void {
     for (0..4) |k| {
         const u: f32 = @floatFromInt(k);
         const len = 7 - 2 * u;
@@ -180,12 +223,18 @@ fn arrow(c: *const Ctx, cx: f32, cy: f32, dir: enum { down, left, right }, col: 
     }
 }
 
-fn onColor(t: *const tk.Tokens) tk.Rgba {
-    return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+/// Text on a filled `bg`: the look's own colour when it can be read there, else black or white
+/// (one of those two always reaches 4.5:1).
+pub fn onColor(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
+    const th = @import("theme.zig");
+    if (t.text_on_accent != 0 and th.contrast(t.text_on_accent, bg) >= 4.5) return t.text_on_accent;
+    const k = tk.rgba(0, 0, 0, 255);
+    const w = tk.rgba(255, 255, 255, 255);
+    return if (th.contrast(k, bg) >= th.contrast(w, bg)) k else w;
 }
 
 /// Current value 0..1 of parameter `i`.
-fn normOf(p: *const Params, i: usize) f32 {
+pub fn normOf(p: *const Params, i: usize) f32 {
     return std.math.clamp(F.toNorm(S.specs[i], p[i]), 0, 1);
 }
 
@@ -216,8 +265,8 @@ const cell_w: f32 = 52;
 const cell_h: f32 = 50;
 
 /// The control that suits parameter `i`: a list, a switch or a knob.
-fn control(c: *const Ctx, r: Rect, i: usize) void {
-    if (S.choicesOf(c.p, i).len > 0) return pick(c, .{ .x = r.x + 1, .y = r.y + 14, .w = r.w - 2, .h = 18 }, i, S.nameOf(c.p, i));
+pub fn control(c: *const Ctx, r: Rect, i: usize) void {
+    if (S.choicesOf(c.p, i).len > 0) return pick(c, .{ .x = r.x + 1, .y = r.y + 14, .w = r.w - 2, .h = 18 }, i, short(c.p, i));
     if (isSwitch(c.p, i)) return toggle(c, .{ .x = r.x + 2, .y = r.y + 14, .w = r.w - 4, .h = 18 }, i, short(c.p, i));
     knob(c, r, i, short(c.p, i));
 }
@@ -228,7 +277,7 @@ fn isSwitch(p: *const Params, i: usize) bool {
 }
 
 /// A name without the part its section says already.
-fn short(p: *const Params, i: usize) []const u8 {
+pub fn short(p: *const Params, i: usize) []const u8 {
     var nm = S.nameOf(p, i);
     if (i < S.n_engine and S.rows[i].scene > 0 and S.dynOf(p, i) == null) nm = nm[2..];
     const cut = [_][]const u8{ "Osc 1 ", "Osc 2 ", "Osc 3 ", "Filter 1 ", "Filter 2 ", "Amp Env ", "Filter Env ", "Scene LFO ", "LFO " };
@@ -237,15 +286,16 @@ fn short(p: *const Params, i: usize) []const u8 {
         if (std.mem.endsWith(u8, x, "LFO ") and nm.len > 2) nm = nm[2..];
         break;
     };
-    const swap = [_][2][]const u8{ .{ "Resonance", "Reso" }, .{ "Env Amount", "Env" }, .{ "Keytrack", "Key" }, .{ "Unison Detune", "Detune" }, .{ "Unison Voices", "Unison" }, .{ "Portamento", "Glide" }, .{ "Amplitude", "Amount" }, .{ "Send FX 1 Level", "Send 1" }, .{ "Send FX 2 Level", "Send 2" }, .{ "Send FX 3 Level", "Send 3" }, .{ "Send FX 4 Level", "Send 4" }, .{ "Pre-Filter Gain", "Pre Gain" }, .{ "Velocity Sense", "Velocity" }, .{ "Pitch Bend Up Range", "Bend Up" }, .{ "Pitch Bend Down Range", "Bend Dn" }, .{ "Waveshaper Drive", "Drive" }, .{ "Filter Balance", "Balance" }, .{ "Noise Volume", "Noise" }, .{ "Noise Mute", "Noise On" }, .{ "Ring 1x2 Mute", "Ring 1x2 On" }, .{ "Ring 2x3 Mute", "Ring 2x3 On" }, .{ "Noise Color", "Color" }, .{ "Polyphony Limit", "Voices" }, .{ "Ring 1x2 Volume", "Ring 1x2" }, .{ "Ring 2x3 Volume", "Ring 2x3" }, .{ "Keytrack Root Key", "Root Key" } };
+    const swap = [_][2][]const u8{ .{ "Resonance", "Reso" }, .{ "Env Amount", "Env" }, .{ "Filter Configuration", "Routing" }, .{ "Keytrack", "Key" }, .{ "Unison Detune", "Detune" }, .{ "Unison Voices", "Unison" }, .{ "Portamento", "Glide" }, .{ "Amplitude", "Amount" }, .{ "Send FX 1 Level", "Send 1" }, .{ "Send FX 2 Level", "Send 2" }, .{ "Send FX 3 Level", "Send 3" }, .{ "Send FX 4 Level", "Send 4" }, .{ "Pre-Filter Gain", "Pre Gain" }, .{ "Velocity Sense", "Velocity" }, .{ "Pitch Bend Up Range", "Bend Up" }, .{ "Pitch Bend Down Range", "Bend Dn" }, .{ "Waveshaper Drive", "Drive" }, .{ "Filter Balance", "Balance" }, .{ "Noise Volume", "Noise" }, .{ "Noise Mute", "Noise On" }, .{ "Ring 1x2 Mute", "Ring 1x2 On" }, .{ "Ring 2x3 Mute", "Ring 2x3 On" }, .{ "Noise Color", "Color" }, .{ "Polyphony Limit", "Voices" }, .{ "Ring 1x2 Volume", "Ring 1x2" }, .{ "Ring 2x3 Volume", "Ring 2x3" }, .{ "Keytrack Root Key", "Root Key" } };
     for (swap) |x| if (std.mem.eql(u8, nm, x[0])) return x[1];
     return nm;
 }
 
-fn knob(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
+pub fn knob(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     const e = c.e;
     const m = cablesInto(c, i);
-    const d: f32 = @min(28, @min(r.w - 12, r.h - 22));
+    const d: f32 = std.math.clamp(@min(r.w - 12, r.h - 23), 16, c.knob_max);
+    const th: f32 = @max(3, d * 0.07);
     const cx = r.x + r.w / 2;
     const cy = r.y + 12 + d / 2;
     const u = normOf(c.p, i);
@@ -254,9 +304,9 @@ fn knob(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     const lo = S.specs[i].min;
     const zero: f32 = if (lo < 0 and S.specs[i].max > 0 and S.specs[i].scale != .log) F.toNorm(S.specs[i], 0) else if (bipolarUnit(c.p, i)) 0.5 else 0;
     c.centered(name, r, r.y + 9, c.dim);
-    prim.arc(e, cx, cy, d / 2, a0, a0 + span, if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset, .{ .thickness = 3 }, c.clip);
-    prim.arc(e, cx, cy, d / 2, a0 + span * @min(u, zero), a0 + span * @max(u, zero), c.acc, .{ .thickness = 3 }, c.clip);
-    const fr = d / 2 - 5;
+    prim.arc(e, cx, cy, d / 2, a0, a0 + span, if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset, .{ .thickness = th }, c.clip);
+    prim.arc(e, cx, cy, d / 2, a0 + span * @min(u, zero), a0 + span * @max(u, zero), c.acc, .{ .thickness = th }, c.clip);
+    const fr = d / 2 - th - 2;
     e.rect(.{ .x = cx - fr, .y = cy - fr, .w = 2 * fr, .h = 2 * fr }, c.t.surface_hover, fr, c.clip);
     const a = a0 + span * u;
     e.segment(cx + @sin(a) * fr * 0.35, cy - @cos(a) * fr * 0.35, cx + @sin(a) * (fr - 1), cy - @cos(a) * (fr - 1), 1.8, c.ink, c.clip);
@@ -271,6 +321,7 @@ fn knob(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     var b: [48]u8 = undefined;
     c.centered(S.text(c.p, i, c.p[i], &b), r, r.y + 12 + d + 9, c.ink);
     c.param(i, .{ .x = r.x + 1, .y = r.y, .w = r.w - 2, .h = @min(r.h, d + 23) });
+    if (c.spots) |sp| sp.add(i, cx + d / 2 + 4.5, r.y + 15.5);
     modDot(c, .{ .x = cx + d / 2 - 1, .y = r.y + 10, .w = 11, .h = 11 }, i, m.n > 0, m.armed != null);
 }
 fn bipolarUnit(p: *const Params, i: usize) bool {
@@ -296,7 +347,7 @@ fn modDot(c: *const Ctx, r: Rect, i: usize, has: bool, armed: bool) void {
     c.hit(.dot, i, r);
 }
 
-fn pick(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
+pub fn pick(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     var b: [48]u8 = undefined;
     const open = c.st().pop == .choice and c.st().pop.choice == i;
     c.e.rect(r, if (open) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, c.clip);
@@ -309,50 +360,65 @@ fn pick(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     c.hit(.pick, i, r);
 }
 
-fn toggle(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
+pub fn toggle(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     // a mute reads as its opposite: lit = heard
     c.chip(r, name, (c.p[i] >= 0.5) != isMute(i), .toggle, i);
 }
-fn isMute(i: usize) bool {
+pub fn isMute(i: usize) bool {
     if (i < S.at(0, 0) or i >= S.character) return false;
     const off = (i - S.at(0, 0)) % S.scene_len;
     return off >= s_.mix and off < s_.pre_gain and (off - s_.mix) % 4 == 1;
 }
 
-/// Fill `r` with controls in reading order; what does not fit is left to the expanded section.
-fn grid(c: *const Ctx, r: Rect, list: []const u16) void {
+/// How many controls sit in `r` without crowding.
+fn roomy(r: Rect) usize {
+    const cols: usize = @intFromFloat(@max(1, r.w / 70));
+    const rows: usize = @intFromFloat(@max(1, (r.h + 2) / 74));
+    return cols * rows;
+}
+/// Fill `r` with controls in reading order; what does not fit is left to the expanded section. Rows
+/// and knobs grow with the room.
+pub fn grid(c: *const Ctx, r: Rect, list: []const u16) void {
     if (list.len == 0 or r.w < 30) return;
     const max_cols: usize = @max(1, @as(usize, @intFromFloat(r.w / cell_w)));
     const max_rows: usize = @intFromFloat(@max(0, (r.h + 4) / 43));
     if (max_rows == 0) return;
-    // as wide as is comfortable (72 pt each), narrower only when the rows run out
-    const easy: usize = std.math.clamp(@as(usize, @intFromFloat(r.w / 72)), 1, max_cols);
+    // as wide as is comfortable (70 pt each), narrower only when the rows run out
+    const easy: usize = std.math.clamp(@as(usize, @intFromFloat(r.w / 70)), 1, max_cols);
     const need = (list.len + max_rows - 1) / max_rows;
-    const cols = @min(list.len, @min(max_cols, @max(easy, need)));
+    var cols = @min(list.len, @min(max_cols, @max(easy, need)));
+    // even rows: five controls and four places are 3 + 2, not 4 + 1
+    const nr = (list.len + cols - 1) / cols;
+    cols = @max((list.len + nr - 1) / nr, @min(cols, need));
     const rows = @min(max_rows, (list.len + cols - 1) / cols);
     // rows close up a little before one is dropped, and open up when there is room
-    const rh = @min(60, (r.h + 4) / @as(f32, @floatFromInt(rows)));
-    const w = @min(r.w / @as(f32, @floatFromInt(cols)), 120);
+    const rh = @min(88, (r.h + 4) / @as(f32, @floatFromInt(rows)));
+    const w = @min(r.w / @as(f32, @floatFromInt(cols)), 200);
     for (list[0..@min(list.len, rows * cols)], 0..) |i, k| {
         const x = r.x + w * @as(f32, @floatFromInt(k % cols));
         const y = r.y + rh * @as(f32, @floatFromInt(k / cols));
-        control(c, .{ .x = x, .y = y, .w = w, .h = @min(rh, cell_h) - 1 }, i);
+        control(c, .{ .x = x, .y = y, .w = w, .h = rh - 1 }, i);
     }
 }
 
-const List = struct {
+pub const List = struct {
     b: [64]u16 = undefined,
     n: usize = 0,
-    fn add(l: *List, i: usize) void {
+    pub fn add(l: *List, i: usize) void {
         if (l.n < l.b.len) {
             l.b[l.n] = @intCast(i);
             l.n += 1;
         }
     }
-    fn addAll(l: *List, base: usize, offs: []const u8) void {
+    pub fn addAll(l: *List, base: usize, offs: []const u8) void {
         for (offs) |o| l.add(base + o);
     }
-    fn s(l: *const List) []const u16 {
+    /// The lesser controls: all of them in an expanded section, else as many as there is room for.
+    pub fn addRoom(l: *List, all: bool, r: Rect, base: usize, offs: []const u16) void {
+        const room = roomy(r);
+        for (offs) |o| if (all or l.n < room) l.add(base + o);
+    }
+    pub fn s(l: *const List) []const u16 {
         return l.b[0..l.n];
     }
 };
@@ -365,6 +431,7 @@ fn frame(c: *const Ctx, r: Rect, sec: Section) Rect {
     const big = c.st().big == sec;
     const name = section_names[@intFromEnum(sec)];
     c.e.text(.xs_medium, name, r.x + 8, r.y + 14, c.ink, c.clip.intersect(r));
+    if (c.host == 0 and !big and sec != .macro and c.st().arr.designOf() == .page and c.full.w >= 710) c.hit(.grab, @intFromEnum(sec), .{ .x = r.x + 2, .y = r.y + 1, .w = c.e.measure(.xs_medium, name) + 10, .h = 18 });
     const b: Rect = .{ .x = r.x + r.w - 20, .y = r.y + 3, .w = 16, .h = 15 };
     c.e.rect(b, c.t.surface_raised, c.t.radius_sm, c.clip);
     // corners out = take the panel, a bar = back
@@ -386,16 +453,19 @@ fn tabs(c: *const Ctx, r: Rect, sec: Section, names: []const []const u8, sel: us
         x += w;
     }
 }
-/// The display above the controls, or left of them in a low, wide section.
-fn split(r: Rect, big: bool) [2]Rect {
+/// The display above the controls, or left of them in a low, wide section. The controls (`n`, under
+/// `extra` points of lists) take the height they need; the display has the rest.
+fn split(r: Rect, big: bool, n: usize, extra: f32) [2]Rect {
     if (r.w > r.h * 1.5 and !big) {
         const w = std.math.clamp(r.w * 0.36, 70, 260);
         return .{ .{ .x = r.x, .y = r.y, .w = w, .h = r.h }, .{ .x = r.x + w + 8, .y = r.y, .w = r.w - w - 8, .h = r.h } };
     }
-    const h = std.math.clamp(r.h - cell_h * 2 - 4, @min(34, r.h * 0.42), r.h * 0.42);
+    const cols: usize = @intFromFloat(@max(1, r.w / 70));
+    const rows: f32 = @floatFromInt((n + cols - 1) / cols);
+    const h = std.math.clamp(r.h - rows * 64 - extra - 6, @min(34, r.h * 0.42), @max(r.h * 0.42, @min(r.h * 0.6, 340)));
     return .{ .{ .x = r.x, .y = r.y, .w = r.w, .h = h }, .{ .x = r.x, .y = r.y + h + 6, .w = r.w, .h = r.h - h - 6 } };
 }
-fn well(c: *const Ctx, r: Rect) void {
+pub fn well(c: *const Ctx, r: Rect) void {
     c.e.rect(r, c.t.surface_inset, 4, c.clip);
 }
 fn picks(c: *const Ctx, r: *Rect, list: []const u16) void {
@@ -406,7 +476,7 @@ fn picks(c: *const Ctx, r: *Rect, list: []const u16) void {
     r.h -= 23;
 }
 
-fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
+pub fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
     const s = c.st();
     const in = frame(c, r, sec);
     const big = s.big == sec;
@@ -419,7 +489,11 @@ fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
             tabs(c, r, sec, &.{ "1", "2", "3" }, s.osc, .osc);
             const o: usize = s.osc;
             const ty = S.oscType(sc, o);
-            const z = split(in, big);
+            l.add(A + s_.mix + 4 * o);
+            for (0..7) |k| if (S.dynOf(c.p, S.oscParam(sc, o, k)).?.kind != .off) l.add(S.oscParam(sc, o, k));
+            l.add(ty + 1);
+            l.add(ty + 2);
+            const z = split(in, big, l.n, 25);
             var right = z[1];
             const mute = A + s_.mix + 4 * o + 1;
             toggle(c, .{ .x = right.x, .y = right.y, .w = 32, .h = 18 }, mute, if (c.p[mute] < 0.5) "On" else "Off");
@@ -431,16 +505,12 @@ fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
             right.y += 25;
             right.h -= 25;
             oscDisplay(c, z[0], sc, o, t);
-            l.add(A + s_.mix + 4 * o);
-            for (0..7) |k| if (S.dynOf(c.p, S.oscParam(sc, o, k)).?.kind != .off) l.add(S.oscParam(sc, o, k));
-            l.add(ty + 1);
-            l.add(ty + 2);
-            if (big) l.addAll(A, &.{ @intCast(s_.osc + 12 * o + 10), @intCast(s_.osc + 12 * o + 11), @intCast(s_.mix + 4 * o + 2), @intCast(s_.mix + 4 * o + 3) });
+            l.addRoom(big, right, A, &.{ @intCast(s_.osc + 12 * o + 10), @intCast(s_.osc + 12 * o + 11), @intCast(s_.mix + 4 * o + 2), @intCast(s_.mix + 4 * o + 3) });
             grid(c, right, l.s());
         },
         .filter => {
             tabs(c, r, sec, &.{ "1", "2", "Shaper" }, s.flt, .flt);
-            const z = split(in, big);
+            const z = split(in, big, 6, 23);
             var right = z[1];
             filterDisplay(c, z[0], sc);
             if (s.flt < 2) {
@@ -448,8 +518,8 @@ fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
                 pk.add(b);
                 if (S.subtypesAt(c.p, b + 1)) |n| if (n.len > 0) pk.add(b + 1);
                 picks(c, &right, pk.s());
-                l.addAll(A, if (s.flt == 0) &.{ s_.cutoff1, s_.res1, s_.env1, s_.key1 } else &.{ s_.cutoff2, s_.res2, s_.env2, s_.key2, s_.balance });
-                if (big) l.addAll(A, &.{ s_.config, s_.balance, s_.feedback, s_.highpass, s_.pre_gain, s_.offset2, s_.link2 });
+                l.addAll(A, if (s.flt == 0) &.{ s_.cutoff1, s_.res1, s_.env1, s_.key1 } else &.{ s_.cutoff2, s_.res2, s_.env2, s_.key2 });
+                l.addRoom(big, right, A, &.{ s_.config, s_.balance, s_.feedback, s_.highpass, s_.pre_gain, s_.offset2, s_.link2 });
             } else {
                 pk.addAll(A, &.{ s_.shaper, s_.config });
                 picks(c, &right, pk.s());
@@ -459,17 +529,17 @@ fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
         },
         .env => {
             tabs(c, r, sec, &.{ "Amp", "Filter" }, s.env, .env);
-            const z = split(in, big);
+            const z = split(in, big, 6, 0);
             const b = A + @as(usize, if (s.env == 0) s_.amp else s_.fenv);
             envDisplay(c, z[0], b, s.env);
             l.addAll(b, &.{ 0, 2, 4, 5 });
             if (s.env == 0) l.addAll(A, &.{ s_.velocity, s_.amp_gain }) else l.addAll(A, &.{ s_.env1, s_.env2 });
-            if (big) l.addAll(b, &.{ 1, 3, 6, 7 });
+            l.addRoom(big, z[1], b, &.{ 1, 3, 6, 7 });
             grid(c, z[1], l.s());
         },
         .lfo => {
             tabs(c, r, sec, &.{ "1", "2", "3", "4", "5", "6", "S1", "S2", "S3", "S4", "S5", "S6" }, s.lfo, .lfo);
-            const z = split(in, big);
+            const z = split(in, big, 7, 25);
             var right = z[1];
             const b = S.lfoAt(sc, s.lfo, 0);
             const sy = S.sync0 + sc * S.n_lfos + s.lfo;
@@ -481,7 +551,7 @@ fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
             right.h -= 25;
             lfoDisplay(c, z[0], b);
             l.addAll(b, &.{ 1, 3, 2, 4, 7, 8, 6 });
-            if (big) l.addAll(b, &.{ 9, 10, 11, 12 });
+            l.addRoom(big, right, b, &.{ 9, 10, 11, 12 });
             grid(c, right, l.s());
         },
         .voice => {
@@ -491,11 +561,9 @@ fn drawSection(c: *const Ctx, r: Rect, sec: Section) void {
             picks(c, &q, pk.s());
             l.addAll(A, &.{ s_.octave, s_.pitch, s_.portamento, s_.drift, s_.volume, s_.pan, s_.width, s_.mix + 21, s_.mix + 20, s_.noise_color, s_.fm_depth });
             l.add(S.poly);
-            if (big) {
-                l.addAll(A, &.{ s_.fm_routing, s_.mix + 17, s_.mix + 16, s_.mix + 13, s_.mix + 12, s_.send, s_.send + 1, s_.send + 2, s_.send + 3, s_.bend_up, s_.bend_down, 44 });
-                l.add(S.split);
-                l.add(S.character);
-                l.add(S.mpe);
+            {
+                l.addRoom(big, q, A, &.{ s_.fm_routing, s_.mix + 17, s_.mix + 16, s_.mix + 13, s_.mix + 12, s_.send, s_.send + 1, s_.send + 2, s_.send + 3, s_.bend_up, s_.bend_down, 44 });
+                l.addRoom(big, q, 0, &.{ S.split, S.character, S.mpe });
             }
             grid(c, q, l.s());
         },
@@ -531,7 +599,7 @@ fn effects(c: *const Ctx, r: Rect, in: Rect, big: bool) void {
         const cr: Rect = .{ .x = gx + lab + w * @as(f32, @floatFromInt(k % 4)), .y = ch.y, .w = w - 2, .h = 15 };
         const on = c.p[S.fxType(S.fx_order[k])] != 0;
         const sel = s.slot == k;
-        c.e.rect(cr, if (on) tk.mix(c.t.surface_raised, c.acc, 0.55) else c.t.surface_inset, c.t.radius_sm, c.clip);
+        c.e.rect(cr, if (on) tk.mix(c.t.surface_raised, c.acc, 0.55) else c.t.surface_raised, c.t.radius_sm, c.clip);
         if (sel) c.e.rect(.{ .x = cr.x, .y = cr.y + cr.h - 2, .w = cr.w, .h = 2 }, c.ink, 0, c.clip);
         c.hit(.slot, k, cr);
     }
@@ -628,7 +696,7 @@ fn cycle(p: *const Params, sc: usize, o: usize, t: usize, out: []f32) bool {
     return true;
 }
 
-fn oscDisplay(c: *const Ctx, r: Rect, sc: usize, o: usize, t: usize) void {
+pub fn oscDisplay(c: *const Ctx, r: Rect, sc: usize, o: usize, t: usize) void {
     well(c, r);
     if (r.h < 16) return;
     const on = c.p[S.at(sc, s_.mix + 4 * o + 1)] < 0.5;
@@ -661,7 +729,7 @@ fn oscDisplay(c: *const Ctx, r: Rect, sc: usize, o: usize, t: usize) void {
 }
 
 /// The output, starting at a rising zero crossing.
-fn trace(c: *const Ctx, r: Rect, col: tk.Rgba) void {
+pub fn trace(c: *const Ctx, r: Rect, col: tk.Rgba) void {
     const x = &c.st().scope;
     const n = 960;
     var at: usize = 0;
@@ -720,7 +788,7 @@ fn freqX(f: f32) f32 {
     return @log2(f / 20) / @log2(@as(f32, 1000)); // 20 Hz .. 20 kHz
 }
 
-fn filterDisplay(c: *const Ctx, r: Rect, sc: usize) void {
+pub fn filterDisplay(c: *const Ctx, r: Rect, sc: usize) void {
     well(c, r);
     if (r.h < 16) return;
     const s = c.st();
@@ -778,7 +846,7 @@ fn shaperCurve(c: *const Ctx, r: Rect, sc: usize) void {
 }
 
 /// Spectrum of the output, 20 Hz to 20 kHz, −90 to 0 dB.
-fn spectrum(c: *const Ctx, r: Rect, col: tk.Rgba) void {
+pub fn spectrum(c: *const Ctx, r: Rect, col: tk.Rgba) void {
     if (!c.st().live) return;
     const n = 2048;
     var re: [n]f32 = undefined;
@@ -837,7 +905,7 @@ fn fft(re: []f32, im: []f32) void {
 fn envWidths(p: *const Params, b: usize) [3]f32 {
     return .{ 0.03 + 0.27 * normOf(p, b), 0.03 + 0.27 * normOf(p, b + 2), 0.03 + 0.27 * normOf(p, b + 5) };
 }
-fn envDisplay(c: *const Ctx, r: Rect, b: usize, which: usize) void {
+pub fn envDisplay(c: *const Ctx, r: Rect, b: usize, which: usize) void {
     well(c, r);
     if (r.h < 16) return;
     const w = envWidths(c.p, b);
@@ -869,11 +937,11 @@ fn envDisplay(c: *const Ctx, r: Rect, b: usize, which: usize) void {
         const px = q.x + q.w * pt[0];
         const py = q.y + q.h * pt[1];
         c.e.rect(.{ .x = px - 4, .y = py - 4, .w = 8, .h = 8 }, c.ink, 4, c.clip);
-        c.hit(.env_pt, i, .{ .x = px - 8, .y = py - 8, .w = 16, .h = 16 });
+        c.hit(.env_pt, i + 4 * which, .{ .x = px - 8, .y = py - 8, .w = 16, .h = 16 });
     }
 }
 
-fn lfoDisplay(c: *const Ctx, r: Rect, b: usize) void {
+pub fn lfoDisplay(c: *const Ctx, r: Rect, b: usize) void {
     well(c, r);
     if (r.h < 16) return;
     const t: usize = @intFromFloat(c.p[b]);
@@ -916,7 +984,7 @@ fn rnd(k: u32) f32 {
     return @as(f32, @floatFromInt((x ^ (x >> 15)) & 0xffff)) / 32767.5 - 1;
 }
 
-fn output(c: *const Ctx, r: Rect) void {
+pub fn output(c: *const Ctx, r: Rect) void {
     const side = r.w > r.h * 1.7;
     const a: Rect = if (side) .{ .x = r.x, .y = r.y, .w = r.w / 2 - 3, .h = r.h } else .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h / 2 - 3 };
     const b: Rect = if (side) .{ .x = r.x + r.w / 2 + 3, .y = r.y, .w = r.w / 2 - 3, .h = r.h } else .{ .x = r.x, .y = r.y + r.h / 2 + 3, .w = r.w, .h = r.h / 2 - 3 };
@@ -936,7 +1004,7 @@ fn output(c: *const Ctx, r: Rect) void {
 const strip_sources = [_]u8{ 17, 18, 19, 20, 21, 22, 15, 16, 1, 2, 6, 4, 32, 7, 8, 9, 10, 11, 12, 13, 14, 23, 24, 25 };
 const strip_names = [_][]const u8{ "LFO 1", "LFO 2", "LFO 3", "LFO 4", "LFO 5", "LFO 6", "Amp Env", "Filter Env", "Velocity", "Key", "Wheel", "Pressure", "Random", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "S-LFO 1", "S-LFO 2", "S-LFO 3" };
 
-fn sourceStrip(c: *const Ctx, r: Rect) void {
+pub fn sourceStrip(c: *const Ctx, r: Rect) void {
     const s = c.st();
     c.label("Drag onto a control", r.x + 2, r.y + 12, 100, c.dim);
     var x = r.x + 104;
@@ -946,7 +1014,7 @@ fn sourceStrip(c: *const Ctx, r: Rect) void {
         const q: Rect = .{ .x = x, .y = r.y, .w = w, .h = r.h };
         const on = s.src == src;
         c.e.rect(q, if (on) c.mod else c.t.surface_raised, r.h / 2, c.clip);
-        c.centered(name, q, r.y + r.h / 2 + 3.5, if (on) onColor(c.t) else c.ink);
+        c.centered(name, q, r.y + r.h / 2 + 3.5, if (on) onColor(c.t, c.mod) else c.ink);
         // its value now, as a line under the name
         const val = s.srcs[s.scene][S.sources[src].id];
         if (s.live and !on) c.e.rect(.{ .x = q.x + 7, .y = q.y + q.h - 2.5, .w = (q.w - 14) * std.math.clamp(@abs(val), 0, 1), .h = 1.5 }, c.mod, 0, c.clip);
@@ -956,7 +1024,7 @@ fn sourceStrip(c: *const Ctx, r: Rect) void {
 }
 
 /// The name of the preset the parameters are at, if any.
-fn presetNow(p: *const Params) ?usize {
+pub fn presetNow(p: *const Params) ?usize {
     for (&S.presets.all, 0..) |*pr, i| {
         // cheap test first: its own edits
         for (pr.sets) |x| {
@@ -970,7 +1038,13 @@ fn presetNow(p: *const Params) ?usize {
     return null;
 }
 
-fn topBar(c: *const Ctx, r: Rect) void {
+fn arrName(s: *const State) []const u8 {
+    if (s.arr.eql(&.{ .design = s.arr.design })) return "Standard layout";
+    for (s.saved[0..s.n_saved]) |*x| if (x.arr.eql(&s.arr)) return x.nameOf();
+    return "Changed layout";
+}
+
+pub fn topBar(c: *const Ctx, r: Rect) void {
     const s = c.st();
     c.e.rect(r, c.t.surface_panel, 5, c.clip);
     const y = r.y + (r.h - 18) / 2;
@@ -996,9 +1070,25 @@ fn topBar(c: *const Ctx, r: Rect) void {
         c.chip(.{ .x = x, .y = y, .w = 22, .h = 18 }, n, s.scene == i, .scene, i);
         x += 24;
     }
-    if (!S.sceneOn(c.p, s.scene)) c.label("silent: choose Dual or Split in Voice", x + 6, y + 12.5, 200, c.dim);
     // right: volume
     const vr: Rect = .{ .x = r.x + r.w - 150, .y = y, .w = 142, .h = 18 };
+    x += 12;
+    if (x + 3 * 46 < vr.x - 10) {
+        const d = @intFromEnum(s.designIn(c.host));
+        for (lay.design_names, 0..) |n, i| {
+            c.chip(.{ .x = x, .y = y, .w = 44, .h = 18 }, n, d == i, .design, i);
+            x += 46;
+        }
+        if (c.host == 0 and x + 132 < vr.x - 10) {
+            const ar: Rect = .{ .x = x + 6, .y = y, .w = 124, .h = 18 };
+            c.e.rect(ar, if (s.pop == .arrs) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, c.clip);
+            c.label(arrName(s), ar.x + 7, y + 12.5, ar.w - 24, c.ink);
+            arrow(c, ar.x + ar.w - 9, y + 9, .down, c.dim);
+            c.hit(.arrs, 0, ar);
+            x += 136;
+        }
+    }
+    if (!S.sceneOn(c.p, s.scene) and x + 60 < vr.x) c.label("Scene B is silent: choose Dual or Split in Voice", x + 6, y + 12.5, vr.x - x - 16, c.dim);
     if (vr.x > x + 20) {
         c.label("Volume", vr.x, y + 12.5, 42, c.dim);
         const b: Rect = .{ .x = vr.x + 44, .y = y + 5, .w = 54, .h = 8 };
@@ -1010,7 +1100,7 @@ fn topBar(c: *const Ctx, r: Rect) void {
     }
 }
 
-fn keyboard(c: *const Ctx, r: Rect) void {
+pub fn keyboard(c: *const Ctx, r: Rect) void {
     const n: usize = @min(52, @as(usize, @intFromFloat(@max(7, r.w / 19))));
     const w = r.w / @as(f32, @floatFromInt(n));
     const lo: usize = if (n > 38) 24 else 36; // a C
@@ -1066,7 +1156,19 @@ fn panel(v: *View, e: *draw.Emitter, f: Found, r: Rect, clip: Rect, host: u8) vo
         q.y += 40;
         q.h -= 40;
     }
+    s.full_at[host] = q;
     const wide = q.w >= 700 and q.h >= 380;
+    if (s.big == null or !wide) switch (s.designIn(host)) {
+        .page => {},
+        .patch => {
+            patch.draw(&c, q);
+            return popover(&c);
+        },
+        .play => {
+            playing.draw(&c, q);
+            return popover(&c);
+        },
+    };
     // a low panel: one row of sections with tabs for the rest
     if (!wide) {
         const n_fit: usize = std.math.clamp(@as(usize, @intFromFloat(q.w / 270)), 1, n_sections);
@@ -1095,22 +1197,36 @@ fn panel(v: *View, e: *draw.Emitter, f: Found, r: Rect, clip: Rect, host: u8) vo
         drawSection(&c, q, b);
         return popover(&c);
     }
-    const mh: f32 = if (q.h > 420) 78 else 0;
-    const rh = (q.h - (if (mh > 0) mh + g else 0) - g) / 2;
-    const row1 = [_]Section{ .osc, .filter, .env, .lfo };
-    const row2 = [_]Section{ .voice, .effects, .mod, .out };
-    const share1 = [_]f32{ 0.29, 0.25, 0.22, 0.24 };
-    const share2 = [_]f32{ 0.25, 0.3, 0.25, 0.2 };
-    for ([_][4]Section{ row1, row2 }, [_][4]f32{ share1, share2 }, 0..) |rw, sh, j| {
-        var x = q.x;
-        for (rw, sh) |sec, u| {
-            const w = (q.w + g) * u;
-            drawSection(&c, .{ .x = x, .y = q.y + (rh + g) * @as(f32, @floatFromInt(j)), .w = w - g, .h = rh }, sec);
-            x += w;
+    const a = &s.arr;
+    const mh: f32 = if (q.h > 420) @min(a.macros, q.h * 0.4) else 0;
+    const two = q.h - (if (mh > 0) mh + g else 0) - g; // both rows
+    s.rows_at = .{ .x = q.x, .y = q.y, .w = q.w, .h = two };
+    const h0 = @round(two * a.rows);
+    for (0..2) |j| {
+        const y = q.y + (h0 + g) * @as(f32, @floatFromInt(j));
+        const h = if (j == 0) h0 else two - h0;
+        const cols = a.cols[j * 3 ..][0..3];
+        for (0..4) |k| {
+            const x0 = if (k == 0) 0 else @round((q.w + g) * cols[k - 1]);
+            const x1 = if (k == 3) q.w + g else @round((q.w + g) * cols[k]);
+            drawSection(&c, .{ .x = q.x + x0, .y = y, .w = x1 - x0 - g, .h = h }, @enumFromInt(a.order[j * 4 + k]));
+            if (k < 3) divider(&c, j * 3 + k, .{ .x = q.x + x1 - g, .y = y, .w = g, .h = h });
         }
     }
-    if (mh > 0) drawSection(&c, .{ .x = q.x, .y = q.y + 2 * (rh + g), .w = q.w, .h = mh }, .macro);
+    divider(&c, 6, .{ .x = q.x, .y = q.y + h0, .w = q.w, .h = g });
+    if (mh > 0) {
+        const my = q.y + two + g;
+        drawSection(&c, .{ .x = q.x, .y = my + g, .w = q.w, .h = mh }, .macro);
+        divider(&c, 7, .{ .x = q.x, .y = my, .w = q.w, .h = g });
+    }
     popover(&c);
+}
+/// The gap between two parts: drag resizes, double-click puts it back.
+pub fn divider(c: *const Ctx, i: usize, r: Rect) void {
+    const s = c.st();
+    const mine = std.meta.eql(c.v.hover, vw.Target{ .station = .{ .dev = c.dev, .code = code(.divide, i) } });
+    if (mine or (s.drag == .divide and s.drag.divide.i == i)) c.e.rect(if (r.w < r.h) r.inset(1) else r.inset(1), c.acc, 1.5, c.clip);
+    c.hit(.divide, i, r);
 }
 
 /// The area (editor `synth_station`).
@@ -1148,12 +1264,14 @@ fn hidden(p: *const Params, i: usize, k: usize) bool {
     return false;
 }
 
-fn popover(c: *const Ctx) void {
+pub fn popover(c: *const Ctx) void {
     const s = c.st();
     if (s.pop == .none or s.dev != c.dev or s.pop_host != c.host) return;
     c.hit(.close, 0, c.full);
     switch (s.pop) {
         .none => {},
+        .arrs => arrList(c),
+        .add => patch.addList(c),
         .choice => |i| {
             const names = S.choicesOf(c.p, i);
             var n: usize = 0;
@@ -1174,7 +1292,7 @@ fn popover(c: *const Ctx) void {
                 const q: Rect = .{ .x = box.x + 4 + cw * @as(f32, @floatFromInt(at / rows)), .y = box.y + 4 + rh * @as(f32, @floatFromInt(at % rows)), .w = cw - 2, .h = rh - 1 };
                 at += 1;
                 if (k == cur) c.e.rect(q, c.acc, 3, c.clip);
-                c.label(x, q.x + 7, q.y + 11.5, q.w - 9, if (k == cur) onColor(c.t) else c.ink);
+                c.label(x, q.x + 7, q.y + 11.5, q.w - 9, if (k == cur) onColor(c.t, c.acc) else c.ink);
                 c.hit(.choose, k, q);
             }
         },
@@ -1189,7 +1307,7 @@ fn popover(c: *const Ctx) void {
             for (cats, 0..) |k, i| {
                 const q: Rect = .{ .x = box.x + 4, .y = box.y + 4 + ch * @as(f32, @floatFromInt(i)), .w = 74, .h = ch - 1 };
                 if (s.cat == i) c.e.rect(q, c.acc, 3, c.clip);
-                c.label(k.label(), q.x + 7, q.y + ch / 2 + 3, q.w - 8, if (s.cat == i) onColor(c.t) else c.ink);
+                c.label(k.label(), q.x + 7, q.y + ch / 2 + 3, q.w - 8, if (s.cat == i) onColor(c.t, c.acc) else c.ink);
                 c.hit(.preset_cat, i, q);
             }
             const now = presetNow(c.p);
@@ -1201,21 +1319,55 @@ fn popover(c: *const Ctx) void {
                 const q: Rect = .{ .x = box.x + 86 + cw * @as(f32, @floatFromInt(at / rows)), .y = box.y + 4 + rh * @as(f32, @floatFromInt(at % rows)), .w = cw - 4, .h = rh - 1 };
                 at += 1;
                 c.e.rect(q, if (now == i) c.acc else c.t.surface_hover, 3, c.clip);
-                c.label(pr.name, q.x + 7, q.y + 12, q.w - 9, if (now == i) onColor(c.t) else c.ink);
+                c.label(pr.name, q.x + 7, q.y + 12, q.w - 9, if (now == i) onColor(c.t, c.acc) else c.ink);
                 c.hit(.preset_row, i, q);
             }
             c.label("Press to load, hold to hear it. Undo returns to your sound.", box.x + 88, box.y + box.h - 7, box.w - 94, c.dim);
         },
     }
 }
-fn place(c: *const Ctx, w: f32, h: f32) Rect {
+/// Saved arrangements: pick, save, rename, remove.
+fn arrList(c: *const Ctx) void {
+    const s = c.st();
+    const rh: f32 = 19;
+    const w: f32 = 232;
+    const n: f32 = @floatFromInt(@as(usize, s.n_saved) + 2);
+    const box = place(c, w, n * rh + 12 + 16);
+    sheet(c, box);
+    var y = box.y + 5;
+    const std_on = std.mem.eql(u8, arrName(s), "Standard layout");
+    listRow(c, .{ .x = box.x + 4, .y = y, .w = w - 8, .h = rh - 1 }, "Standard layout", std_on, .arr_reset, 0);
+    y += rh;
+    for (s.saved[0..s.n_saved], 0..) |*x, i| {
+        const q: Rect = .{ .x = box.x + 4, .y = y, .w = w - 8 - 74, .h = rh - 1 };
+        if (s.ren != null and s.ren.?.i == i) {
+            const txt = s.ren.?.buf[0..s.ren.?.len];
+            c.e.rect(q, c.t.surface_inset, 3, c.clip);
+            c.label(txt, q.x + 7, q.y + 12.5, q.w - 12, c.ink);
+            c.e.rect(.{ .x = q.x + 8 + @min(q.w - 12, c.e.measure(.micro, txt)), .y = q.y + 3, .w = 1, .h = q.h - 6 }, c.acc, 0, c.clip);
+        } else listRow(c, q, x.nameOf(), x.arr.eql(&s.arr), .arr_row, i);
+        c.chip(.{ .x = q.x + q.w + 3, .y = y, .w = 50, .h = rh - 1 }, "Rename", false, .arr_ren, i);
+        c.chip(.{ .x = q.x + q.w + 55, .y = y, .w = 19, .h = rh - 1 }, "×", false, .arr_del, i);
+        y += rh;
+    }
+    const full = s.n_saved == lay.max_saved;
+    if (full) c.label("Eight are saved: remove one to save another", box.x + 11, y + 12.5, w - 16, c.dim) else listRow(c, .{ .x = box.x + 4, .y = y, .w = w - 8, .h = rh - 1 }, "Save this layout", false, .arr_save, 0);
+    c.label("Keeps the design, sizes and places. Not the sound.", box.x + 11, box.y + box.h - 7, w - 16, c.dim);
+}
+pub fn listRow(c: *const Ctx, q: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
+    if (on) c.e.rect(q, c.acc, 3, c.clip);
+    c.label(s, q.x + 7, q.y + q.h / 2 + 3.5, q.w - 9, if (on) onColor(c.t, c.acc) else c.ink);
+    c.hit(h, i, q);
+}
+
+pub fn place(c: *const Ctx, w: f32, h: f32) Rect {
     const a = c.st().pop_at;
     const f = c.full.inset(4);
     var y = a.y + a.h + 2;
     if (y + h > f.y + f.h) y = if (a.y - h - 2 >= f.y) a.y - h - 2 else f.y + @max(0, f.h - h);
     return .{ .x = std.math.clamp(a.x, f.x, @max(f.x, f.x + f.w - w)), .y = y, .w = w, .h = h };
 }
-fn sheet(c: *const Ctx, r: Rect) void {
+pub fn sheet(c: *const Ctx, r: Rect) void {
     prim.shape(c.e, r, c.t.overlay_shadow, .{ .glow = 10, .material = .shadow }, c.clip);
     c.e.rect(r.inset(-1), c.t.line_grid_bar, 6, c.clip);
     c.e.rect(r, c.t.surface_raised, 5, c.clip);
@@ -1225,10 +1377,32 @@ fn curChoice(p: *const Params, i: usize) usize {
     return @intFromFloat(@max(0, p[i] - (if (i < S.n_engine) S.rows[i].min else 0)));
 }
 
+/// What is being carried, beside the pointer.
+pub fn carried(v: *View, e: *draw.Emitter, full: Rect, name: []const u8, ok: bool) void {
+    const t = &v.tok;
+    const r: Rect = .{ .x = v.pointer[0] + 10, .y = v.pointer[1] + 6, .w = e.measure(.xs_medium, name) + 18, .h = 20 };
+    e.rect(r, if (ok) t.accent else t.surface_hover, 5, full);
+    e.text(.xs_medium, name, r.x + 9, r.y + 14, if (ok) onColor(t, t.accent) else t.text_primary, full);
+}
+/// The index of the `h` target under the pointer.
+pub fn hitAt(v: *const View, h: Hit) ?usize {
+    for (0..v.nodes.items.len) |k| {
+        const n = v.nodes.items[v.nodes.items.len - 1 - k];
+        switch (n.target) {
+            .station => |x| if (x.dev == v.station.dev and hitOf(x.code) == h and n.rect.intersect(n.clip).contains(v.pointer[0], v.pointer[1])) return x.code & 0xffff,
+            else => {},
+        }
+    }
+    return null;
+}
+
 /// Over everything: the cable being pulled.
 pub fn emitDrag(v: *View, e: *draw.Emitter, full: Rect) void {
     const w = switch (v.station.drag) {
         .wire => |w| w,
+        .section => |w| return if (w.moved) carried(v, e, full, section_names[w.sec], if (hitAt(v, .grab)) |i| i != w.sec else false),
+        .module => |w| return if (w.moved) patch.emitCarried(v, e, full, w.m),
+        .route => |w| return if (w.moved) patch.emitRoute(v, e, full, w.o, .{ w.x0, w.y0 }),
         else => return,
     };
     if (v.drag != .station_drag or !w.moved) return;
@@ -1252,15 +1426,15 @@ pub fn emitDrag(v: *View, e: *draw.Emitter, full: Rect) void {
 
 // ------------------------------------------------------------------ input
 
-fn paramsOf(v: *const View) ?*const Params {
+pub fn paramsOf(v: *const View) ?*const Params {
     const f = deviceAt(v.project orelse return null, v.station.dev) orelse return null;
     return &f.dev.fx;
 }
-fn nextKey(v: *View) u64 {
+pub fn nextKey(v: *View) u64 {
     v.station.serial +%= 1;
     return (@as(u64, 0x57A7_10D5) << 32) | (@as(u64, v.station.serial) << 1) | 1;
 }
-fn set(v: *View, i: usize, x: f32, key: u64) void {
+pub fn set(v: *View, i: usize, x: f32, key: u64) void {
     const val = F.clampReal(S.specs[i], x);
     v.edit(.{ .set_fx_param = .{ .device = v.station.dev, .param = @intCast(i), .value = val } }, key);
 }
@@ -1275,7 +1449,7 @@ fn play(v: *View, key: u8) void {
     v.station.held = .{ .track = f.track, .key = key };
 }
 /// Load factory preset `i`; browsing on is one undo step.
-fn load(v: *View, i: usize) void {
+pub fn load(v: *View, i: usize) void {
     const cur = paramsOf(v) orelse return;
     var want: Params = undefined;
     S.presets.all[i].params(&want);
@@ -1288,6 +1462,24 @@ fn load(v: *View, i: usize) void {
         v.station.slot = @intCast(k);
         break;
     };
+}
+
+/// The wheel over the patch view moves it when it is larger than its place.
+pub fn scrolled(v: *View, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
+    if (v.dialog != .none) return false;
+    for (&v.station.pv, 0..) |*q, h| {
+        if (v.station.rec_dev[h] == core.project.none or v.station.designIn(@intCast(h)) != .patch or v.station.big != null or !q.at.contains(x, y)) continue;
+        switch (v.hitTest(x, y)) { // not through a list or a panel above
+            .station => |c| if (hitOf(c.code) == .close or v.station.pop != .none) return false,
+            .fx_param => {},
+            else => return false,
+        }
+        if (q.size[0] <= q.at.w + 1 and q.size[1] <= q.at.h + 1) return false;
+        q.pan[0] += if (mods.shift) dy + dx else dx;
+        q.pan[1] += if (mods.shift) 0 else dy;
+        return true;
+    }
+    return false;
 }
 
 /// The control under the pointer, as a cable's target.
@@ -1303,7 +1495,7 @@ fn dropParam(v: *const View, x: f32, y: f32) ?usize {
     };
 }
 /// Connect `src` to `dst` with `depth`; the slot of the cable, new or there already.
-fn connect(v: *View, p: *const Params, src: usize, dst: usize, depth: f32, key: u64) ?usize {
+pub fn connect(v: *View, p: *const Params, src: usize, dst: usize, depth: f32, key: u64) ?usize {
     if (!S.canRoute(p, src, dst)) return null;
     if (S.findRoute(p, src, dst)) |k| return k;
     const k = S.freeRoute(p) orelse return null;
@@ -1311,6 +1503,22 @@ fn connect(v: *View, p: *const Params, src: usize, dst: usize, depth: f32, key: 
     set(v, S.routeDst(k), @floatFromInt(dst + 1), key);
     set(v, S.routeDepth(k), depth, key);
     return k;
+}
+
+/// The node of `t` under the pointer: the patch view and its editor may both show one control.
+fn nodeAt(v: *const View, t: vw.Target, x: f32, y: f32) ?vw.Node {
+    var i = v.nodes.items.len;
+    while (i > 0) {
+        i -= 1;
+        const n = v.nodes.items[i];
+        if (std.meta.eql(n.target, t) and n.rect.intersect(n.clip).contains(x, y)) return n;
+    }
+    return v.findNode(t);
+}
+fn unplug(v: *View, k: usize, key: u64) void {
+    set(v, S.routeSrc(k), 0, key);
+    set(v, S.routeDst(k), 0, key);
+    set(v, S.routeDepth(k), 0, key);
 }
 
 pub fn pointerDown(v: *View, target: anytype, x: f32, y: f32, clicks: u8) void {
@@ -1321,8 +1529,9 @@ pub fn pointerDown(v: *View, target: anytype, x: f32, y: f32, clicks: u8) void {
     const h = hitOf(target.code);
     const key = nextKey(v);
     s.key = key;
-    const nd = v.findNode(.{ .station = .{ .dev = target.dev, .code = target.code } });
+    const nd = nodeAt(v, .{ .station = .{ .dev = target.dev, .code = target.code } }, x, y);
     const host: u8 = if (nd) |n| hostOf(s, target, n.rect) else 0;
+    if (h != .arr_ren) endRename(s); // a click elsewhere keeps what was typed
     if (h != .preset_row and h != .preset_cat and h != .preset_prev and h != .preset_next) s.browse_key = 0;
     switch (h) {
         .pick, .preset => {
@@ -1376,15 +1585,19 @@ pub fn pointerDown(v: *View, target: anytype, x: f32, y: f32, clicks: u8) void {
             s.drag = .{ .depth = .{ .slot = @intCast(k), .x0 = x, .y0 = y, .v0 = v0 } };
             v.drag = .station_drag;
         },
+        .wire => {
+            if (clicks >= 2) return unplug(v, i, key);
+            s.src = @intFromFloat(p[S.routeSrc(i)]);
+            s.drag = .{ .depth = .{ .slot = @intCast(i), .x0 = x, .y0 = y, .v0 = p[S.routeDepth(i)] } };
+            v.drag = .station_drag;
+        },
         .cable => {
             s.src = @intFromFloat(p[S.routeSrc(i)]);
             s.drag = .{ .depth = .{ .slot = @intCast(i), .x0 = x, .y0 = y, .v0 = p[S.routeDepth(i)] } };
             v.drag = .station_drag;
         },
         .cable_del => {
-            set(v, S.routeSrc(i), 0, key);
-            set(v, S.routeDst(i), 0, key);
-            set(v, S.routeDepth(i), 0, key);
+            unplug(v, i, key);
         },
         .preset_cat => s.cat = @intCast(i),
         .preset_row => {
@@ -1404,21 +1617,142 @@ pub fn pointerDown(v: *View, target: anytype, x: f32, y: f32, clicks: u8) void {
             v.drag = .station_drag;
         },
         .flt_xy => {
+            s.flt = @intCast(i);
             s.drag = .{ .flt_xy = (nd orelse return).rect };
             v.drag = .station_drag;
         },
         .env_pt => {
-            const b = S.at(s.scene, if (s.env == 0) s_.amp else s_.fenv);
-            const which = [_]usize{ 0, 2, 5 };
-            // the display's width: the points span it, 27 % per full range
-            const w = for (s.rec[host][0..s.n_rec[host]]) |r| {
-                if (!r.param and r.code == code(.env_pt, 0)) break r.r.w;
-            } else 16;
-            _ = w;
-            s.drag = .{ .env_pt = .{ .which = @intCast(i), .x0 = x, .y0 = y, .v0 = normOf(p, b + which[i]), .w0 = p[b + 4] } };
+            const b = S.at(s.scene, if (i < 4) s_.amp else s_.fenv);
+            s.env = @intCast(i / 4);
+            s.drag = .{ .env_pt = .{ .which = @intCast(i), .x0 = x, .y0 = y, .v0 = normOf(p, b + env_params[i % 4]), .w0 = p[b + 4] } };
             v.drag = .station_drag;
         },
+        .design => {
+            s.pop = .none;
+            s.big = null;
+            if (host == 0) s.arr.design = @intCast(i) else s.rack_design = @enumFromInt(i);
+        },
+        .arrs, .add => {
+            s.pop = if (h == .arrs) .arrs else .add;
+            s.ren = null;
+            if (h == .add) s.add_to = @intCast(@min(i, 2));
+            if (nd) |n| s.pop_at = n.rect;
+            s.pop_host = host;
+        },
+        .arr_reset => {
+            s.arr = .{ .design = s.arr.design };
+            s.pop = .none;
+        },
+        .arr_row => {
+            s.arr = s.saved[i].arr;
+            s.pop = .none;
+        },
+        .arr_save => if (s.n_saved < lay.max_saved) {
+            const k = s.n_saved;
+            var b: [lay.max_name]u8 = undefined;
+            var n = k + 1;
+            const nm = while (true) : (n += 1) {
+                const x_ = std.fmt.bufPrint(&b, "My layout {d}", .{n}) catch return;
+                for (s.saved[0..k]) |*o| {
+                    if (std.mem.eql(u8, o.nameOf(), x_)) break;
+                } else break x_;
+            };
+            s.saved[k] = .{ .arr = s.arr };
+            s.saved[k].setName(nm);
+            s.n_saved += 1;
+            beginRename(s, k);
+        },
+        .arr_ren => beginRename(s, i),
+        .arr_del => {
+            s.ren = null;
+            for (i..s.n_saved - 1) |k| s.saved[k] = s.saved[k + 1];
+            s.n_saved -= 1;
+        },
+        .divide => {
+            if (clicks >= 2) {
+                const d: lay.Arr = .{};
+                switch (i) {
+                    0...5 => {
+                        const r0 = i / 3 * 3;
+                        s.arr.cols[r0..][0..3].* = d.cols[r0..][0..3].*;
+                    },
+                    6 => s.arr.rows = d.rows,
+                    7 => s.arr.macros = d.macros,
+                    else => s.arr.inspector = d.inspector,
+                }
+                return;
+            }
+            s.drag = .{ .divide = .{ .i = @intCast(i), .x0 = x, .y0 = y } };
+            v.drag = .station_drag;
+        },
+        .grab => {
+            s.drag = .{ .section = .{ .sec = @intCast(i), .x0 = x, .y0 = y } };
+            v.drag = .station_drag;
+        },
+        .canvas => {
+            s.drag = .{ .pan = .{ .x0 = x, .y0 = y, .p0 = s.pv[host].pan } };
+            v.drag = .station_drag;
+        },
+        .body, .mod => {
+            patch.select(s, i);
+            if (h == .mod) {
+                s.drag = .{ .module = .{ .m = @intCast(i), .x0 = x, .y0 = y } };
+                v.drag = .station_drag;
+            }
+        },
+        .mod_del => patch.remove(v, p, i, key),
+        .jack => {
+            s.drag = .{ .route = .{ .o = @intCast(i), .x0 = x, .y0 = y } };
+            v.drag = .station_drag;
+        },
+        .unroute => set(v, S.at(s.scene, s_.mix + 4 * (i / 2) + 3), if (i % 2 == 0) 2 else 0, key),
+        .add_to => s.add_to = @intCast(i),
+        .add_row => {
+            s.pop = .none;
+            patch.add(v, p, i, key);
+        },
+        .pad => {
+            s.drag = .{ .pad = (nd orelse return).rect };
+            v.drag = .station_drag;
+            playing.dragPad(v, s.drag.pad, x, y);
+        },
+        .pad_axis => s.arr.xy[i] = (s.arr.xy[i] + 1) % S.n_macros,
     }
+}
+/// Attack, decay and sustain, release: the points of an envelope's picture.
+const env_params = [_]usize{ 0, 2, 5, 5 };
+
+fn beginRename(s: *State, i: usize) void {
+    s.ren = .{ .i = @intCast(i) };
+    const nm = s.saved[i].nameOf();
+    @memcpy(s.ren.?.buf[0..nm.len], nm);
+    s.ren.?.len = @intCast(nm.len);
+}
+fn endRename(s: *State) void {
+    const r = s.ren orelse return;
+    if (r.len > 0 and r.i < s.n_saved) s.saved[r.i].setName(r.buf[0..r.len]);
+    s.ren = null;
+}
+pub fn renameKey(v: *View, key: T.Key, mods: T.Mods) void {
+    const r = &v.station.ren.?;
+    switch (key) {
+        .escape => v.station.ren = null,
+        .enter, .tab => endRename(&v.station),
+        .backspace, .delete => if (mods.cmd or mods.alt) {
+            r.len = 0;
+        } else if (r.len > 0) {
+            r.len -= 1;
+            while (r.len > 0 and (r.buf[r.len] & 0xc0) == 0x80) r.len -= 1;
+        },
+        else => {},
+    }
+}
+pub fn renameText(v: *View, x: []const u8) void {
+    const r = &v.station.ren.?;
+    for (x) |ch| if (ch < 0x20 or ch == 0x7f) return;
+    if (r.len + x.len > r.buf.len) return;
+    @memcpy(r.buf[r.len..][0..x.len], x);
+    r.len += @intCast(x.len);
 }
 fn hostOf(s: *const State, target: anytype, r: Rect) u8 {
     for (0..2) |k| if (s.rec_dev[k] == target.dev) for (s.rec[k][0..s.n_rec[k]]) |q| {
@@ -1443,11 +1777,29 @@ pub fn pointerDrag(v: *View, x: f32, y: f32, fine: bool) void {
         },
         .env_pt => |d| {
             const b = S.at(s.scene, if (s.env == 0) s_.amp else s_.fenv);
-            const which = [_]usize{ 0, 2, 5 };
-            const i = b + which[d.which];
-            const dir: f32 = if (d.which == 2) -1 else 1; // the release point moves left for longer
+            const i = b + env_params[d.which % 4];
+            const dir: f32 = if (d.which % 4 == 2) -1 else 1; // the release point moves left for longer
             set(v, i, F.fromNorm(S.specs[i], std.math.clamp(d.v0 + dir * (x - d.x0) / 120 * k, 0, 1)), s.key);
-            if (d.which > 0) set(v, b + 4, std.math.clamp(d.w0 + (d.y0 - y) / 90 * k, 0, 1), s.key);
+            if (d.which % 4 > 0) set(v, b + 4, std.math.clamp(d.w0 + (d.y0 - y) / 90 * k, 0, 1), s.key);
+        },
+        inline .section, .module, .route => |*w| w.moved = w.moved or @abs(x - w.x0) + @abs(y - w.y0) > 4,
+        .pan => |d| {
+            const h: usize = if (s.full_at[0].contains(d.x0, d.y0) and s.rec_dev[0] != core.project.none) 0 else 1;
+            s.pv[h].pan = .{ d.p0[0] + d.x0 - x, d.p0[1] + d.y0 - y };
+        },
+        .pad => |r| playing.dragPad(v, r, x, y),
+        .divide => |*w| {
+            const i = w.i;
+            w.moved = w.moved or @abs(x - w.x0) + @abs(y - w.y0) > 3;
+            if (!w.moved) return; // a press alone, half of a double-click
+            const r = s.rows_at;
+            const f = s.full_at[0];
+            switch (i) {
+                0...5 => s.arr.moveCol(i, (x - r.x) / @max(1, r.w)),
+                6 => s.arr.rows = std.math.clamp((y - r.y) / @max(1, r.h), 0.2, 0.8),
+                7 => s.arr.macros = std.math.clamp(r.y + r.h + s.arr.macros + 5 - y, 60, 220),
+                else => s.arr.inspector = std.math.clamp((f.x + f.w - x) / @max(1, f.w), 0.18, 0.55),
+            }
         },
     }
     _ = p;
@@ -1462,9 +1814,192 @@ pub fn pointerUp(v: *View, x: f32, y: f32) void {
             if (connect(v, p, w.src, i, 0.25, s.key) != null) s.src = w.src;
         },
         .note => release(v),
+        .section => |w| if (w.moved) {
+            if (hitAt(v, .grab)) |o| s.arr.swap(w.sec, @intCast(o));
+        },
+        .module => |w| if (w.moved) patch.drop(v, w.m),
+        .route => |w| if (w.moved) patch.dropRoute(v, w.o),
         else => {},
     }
     s.drag = .none;
+}
+
+// ------------------------------------------------------------------ values (D193) and prefs (D195)
+
+/// A value control's entry in the shared value gestures, in the station's own words and units.
+pub fn valueOf(p: *const core.Project, dev: Id, i: usize) ?values.Val {
+    const f = deviceAt(p, dev) orelse return null;
+    if (i >= S.n) return null;
+    const pr = &f.dev.fx;
+    const addr: core.project.ParamAddr = .{ .owner = dev, .param = @intCast(i) };
+    if (S.dynOf(pr, i)) |d| if (d.kind == .off) return null;
+    const def = if (S.dynOf(pr, i)) |d| d.def else S.specs[i].def;
+    return .{ .x = normOf(pr, i), .def = std.math.clamp(F.toNorm(S.specs[i], def), 0, 1), .unit = .station, .name = S.nameOf(pr, i), .addr = addr };
+}
+/// The parameter behind a list, a switch or a cable handle.
+fn paramOfHit(p: *const core.Project, dev: Id, c: u32) ?usize {
+    const i: usize = c & 0xffff;
+    const f = deviceAt(p, dev) orelse return null;
+    return switch (hitOf(c)) {
+        .pick, .toggle => i,
+        .cable, .wire => S.routeDepth(i),
+        .dot => for (0..S.n_routes) |k| {
+            if (S.routeOf(&f.dev.fx, k)) |r| if (r.dst == i) break S.routeDepth(k);
+        } else null,
+        else => null,
+    };
+}
+pub fn valueOfHit(p: *const core.Project, dev: Id, c: u32) ?values.Val {
+    var x = valueOf(p, dev, paramOfHit(p, dev, c) orelse return null) orelse return null;
+    // a switch or a list is copied and pasted by name, but is not a number to reset (as everywhere:
+    // two quick clicks step twice)
+    if (hitOf(c) == .pick or hitOf(c) == .toggle) x.def = null;
+    return x;
+}
+pub fn setHit(v: *View, p: *const core.Project, dev: Id, c: u32, x: f32, key: u64) void {
+    const i = paramOfHit(p, dev, c) orelse return;
+    v.edit(.{ .set_fx_param = .{ .device = dev, .param = @intCast(i), .value = F.clampReal(S.specs[i], x) } }, key);
+}
+pub fn realOf(i: usize, u: f32) f32 {
+    return F.clampReal(S.specs[i], F.fromNorm(S.specs[i], u));
+}
+pub fn valueText(p: *const core.Project, a: core.project.ParamAddr, u: f32, buf: []u8) []const u8 {
+    const f = deviceAt(p, a.owner) orelse return "";
+    return S.text(&f.dev.fx, a.param, realOf(a.param, u), buf);
+}
+
+const Amount = struct { x: f64, unit: []const u8 };
+/// "1.20 kHz" -> 1200 Hz, "80 ms" -> 0.08 s; null = no number.
+fn amount(str: []const u8) ?Amount {
+    var b: [32]u8 = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    if (std.mem.startsWith(u8, str, "\u{2212}")) {
+        b[0] = '-';
+        n = 1;
+        i = 3;
+    }
+    while (i < str.len and n < b.len) : (i += 1) {
+        const ch = str[i];
+        if (!(std.ascii.isDigit(ch) or ch == '.' or ch == ',' or (n == 0 and (ch == '-' or ch == '+')))) break;
+        if (ch == '+') continue;
+        b[n] = if (ch == ',') '.' else ch;
+        n += 1;
+    }
+    const x = std.fmt.parseFloat(f64, b[0..n]) catch return null;
+    if (!std.math.isFinite(x)) return null;
+    const u = std.mem.trim(u8, str[i..], " \t");
+    const eq = std.ascii.eqlIgnoreCase;
+    if (eq(u, "kHz") or eq(u, "k")) return .{ .x = x * 1000, .unit = "Hz" };
+    if (eq(u, "ms")) return .{ .x = x / 1000, .unit = "s" };
+    return .{ .x = x, .unit = u };
+}
+/// What a typed or pasted text means for parameter `a`, 0..1. A name picks a choice or a note length;
+/// a bare number has the unit the value shows now.
+pub fn parseValue(p: *const core.Project, a: core.project.ParamAddr, str: []const u8) values.Parsed {
+    const f = deviceAt(p, a.owner) orelse return .not_a_number;
+    const pr = &f.dev.fx;
+    const i: usize = a.param;
+    var b: [64]u8 = undefined;
+    const names = S.choicesOf(pr, i);
+    for (names, 0..) |nm, k| if (nm.len > 0 and std.ascii.eqlIgnoreCase(nm, str)) {
+        const lo: f32 = if (S.dynOf(pr, i) != null or i >= S.n_engine) 0 else S.rows[i].min;
+        const x: f32 = if (S.dynOf(pr, i)) |d| @as(f32, @floatFromInt(k)) / @max(1, d.max - d.min) else @as(f32, @floatFromInt(k)) + lo;
+        return .{ .ok = F.toNorm(S.specs[i], x) };
+    };
+    // steps fine enough to meet every note length and whole number once
+    const steps = 2000;
+    const at = struct {
+        fn at(q: *const Params, j: usize, u: f32, bf: []u8) []const u8 {
+            return S.text(q, j, realOf(j, u), bf);
+        }
+    }.at;
+    if (S.isSynced(pr, i) or isSwitch(pr, i)) {
+        for (0..steps + 1) |k| {
+            const u = @as(f32, @floatFromInt(k)) / steps;
+            if (std.ascii.eqlIgnoreCase(at(pr, i, u, &b), str)) return .{ .ok = u };
+        }
+        return .not_a_number;
+    }
+    if (names.len > 0) return .not_a_number;
+    var want = amount(str) orelse {
+        const low = at(pr, i, 0, &b); // "−∞ dB"
+        return if (std.mem.eql(u8, low, str) or (std.mem.startsWith(u8, low, "\u{2212}\u{221e}") and std.ascii.startsWithIgnoreCase(str, "-inf"))) .{ .ok = 0 } else .not_a_number;
+    };
+    var sb: [64]u8 = undefined; // its own: the unit is read from it below
+    const shown = at(pr, i, normOf(pr, i), &sb);
+    if (want.unit.len == 0) if (amount(shown)) |now| {
+        want.unit = if (std.mem.endsWith(u8, shown, "ms")) "s" else now.unit;
+        if (std.mem.endsWith(u8, shown, "ms")) want.x /= 1000;
+        if (std.mem.endsWith(u8, shown, "kHz") and want.x < 20) want.x *= 1000;
+    };
+    // the shown value rises (or falls) with u: find the closest step, then halve
+    var best: f32 = -1;
+    var last: f32 = -1;
+    var err: f64 = std.math.inf(f64);
+    var fits = false;
+    for (0..steps + 1) |k| {
+        const u = @as(f32, @floatFromInt(k)) / steps;
+        const y = amount(at(pr, i, u, &b)) orelse continue;
+        if (y.unit.len > 0 and want.unit.len > 0 and !std.ascii.eqlIgnoreCase(y.unit, want.unit)) continue;
+        fits = true;
+        if (@abs(y.x - want.x) < err) {
+            err = @abs(y.x - want.x);
+            best = u;
+            last = u;
+        } else if (@abs(y.x - want.x) == err) last = u;
+    }
+    if (!fits) return .wrong_unit;
+    best = (best + last) / 2; // the text is rounded: the middle of all that read the same
+    var d: f32 = 0.5 / @as(f32, steps);
+    while (d > 1e-6) : (d /= 2) for ([_]f32{ best - d, best + d }) |u| {
+        if (u < 0 or u > 1) continue;
+        const y = amount(at(pr, i, u, &b)) orelse continue;
+        if (@abs(y.x - want.x) < err) {
+            err = @abs(y.x - want.x);
+            best = u;
+        }
+    };
+    return .{ .ok = best };
+}
+
+pub fn hashPrefs(v: *const View, h: *std.hash.Wyhash) void {
+    const s = &v.station;
+    h.update(std.mem.asBytes(&s.arr));
+    h.update(&.{ @intFromEnum(s.rack_design), s.n_saved });
+    h.update(&at8(s));
+    for (s.saved[0..s.n_saved]) |*x| {
+        h.update(x.nameOf());
+        h.update(std.mem.asBytes(&x.arr));
+    }
+}
+fn at8(s: *const State) [8]u8 {
+    return .{ s.scene, s.osc, s.flt, s.env, s.lfo, s.slot, s.first, if (s.big) |b| @intFromEnum(b) else 255 };
+}
+pub fn writePrefs(v: *const View, a: std.mem.Allocator) !lay.Prefs {
+    const s = &v.station;
+    const out = try a.alloc(lay.Prefs.One, s.n_saved);
+    for (out, s.saved[0..s.n_saved]) |*o, *x| o.* = try lay.toOne(a, x.nameOf(), &x.arr);
+    return .{ .now = try lay.toOne(a, "", &s.arr), .rack = @intFromEnum(s.rack_design), .at = at8(s), .saved = out };
+}
+pub fn readPrefs(v: *View, q: *const lay.Prefs) void {
+    const s = &v.station;
+    s.arr = lay.fromOne(&q.now);
+    s.rack_design = @enumFromInt(@min(q.rack, lay.design_names.len - 1));
+    s.scene = @min(q.at[0], 1);
+    s.osc = @min(q.at[1], 2);
+    s.flt = @min(q.at[2], 2);
+    s.env = @min(q.at[3], 1);
+    s.lfo = @min(q.at[4], S.n_lfos - 1);
+    s.slot = @min(q.at[5], S.n_fx - 1);
+    s.first = @min(q.at[6], n_sections - 1);
+    s.big = if (q.at[7] < n_sections) @enumFromInt(q.at[7]) else null;
+    s.n_saved = 0;
+    for (q.saved[0..@min(q.saved.len, lay.max_saved)]) |*o| {
+        s.saved[s.n_saved] = .{ .arr = lay.fromOne(o) };
+        s.saved[s.n_saved].setName(if (o.name.len > 0) o.name else "My layout");
+        s.n_saved += 1;
+    }
 }
 
 // ------------------------------------------------------------------ MCP tree (D13)
@@ -1480,11 +2015,13 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var vb: [512]u8 = undefined;
     var nb: [96]u8 = undefined;
     var tb: [64]u8 = undefined;
-    const pre = if (host == 0) "station" else "station_rack";
+    const pre0 = if (host == 0) "station" else "station_rack";
     var cables: usize = 0;
     for (0..S.n_routes) |k| cables += @intFromBool(S.routeOf(pr, k) != null);
     for (s.rec[host][0..s.n_rec[host]]) |r| {
         const i = r.code & 0xffff;
+        var pb: [32]u8 = undefined; // a control on the patch canvas may show in its editor too
+        const pre = if (r.canvas) try P(&pb, "{s}.canvas", .{pre0}) else pre0;
         if (r.param) {
             const sp = S.specs[r.code];
             try View.put(w, first, filter, .{ .id = try P(&ib, "{s}.param.{d}", .{ pre, r.code }), .parent = parent, .role = "slider", .name = S.label(pr, r.code, &nb), .rect = r.r, .visible = true, .value = try P(&vb, "{{\"current\":{d:.4},\"real\":{d:.4},\"min\":{d},\"max\":{d},\"display\":\"{s}\"}}", .{ normOf(pr, r.code), pr[r.code], sp.min, sp.max, S.text(pr, r.code, pr[r.code], &tb) }), .actions = "[\"click\",\"drag\",\"scroll\",\"double_click\"]" });
@@ -1497,7 +2034,13 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             .sect, .big => section_names[i],
             .src => S.sources[i].name,
             .dot => try P(&nb, "Cable depth of {s}", .{S.label(pr, i, &tb)}),
-            .cable, .cable_del => S.label(pr, S.routeDepth(i), &nb),
+            .design => lay.design_names[i],
+            .arrs => "Panel layouts",
+            .arr_row, .arr_ren, .arr_del => s.saved[@min(i, lay.max_saved - 1)].nameOf(),
+            .grab => section_names[i],
+            .mod, .mod_del, .body => patch.title(pr, i),
+            .add_row => patch.addName(i),
+            .cable, .cable_del, .wire => S.label(pr, S.routeDepth(i), &nb),
             .preset => "Presets",
             .preset_row => S.presets.all[i].name,
             .preset_cat => std.meta.tags(S.presets.Cat)[i].label(),
@@ -1507,12 +2050,12 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         const val: []const u8 = switch (h) {
             .pick => try P(&vb, "{{\"display\":\"{s}\"}}", .{S.text(pr, i, pr[i], &tb)}),
             .toggle => if (pr[i] >= 0.5) "{\"on\":true}" else "{\"on\":false}",
-            .cable => try P(&vb, "{{\"depth\":{d:.3}}}", .{pr[S.routeDepth(i)]}),
-            .preset => try P(&vb, "{{\"preset\":\"{s}\",\"cables\":{d},\"device\":{d},\"live\":{},\"armed\":\"{s}\"}}", .{ if (presetNow(pr)) |k| S.presets.all[k].name else "", cables, f.dev.id, s.live, S.sources[s.src].name }),
+            .cable, .wire => try P(&vb, "{{\"depth\":{d:.3}}}", .{pr[S.routeDepth(i)]}),
+            .preset => try P(&vb, "{{\"preset\":\"{s}\",\"cables\":{d},\"device\":{d},\"live\":{},\"armed\":\"{s}\",\"design\":\"{t}\",\"layout\":\"{s}\"}}", .{ if (presetNow(pr)) |k| S.presets.all[k].name else "", cables, f.dev.id, s.live, S.sources[s.src].name, s.designIn(host), arrName(s) }),
             else => "",
         };
         try View.put(w, first, filter, .{ .id = try P(&ib, "{s}.{s}.{d}", .{ pre, @tagName(h), i }), .parent = parent, .role = "button", .name = name, .rect = r.r, .visible = true, .value = val, .actions = switch (h) {
-            .src, .dot, .cable, .flt_xy, .env_pt => "[\"click\",\"drag\"]",
+            .src, .dot, .cable, .wire, .flt_xy, .env_pt, .divide, .grab, .mod, .jack, .canvas, .pad => "[\"click\",\"drag\"]",
             else => "[\"click\"]",
         } });
     }

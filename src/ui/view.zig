@@ -1893,6 +1893,7 @@ pub const View = struct {
                 if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").keyDown(v, e.key); // D117 browser search
                 if ((e.key == .delete or e.key == .backspace) and !e.mods.cmd and live_ui.deleteSelected(v, p)) return; // D117 selected locator
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
+                if (v.station.ren != null) return station.renameKey(v, e.key, e.mods); // D195 a saved arrangement
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
                     const was = v.pal.open;
@@ -1920,6 +1921,7 @@ pub const View = struct {
                 if (live_ui.editing(v)) return live_ui.text(v, e.text);
                 if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").text(v, e.text);
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
+                if (v.station.ren != null) return station.renameText(v, e.text);
                 if (v.dialog == .collab and !v.presence.sharing) return presence.joinText(v, e.text);
                 if (v.dialog == .chat) return collab_ui.text(v, e.text);
                 if (devtools.hasFocus(v)) return devtools.text(v, e.text);
@@ -2557,6 +2559,7 @@ pub const View = struct {
             else => {},
         }
         if (editors.mixerWheel(v, x, y, dx, dy, mods)) return;
+        if (station.scrolled(v, x, y, dx, dy, mods)) return; // D194 the patch view pans
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (clip_view.scrolled(v, p, x, y, dx, dy, mods)) return; // the sample editor's own zoom / scroll
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;

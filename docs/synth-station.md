@@ -35,19 +35,58 @@ setting in the project, and is silent. The web build has no engine either.
 ## The panel
 
 The panel is in the device rack, and as an area of its own: set any area's editor to **Synth
-Station** (maximise it for the full screen). Given room it shows every section; low, it shows as
-many as fit, with tabs for the rest.
+Station** (maximise it for the full screen). Three designs show the same sound, one click apart at
+the top; switching never changes a parameter. Each works in any look, and the rack and the area each
+remember their own.
+
+| Design | For |
+|---|---|
+| **Page** | Everything at once, in sections you can resize and rearrange. In the low rack it shows as many as fit, with tabs for the rest |
+| **Patch** | The sound as boxes and cables: what plays into what, and what moves what. The chosen box opens in full at the side |
+| **Play** | Sounds, a pad over two macros, eight large macros with what they move, the main tone controls, a big keyboard |
+
+### In every design
 
 | Do | How |
 |---|---|
-| Change a value | Drag a knob (Shift = fine), scroll, double-click = default, ⌘-click = automation lane |
-| See all of a section | The corner button on its title; again to go back |
-| Make a cable | Drag a source chip (LFO 1, Amp Env, Velocity, M1 …) onto a knob |
-| Set a cable's depth | Drag the dot at the knob, or the row in Modulation. Double-click the dot removes it |
-| See where a source goes | Click its chip: every knob it can move shows a dot, filled where a cable is |
-| Shape the filter | Drag in its display: left/right cutoff, up/down resonance |
-| Shape an envelope | Drag its points |
+| Change a value | Drag a knob (Shift = fine), scroll, ⌘-click = automation lane |
+| Reset, copy, paste, type | Double-click; ⌘C and ⌘V over the control; Return or a digit, then for example `1.2 kHz`, `250 ms`, `-6 dB` |
+| Set a cable's depth | Drag the dot at the knob, or the row in Modulation; it can be typed too. Double-click the dot removes the cable |
+| Shape the filter, an envelope | Drag in its display |
 | Try presets | The name at the top; pick a category, press a sound to load it and hold to hear it. A round of browsing is one undo step |
+
+### Page
+
+| Do | How |
+|---|---|
+| See all of a section | The corner button on its title; again to go back |
+| Resize | Drag the gap between sections; double-click it to put it back |
+| Rearrange | Drag a section's title onto another: they swap |
+| Make a cable | Drag a source chip (LFO 1, Amp Env, Velocity, M1 …) onto a knob |
+| See where a source goes | Click its chip: every knob it can move shows a dot, filled where a cable is |
+
+### Patch
+
+Only what is on is shown; the places follow the signal, so there is nothing to tidy up.
+
+| Do | How |
+|---|---|
+| Add a module | **+ Add module**, or **+ Effect** where the effect should go |
+| Remove one | The × on its title |
+| Move an effect | Drag its title onto another effect, or onto **+ Effect** of another chain. The rest close up; its cables follow |
+| Modulate | Drag a blue plug onto any control. The number on the cable is its depth: drag it up or down, double-click to unplug |
+| Choose an oscillator's filter | Drag its orange plug onto a filter or Voice; × on a cable takes that end off |
+
+An effect that has automation, or that a 3DAW modulator moves, stays where it is: those point at the
+slot, and would otherwise move something else.
+
+### Your own layouts
+
+The list beside the designs saves the design, sizes and places under a name (up to 8). It never holds
+the sound. Layouts, the chosen scene and the tabs belong to you, not to the project, and are kept
+between sessions.
+
+### What the pictures mean
 
 The ring outside a knob is the cables' depth, the bright dot on it the value right now. The filter
 display shows the ideal curve of the filter type over the live spectrum; it is a picture of the
@@ -68,7 +107,8 @@ of range or a sound that does not end. None of the engine's factory content is i
 | Wavetables, presets | `src/core/station_waves.zig`, `station_presets.zig` |
 | C ABI around the engine, patches, fetch script | `src/synth/` |
 | Device: engine lifecycle, notes, live readout | `src/engine/station.zig` |
-| Panel | `src/ui/station_ui.zig` |
+| Panel, page design | `src/ui/station_ui.zig` |
+| Patch and Play designs, saved layouts | `src/ui/station_patch.zig`, `station_play.zig`, `station_layout.zig` |
 | Tests | `src/engine/station_tests.zig`, `src/ui/station_test.zig`, `scripts/usertest_synth_station.py` |
 
 - Parameter indices are saved in projects: only ever append.
