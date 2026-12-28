@@ -696,15 +696,11 @@ fn mixLower(v: *View, e: *draw.Emitter, tr: *const core.Track, col: Rect, skinne
     return .{ .meter = .{ .x = col.x + col.w / 2 + 2, .y = y, .w = 10, .h = fh } };
 }
 
-pub fn mixPointerDown(v: *View, p: *const core.Project, target: vw.Target, y: f32, clicks: u8) bool {
+pub fn mixPointerDown(v: *View, p: *const core.Project, target: vw.Target, y: f32) bool {
     switch (target) {
         .mix_fader => |id| {
             const ti = p.trackIndex(id) orelse return true;
             v.sel_track = id;
-            if (clicks >= 2) {
-                v.edit(.{ .set_track_gain = .{ .track = id, .db = 0 } }, 0);
-                return true;
-            }
             const n = v.findNode(target) orelse return true;
             v.drag = .{ .mix_fader = .{ .track = id, .y0 = y, .db0 = @max(vw.gain_min, p.tracks.items[ti].gain_db), .h = n.rect.h } };
         },
@@ -721,10 +717,6 @@ pub fn mixPointerDown(v: *View, p: *const core.Project, target: vw.Target, y: f3
             v.edit(.{ .set_track_xfade = .{ .track = a.track, .side = if (cur == a.side) .none else a.side } }, 0);
         },
         .mix_crossfader => {
-            if (clicks >= 2) {
-                v.edit(.{ .set_crossfader = .{ .value = 0 } }, 0);
-                return true;
-            }
             const n = v.findNode(target) orelse return true;
             v.drag = .{ .crossfader = .{ .x0 = v.pointer[0], .v0 = p.crossfader, .w = @max(1, n.rect.w - 6) } };
         },

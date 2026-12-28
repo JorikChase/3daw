@@ -423,6 +423,24 @@ pub fn transients(v: *const View, p: *const core.Project, c: *const core.Clip) [
 
 // ------------------------------------------------------------------ helpers
 
+/// D193: the shown clip's segment tempo (null: Warp is off).
+pub fn segmentBpm(v: *const View, p: *const core.Project) ?f64 {
+    const X = ctxOf(@constCast(v), p) orelse return null;
+    return segBpm(p, X.m);
+}
+
+/// Live: the segment's tempo; the markers' beat positions scale around the first.
+pub fn setSegmentBpm(v: *View, p: *const core.Project, bpm: f64, key: u64) void {
+    const X = ctxOf(v, p) orelse return;
+    const m = X.m;
+    const old = segBpm(p, m) orelse return;
+    const a = m.ms[0];
+    for (m.ms[1..]) |mk| {
+        const nt: Tick = a.tick + @as(Tick, @intFromFloat(@round(@as(f64, @floatFromInt(mk.tick - a.tick)) * bpm / old)));
+        v.edit(.{ .move_warp_marker = .{ .marker = mk.id, .frame = mk.frame, .tick = @max(a.tick + 1, nt) } }, key);
+    }
+}
+
 fn segBpm(p: *const core.Project, m: Map) ?f64 {
     if (!m.warped) return null;
     const a = m.ms[0];
@@ -613,7 +631,7 @@ fn valueBar(v: *View, id: []const u8, tag: vw.Target, name: []const u8, u: f32, 
         .custom = wg.drawBar,
         .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = std.math.clamp(u, 0, 1), .color = if (enabled) null else t.text_dim }),
     });
-    k.text(disp, .{ .face = .micro, .color = if (enabled) t.text_dim else tk.withAlpha(t.text_dim, 120) });
+    k.textOpts(disp, .{ .face = .micro, .color = if (enabled) t.text_dim else tk.withAlpha(t.text_dim, 120) }, .{ .value_of = tag });
 }
 
 fn button(v: *View, id: []const u8, tag: ?vw.Target, name: []const u8, label: []const u8, on: bool, w: f32, role: []const u8) void {
@@ -670,7 +688,7 @@ fn clipBox(v: *View, p: *const core.Project, cr: ClipRef, bid: []const u8) void 
         defer rowEnd(v);
         button(v, k.fmt("clip_view.{s}_down", .{idn}), .{ .clip_loop_step = .{ .clip = c.id, .what = @intCast(w), .delta = -1 } }, k.fmt("{s} earlier", .{nm}), "-", false, 14, "button");
         k.box(.{ .w = .fixed, .wv = 40, .main = .center, .cross = .center });
-        k.text(k.fmt("{d:.2}", .{@as(f64, @floatFromInt(val)) / @as(f64, @floatFromInt(lv.beat)) + 1}), .{ .face = .xs_medium, .color = t.text_primary });
+        k.textOpts(k.fmt("{d:.2}", .{@as(f64, @floatFromInt(val)) / @as(f64, @floatFromInt(lv.beat)) + 1}), .{ .face = .xs_medium, .color = t.text_primary }, .{ .value_of = .{ .clip_loop_step = .{ .clip = c.id, .what = @intCast(w), .delta = 0 } } });
         k.end();
         button(v, k.fmt("clip_view.{s}_up", .{idn}), .{ .clip_loop_step = .{ .clip = c.id, .what = @intCast(w), .delta = 1 } }, k.fmt("{s} later", .{nm}), "+", false, 14, "button");
     }
@@ -760,9 +778,9 @@ fn sampleBox(v: *View, p: *const core.Project, cr: ClipRef, m: Map, bid: []const
         defer rowEnd(v);
         const live = @import("live_hdr_ui.zig");
         var lb: [32]u8 = undefined;
-        const label = k.fmt("{s}", .{live.gainLabel(v, c.id, c.gain_db, &lb)});
+        const label = k.fmt("{s}", .{live.gainLabel(c.gain_db, &lb)});
         const u = (c.gain_db - live.gain_min) / (live.gain_max - live.gain_min);
-        const typing = if (v.lh.gain_edit) |g| g.clip == c.id else false;
+        const typing = vw.values.isEditing(v, .{ .clip_gain_bar = c.id });
         wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_down", .tag = .{ .clip_gain_step = .{ .clip = c.id, .delta = -1 } }, .role = "button", .name = "Clip gain down", .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "-", false, t.accent);
         wg.sliderLeaf(k, LK.Opts{ .id = "clip_bar.gain", .tag = .{ .clip_gain_bar = c.id }, .role = "slider", .name = "Clip gain", .value = k.fmt("{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"editing\":{}}}", .{ c.gain_db, live.gain_min, live.gain_max, typing }), .actions = "[\"drag\",\"click\",\"double_click\",\"type\"]", .w = .grow, .h = .fixed, .hv = 16 }, t, u, label, if (typing) tk.withAlpha(t.accent, 70) else tk.withAlpha(t.text_dim, 200));
         wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_up", .tag = .{ .clip_gain_step = .{ .clip = c.id, .delta = 1 } }, .role = "button", .name = "Clip gain up", .value = k.fmt("{{\"gain_db\":{d:.2}}}", .{c.gain_db}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "+", false, t.accent);
@@ -1164,15 +1182,12 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             v.drag = .{ .cv = .{ .part = .seg_bpm, .id = c.id, .x0 = x, .y0 = y, .v0 = bpm, .key = v.dragKey(0xC5, c.id) } };
         },
         .transpose => {
-            if (clicks >= 2) return setPitch(v, c, 0, c.warp.detune, 0);
             v.drag = .{ .cv = .{ .part = .transpose, .id = c.id, .x0 = x, .y0 = y, .v0 = @floatFromInt(c.warp.transpose), .key = v.dragKey(0xC6, c.id) } };
         },
         .tenv => {
-            if (clicks >= 2) return setEnv(v, c, 100, 0);
             v.drag = .{ .cv = .{ .part = .tenv, .id = c.id, .x0 = x, .y0 = y, .v0 = c.warp.transient_env, .key = v.dragKey(0xCD, c.id) } };
         },
         .detune => {
-            if (clicks >= 2) return setPitch(v, c, c.warp.transpose, 0, 0);
             v.drag = .{ .cv = .{ .part = .detune, .id = c.id, .x0 = x, .y0 = y, .v0 = c.warp.detune, .key = v.dragKey(0xC7, c.id) } };
         },
         .reverse => {

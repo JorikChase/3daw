@@ -280,7 +280,7 @@ test "D123: the bubble slider changes only the drawing: clip gain drag, fine dra
     try testing.expect(classic.g[0] != 0 and classic.g[1] != classic.g[0] and classic.g[2] == 0);
 }
 
-test "gain/pan drags coalesce and stay in range; double-click types a value, Delete resets (D154 H.52); delete removes the clip" {
+test "gain/pan drags coalesce and stay in range; double-click resets (D193); delete removes the clip" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 2);
     defer f.deinit();
@@ -299,7 +299,6 @@ test "gain/pan drags coalesce and stay in range; double-click types a value, Del
     try f.ev(.{ .pointer_up = .{ .x = pn[0] - 500, .y = pn[1] } });
     try f.ev(.{ .pointer_down = .{ .x = g[0], .y = g[1], .clicks = 2 } });
     try f.ev(.{ .pointer_up = .{ .x = g[0], .y = g[1] } });
-    try f.ev(.{ .key = .{ .key = .delete } }); // nothing typed: the default (0 dB)
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(@as(f32, -1), f.p.tracks.items[0].pan);
     try testing.expectEqual(@as(f32, 0), f.p.tracks.items[0].gain_db);
@@ -759,7 +758,7 @@ test "plugin panel: sandbox toggle, open editor, param drag gestures, paging, tr
     };
     try testing.expectEqual(@as(usize, 3), n);
     try testing.expectEqualSlices(T.Gesture, &.{ .begin, .change, .end }, &gestures);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), r[r.len - 1].plugin_param.value, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), r[r.len - 1].plugin_param.value, 0.01); // from 0.5, +a quarter of the bar (D193)
     // 80 params do not fit: scroll pages them; the tree has all of them
     try f.ev(.{ .scroll = .{ .x = b.x, .y = b.y, .dx = 0, .dy = 3 } });
     gpa.free(try f.frame(.{}));
@@ -1581,10 +1580,10 @@ test "M3: modulator strip: add kinds, LFO editor, macro, source; drag handle ont
     gpa.free(r1);
     try testing.expectEqual(@as(u8, 3), f.p.tracks.items[0].modulators.items[0].shape.n);
     try testing.expect(f.p.tracks.items[0].modulators.items[0].shape.rate != (core.project.Shape{}).rate);
-    // macro click sets, env source cycles to the other track
+    // macro: a drag adjusts (D193: a press alone changes nothing), env source cycles to the other track
     const mr = f.v.findNode(.{ .mod_macro = mac }).?.rect;
-    try f.ev(.{ .pointer_down = .{ .x = mr.x + mr.w * 0.8, .y = mr.y + 4 } });
-    try f.ev(.{ .pointer_up = .{ .x = mr.x + mr.w * 0.8, .y = mr.y + 4 } });
+    try f.ev(.{ .pointer_down = .{ .x = mr.x + mr.w * 0.1, .y = mr.y + 4 } });
+    try f.ev(.{ .pointer_up = .{ .x = mr.x + mr.w * 0.9, .y = mr.y + 4 } });
     try f.click(.{ .mod_source = env }, .{});
     gpa.free(try f.frame(.{}));
     try testing.expectApproxEqAbs(@as(f32, 0.8), f.p.tracks.items[0].modulators.items[1].value, 0.02);

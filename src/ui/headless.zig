@@ -45,6 +45,7 @@ test {
     _ = @import("click_fixes_test.zig"); // click-through fixes, D188–D190
     _ = @import("edit_menu_ui.zig"); // D177 J2 Edit menu
     _ = @import("live_workflow_test.zig");
+    _ = @import("values_test.zig");
     _ = @import("clip_view_test.zig"); // Clip View: boxes + sample editor
     _ = @import("clip_view_midi_test.zig"); // MIDI Clip View: boxes + the embedded piano roll
     _ = @import("live_layout_test.zig");

@@ -191,7 +191,7 @@ pub fn pendingShape(v: *const View, target: Id, model: Shape) Shape {
     return s;
 }
 
-fn setShape(v: *View, target: Id, s: Shape, coalesce: u64) void {
+pub fn setShape(v: *View, target: Id, s: Shape, coalesce: u64) void {
     if (!s.valid()) return;
     if (v.project) |p| if (p.findModulator(target) != null) return v.edit(.{ .set_modulator_shape = .{ .modulator = target, .shape = s } }, coalesce);
     v.edit(.{ .set_shape = .{ .target = target, .shape = s } }, coalesce);
@@ -510,7 +510,6 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const ss = core.project.moduleSpecs(s.target);
             if (sp.param >= ss.len) return;
             const spec = ss[sp.param];
-            if (clicks >= 2) return v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = spec.def } }, 0);
             switch (spec.scale) {
                 .toggle => return v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = if (s.p[sp.param] >= 0.5) 0 else 1 } }, 0),
                 .choice => {
@@ -520,9 +519,8 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
                 else => {},
             }
             const r = nodeRect(v, target) orelse return;
-            const u = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
+            const u = core.fx.toNorm(spec, s.p[sp.param]); // D193: a press never changes a value
             const key = v.dragKey(13, sp.target ^ (@as(u64, sp.param) << 48));
-            v.edit(.{ .set_shaper_param = .{ .target = sp.target, .param = sp.param, .value = core.fx.fromNorm(spec, u) } }, key);
             v.drag = .{ .shaper_param = .{ .target = sp.target, .param = sp.param, .x0 = x, .v0 = u, .w = r.w, .key = key } };
         },
         .shaper_add => |dev| v.shaper_menu = if (v.shaper_menu != null and v.shaper_menu.? == dev) null else dev,
