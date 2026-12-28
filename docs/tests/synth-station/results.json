@@ -44,9 +44,21 @@
   },
   {
    "step": "play",
+   "id": "preview.ended",
+   "pass": true,
+   "detail": "{'kind': 'station', 'available': True, 'level': 6.512123945867643e-06, 'voices': 0, 'last_key': 72}"
+  },
+  {
+   "step": "play",
    "id": "sounds",
-   "pass": false,
-   "detail": "{'kind': 'station', 'available': True, 'level': 0.2564098834991455, 'voices': 1, 'last_key': 72}"
+   "pass": true,
+   "detail": "{'kind': 'station', 'available': True, 'level': 0.14987127482891083, 'voices': 1, 'last_key': 64}"
+  },
+  {
+   "step": "play",
+   "id": "clip.keys",
+   "pass": true,
+   "detail": "{'kind': 'station', 'available': True, 'level': 0.14987127482891083, 'voices': 1, 'last_key': 64}"
   },
   {
    "step": "harness",
