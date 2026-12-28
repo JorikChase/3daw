@@ -43,6 +43,9 @@ pub const State = struct {
     picker: ?Id = null,
     picker_x: f32 = 0,
     picker_y: f32 = 0,
+    picker_scroll: f32 = 0,
+    /// D192: the choice gets a tool row (rows_auto.zig), else a lane in the "A" view.
+    picker_rows: bool = false,
     /// Draw stroke / group move scratch (per drag).
     stroke: std.ArrayList(AT.NewAutoPoint) = .empty,
     group: std.ArrayList(AT.AutoEdit) = .empty,
@@ -59,7 +62,7 @@ pub const State = struct {
 
 pub const Pick = struct { addr: M.ParamAddr, label: [48]u8 = undefined, len: u8 = 0, header: bool = false };
 
-fn put(out: []Pick, n: *usize, addr: M.ParamAddr, label: []const u8, header: bool) void {
+pub fn put(out: []Pick, n: *usize, addr: M.ParamAddr, label: []const u8, header: bool) void {
     if (n.* == out.len) return;
     var p = Pick{ .addr = addr, .header = header };
     p.len = @intCast(@min(label.len, p.label.len));
@@ -102,17 +105,37 @@ pub fn params(v: *const View, p: *const core.Project, track: Id, out: []Pick) []
             else => if (M.fxKind(d.kind)) |fk| {
                 var sb: [96]u8 = undefined;
                 // the station has hundreds: the ones its sound uses now (any other: ⌘-click its knob)
-                if (fk == .station) for (core.station.specs, 0..) |sp, k| {
-                    if (sp.automatable and core.station.inUse(&d.fx, k)) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, core.station.label(&d.fx, k, &sb), false);
+                if (fk == .station) {
+                    for (core.station.specs, 0..) |sp, k| {
+                        if (sp.automatable and core.station.inUse(&d.fx, k)) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, core.station.label(&d.fx, k, &sb), false);
+                    }
                 } else for (core.fx.specs(fk), 0..) |sp, k| if (!sp.hidden) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, sp.name, false);
             },
         }
     }
-    return out[0..n];
+    // a device with nothing to offer needs no heading
+    var m: usize = 0;
+    for (0..n) |i| if (!out[i].header or (i + 1 < n and !out[i + 1].header)) {
+        out[m] = out[i];
+        m += 1;
+    };
+    return out[0..m];
 }
 
 pub const row_h: f32 = 18;
 pub const picker_w: f32 = 220;
+
+fn pickList(v: *const View, p: *const core.Project, track: Id, out: []Pick) []Pick {
+    return if (v.ae.picker_rows) vw.rows.autos.picks(v, p, track, out) else params(v, p, track, out);
+}
+
+/// The wheel over the open picker.
+pub fn scrollPicker(v: *View, p: *const core.Project, dy: f32) void {
+    var buf: [256]Pick = undefined;
+    const n = pickList(v, p, v.ae.picker orelse return, &buf).len;
+    const all = @as(f32, @floatFromInt(n)) * row_h + 8;
+    v.ae.picker_scroll = std.math.clamp(v.ae.picker_scroll - dy, 0, @max(0, all - pickerRect(v, n).h));
+}
 
 fn pickerRect(v: *const View, n: usize) Rect {
     const h = @min(@as(f32, @floatFromInt(n)) * row_h + 8, v.h - 40);
@@ -123,14 +146,15 @@ pub fn emitPicker(v: *View, e: *draw.Emitter, p: *const core.Project) void {
     const track = v.ae.picker orelse return;
     const t = &v.tok;
     var buf: [256]Pick = undefined;
-    const list = params(v, p, track, &buf);
+    const list = pickList(v, p, track, &buf);
     const full = Rect{ .w = v.w, .h = v.h };
     v.node(.ae_backdrop, full, full);
     const r = pickerRect(v, list.len);
     e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 110), t.radius_sm, full);
     e.rect(r, t.surface_raised, t.radius_sm, full);
     for (list, 0..) |*it, k| {
-        const y = r.y + 4 + @as(f32, @floatFromInt(k)) * row_h;
+        const y = r.y + 4 + @as(f32, @floatFromInt(k)) * row_h - @round(v.ae.picker_scroll);
+        if (y < r.y) continue;
         if (y + row_h > r.y + r.h) break;
         const ir = Rect{ .x = r.x + 2, .y = y, .w = r.w - 4, .h = row_h };
         if (it.header) {
@@ -267,8 +291,10 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         .ae_pick => |k| {
             const track = v.ae.picker orelse return true;
             var buf: [256]Pick = undefined;
-            const list = params(v, p, track, &buf);
-            if (k < list.len and !list[k].header and prm.laneFor(p, list[k].addr) == null)
+            const list = pickList(v, p, track, &buf);
+            if (v.ae.picker_rows) {
+                if (k < list.len and !list[k].header) vw.rows.autos.addRow(v, p, list[k].addr);
+            } else if (k < list.len and !list[k].header and prm.laneFor(p, list[k].addr) == null)
                 v.edit(.{ .add_auto_lane = .{ .track = track, .addr = list[k].addr } }, 0);
             v.ae.picker = null;
         },
@@ -278,6 +304,8 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             switch (k) {
                 0 => {
                     v.ae.picker = if (v.ae.picker != null and v.ae.picker.? == track) null else track;
+                    v.ae.picker_rows = false;
+                    v.ae.picker_scroll = 0;
                     v.ae.picker_x = x;
                     v.ae.picker_y = y + 12;
                 },
@@ -512,7 +540,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var xb: [96]u8 = undefined;
     const p = v.project orelse return;
     var pbuf: [256]Pick = undefined;
-    const plist = if (v.ae.picker) |tr| params(v, p, tr, &pbuf) else pbuf[0..0];
+    const plist = if (v.ae.picker) |tr| pickList(v, p, tr, &pbuf) else pbuf[0..0];
     for (v.nodes.items) |n| switch (n.target) {
         .ae_button => |id| {
             const k = id >> 24;

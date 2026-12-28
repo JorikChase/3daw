@@ -173,6 +173,8 @@ pub const Act = union(enum) {
     track_flatten,
     /// Live's track menu: Rename, Group Tracks, Ungroup Tracks, Delete (the selected tracks).
     track_rename,
+    /// D192: a tool row for one of its parameters.
+    track_param_row,
     track_group,
     track_ungroup,
     track_delete,
@@ -457,6 +459,7 @@ fn buildItems(v: *View) void {
                 // pills would overlap with four more (D170 upgrade pending, D172)
                 if (tr.role != .main and s.style == .list) {
                     _ = add(s, top, "Rename  ⌘R", .track_rename, null);
+                    _ = add(s, top, "Row for a parameter…  ⌥P", .track_param_row, null);
                     _ = add(s, top, "Group Tracks  ⌘G", .track_group, null);
                     if (tr.role == .group) _ = add(s, top, "Ungroup Tracks  ⇧⌘G", .track_ungroup, null);
                     _ = add(s, top, "Delete  ⌘⌫", .track_delete, null);
@@ -714,6 +717,7 @@ fn run(v: *View, a: Act) void {
             v.sel_clip = null;
             if (!vw.arrsel.run(v, "arr.rename")) av.say(v, "Select a track first", .{});
         },
+        .track_param_row => if (v.sel_track) |tid| vw.rows.autos.openPickerFor(v, p, tid),
         .track_group, .track_ungroup => _ = @import("trackorg_ui.zig").groupKey(v, p, .{ .cmd = true, .shift = a == .track_ungroup }),
         .track_delete => if (v.sel_track) |tid| if (p.trackIndex(tid)) |ti| if (p.tracks.items[ti].role != .main) {
             v.edit(.{ .remove_track = .{ .track = tid } }, 0);

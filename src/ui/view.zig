@@ -1696,6 +1696,7 @@ pub const View = struct {
 
     pub fn edit(v: *View, cmd: core.Command, coalesce: u64) void {
         v.requests.append(v.gpa, .{ .edit = .{ .cmd = cmd, .coalesce = coalesce } }) catch {};
+        rows.autos.noteEdit(v, cmd); // D192: last touched parameters
         if (coalesce != 0) v.val.press_key = coalesce; // D193: a reset joins its first click's step
         // D166 UX review: a track the user adds gets selected (as Live), so the next step (load
         // a kit, double-click a device) acts on it instead of answering "Select a track first"
@@ -1706,6 +1707,7 @@ pub const View = struct {
         };
     }
     pub fn req(v: *View, r: T.Request) void {
+        if (r == .plugin_param) v.rows.touched.note(.{ .owner = r.plugin_param.device, .param = r.plugin_param.param });
         v.requests.append(v.gpa, r) catch {};
     }
     /// Several events can arrive in one frame (MCP bursts, fast double presses) while the model
@@ -2554,6 +2556,7 @@ pub const View = struct {
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
         if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
+        if (v.ae.picker != null) return autoedit.scrollPicker(v, p, dy);
         if (v.dialog == .collab) return; // the chat panel is not modal
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (@import("patlib_ui.zig").scrolled(v, x, y, dy)) return; // D94 pattern list

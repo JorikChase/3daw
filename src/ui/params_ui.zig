@@ -167,6 +167,64 @@ pub fn format(v: *const View, p: *const core.Project, addr: ParamAddr, value: f3
     };
 }
 
+/// A typed value → normalised, for any parameter: every one can print itself, so look for the
+/// place whose text reads the same ("1.2k", "-6", "25L", "300 ms", a choice's name). Values outside
+/// the range give its nearer end; null = not a number or a name of it.
+pub fn parse(v: *const View, p: *const core.Project, addr: ParamAddr, text: []const u8) ?f32 {
+    const want = std.mem.trim(u8, text, " ");
+    if (want.len == 0) return null;
+    var b: [96]u8 = undefined;
+    const steps = 512;
+    for (0..steps + 1) |i| { // names and exact texts
+        const u = @as(f32, @floatFromInt(i)) / steps;
+        if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, format(v, p, addr, u, &b), " "), want)) return u;
+    }
+    const x = number(want, number(format(v, p, addr, 1, &b), null)) orelse return null;
+    var prev: ?struct { u: f32, x: f64 } = null;
+    var best: ?struct { u: f32, d: f64 } = null;
+    for (0..steps + 1) |i| {
+        const u = @as(f32, @floatFromInt(i)) / steps;
+        const q = number(format(v, p, addr, u, &b), null) orelse continue;
+        const d = @abs(q.x - x.x);
+        if (best == null or d < best.?.d) best = .{ .u = u, .d = d };
+        if (prev) |o| if ((o.x < x.x) != (q.x < x.x) and std.math.isFinite(o.x)) {
+            var lo = o.u;
+            var hi = u;
+            for (0..20) |_| {
+                const m = (lo + hi) / 2;
+                const y = number(format(v, p, addr, m, &b), null) orelse break;
+                if ((y.x < x.x) == (o.x < x.x)) lo = m else hi = m;
+            }
+            // the text rounds: the middle of what reads the same is `hi`'s side
+            return hi;
+        };
+        prev = .{ .u = u, .x = q.x };
+    }
+    return if (best) |q| q.u else null;
+}
+
+const Number = struct { x: f64, unit: enum { none, k, s, other } = .none };
+
+/// A number with its unit folded in: k = 1000, L = left (negative), s = 1000 ms. `like`: a bare
+/// number takes the unit this one was written in.
+fn number(text: []const u8, like: ?Number) ?Number {
+    const start = std.mem.indexOfAny(u8, text, "0123456789.-+") orelse {
+        if (std.ascii.eqlIgnoreCase(text, "C") or std.ascii.eqlIgnoreCase(text, "Centre")) return .{ .x = 0 };
+        return null;
+    };
+    const s = text[start..];
+    if (std.ascii.startsWithIgnoreCase(s, "-inf")) return .{ .x = -1e9 };
+    var n: usize = 0;
+    while (n < s.len and (std.ascii.isDigit(s[n]) or s[n] == '.' or ((s[n] == '-' or s[n] == '+') and n == 0))) n += 1;
+    const x = std.fmt.parseFloat(f64, if (s[0] == '+') s[1..n] else s[0..n]) catch return null;
+    const u = std.mem.trim(u8, s[n..], " ");
+    if (u.len == 0) return if (like != null and like.?.unit == .s) .{ .x = x * 1000, .unit = .s } else .{ .x = x };
+    if (std.ascii.startsWithIgnoreCase(u, "k")) return .{ .x = x * 1000, .unit = .k };
+    if (std.ascii.eqlIgnoreCase(u, "s")) return .{ .x = x * 1000, .unit = .s };
+    if (std.ascii.eqlIgnoreCase(u, "l")) return .{ .x = -x, .unit = .other };
+    return .{ .x = x, .unit = .other };
+}
+
 /// The parameter a hit target controls (rings, drag-to-route, Cmd-click → lane, gestures).
 pub fn ofTarget(v: *const View, p: *const core.Project, t: vw.Target) ?ParamAddr {
     return switch (t) {

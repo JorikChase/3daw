@@ -105,7 +105,7 @@ test "D192 rows: one ribbon per tool, hosted modules and clip tools included; on
     _ = try f.p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("B") } });
     try f.frame();
     var buf: [rows.max_rows]rows.Row = undefined;
-    const rs = rows.rowsOf(f.tr(), &buf);
+    const rs = rows.rowsOf(&f.v, f.tr(), &buf);
     try testing.expectEqual(@as(usize, 4), rs.len);
     try testing.expectEqual(P.ShapeTarget.time, rs[0].kind);
     try testing.expectEqual(lane, rs[1].lane);
@@ -597,4 +597,114 @@ test "D192 settings: the tool's settings and a block's own, one undo step each" 
     try testing.expectEqual(@as(f32, 1), own(&f.p, two).shape.p[1]);
     try f.click(tool(s.lane, two, cb.id_own), .{}, 1);
     try testing.expect(!own(&f.p, two).own);
+}
+
+test "D192 step 4: a parameter's row from the picker, last touched first; blocks, typed values, remove; one undo step each" {
+    const autos = rows.autos;
+    var f = try F.init();
+    defer f.deinit();
+    const gpa = f.gpa;
+    const eq = (try f.p.apply(gpa, .{ .add_device = .{ .track = f.track, .kind = .eq } })).created;
+    const comp = (try f.p.apply(gpa, .{ .add_device = .{ .track = f.track, .kind = .compressor } })).created;
+    try f.frame();
+    try f.frame();
+    const h0 = rows.extraHeight(&f.v, 0);
+    try testing.expectEqual(@as(f32, 0), h0);
+    // what was moved last comes first
+    var band = f.p.tracks.items[0].devices.items[0].eq[1];
+    band.gain_db = -3;
+    f.v.edit(.{ .set_eq_band = .{ .device = eq, .band = 1, .value = band } }, 0);
+    f.v.edit(.{ .set_fx_param = .{ .device = comp, .param = 0, .value = -20 } }, 0);
+    var buf: [256]@import("autoedit_ui.zig").Pick = undefined;
+    const list = autos.picks(&f.v, &f.p, f.track, &buf);
+    try testing.expect(list[0].header);
+    try testing.expectEqualStrings("Last touched", list[0].label[0..list[0].len]);
+    try testing.expectEqual(comp, list[1].addr.owner);
+    try testing.expectEqual(eq, list[2].addr.owner);
+    try testing.expect(list[3].header);
+    for (list) |it| {
+        if (std.mem.eql(u8, it.label[0..it.len], "Threshold")) break;
+    } else return error.NoThreshold;
+    f.v.requests.clearRetainingCapacity();
+
+    // ⌥P opens the picker; a click makes the row and opens it
+    f.v.sel_track = f.track;
+    try f.key(.p, .{ .alt = true });
+    try testing.expectEqual(f.track, f.v.ae.picker.?);
+    const vol = for (autos.picks(&f.v, &f.p, f.track, &buf), 0..) |it, k| {
+        if (std.mem.eql(u8, it.label[0..it.len], "Volume")) break k;
+    } else return error.NoVolume;
+    const n = f.v.findNode(.{ .ae_pick = @intCast(vol) }) orelse return error.NotDrawn;
+    try f.down(n.rect.x + 30, n.rect.y + 5, .{}, 1);
+    try f.frame();
+    try testing.expectEqual(@as(usize, 1), f.tr().auto_lanes.items.len);
+    const lane = f.tr().auto_lanes.items[0].id;
+    try testing.expectEqual(lane, f.v.rows.open);
+    try testing.expect(rows.extraHeight(&f.v, 0) > rows.ribbon_h);
+
+    // a block drawn in it starts flat at the present value
+    const strip = try f.hit(.{ .part = .strip, .lane = lane });
+    try f.drag(f.tx(bar) + 3, strip.y + 5, f.tx(3 * bar) - 3, strip.y + 5, .{});
+    try testing.expectEqual(@as(usize, 1), f.tr().blocks.items.len);
+    const b = f.block(0);
+    try testing.expectEqual(@as(core.Tick, bar), b.start);
+    try testing.expectEqual(@as(core.Tick, 2 * bar), b.length);
+    const now = @import("params_ui.zig").current(&f.v, &f.p, f.tr().auto_lanes.items[0].addr).?;
+    try testing.expectApproxEqAbs(now, b.shape.points[0].y, 1e-6);
+    try testing.expectApproxEqAbs(now, b.shape.points[1].y, 1e-6);
+
+    // type -12 dB at its first point
+    try f.click(.{ .part = .point, .lane = lane, .block = b.id, .idx = 0 }, .{}, 1);
+    const val = try f.hit(.{ .part = .value, .lane = lane });
+    try f.down(val.x + 20, val.y + 8, .{}, 1);
+    try f.v.inject(.{ .text = .{ .text = "-12" } });
+    try f.key(.enter, .{});
+    try testing.expectApproxEqAbs(@as(f32, 48.0 / 66.0), f.block(0).shape.points[0].y, 1e-3);
+    _ = try f.h.undo(gpa, &f.p);
+    try f.frame();
+    try testing.expectApproxEqAbs(now, f.block(0).shape.points[0].y, 1e-6);
+
+    // a source from the bar writes the block's curve
+    const src = try f.hit(.{ .part = .tool, .idx = 1, .lane = lane, .block = b.id });
+    try f.down(src.x + 5, src.y + 5, .{}, 1);
+    try testing.expect(f.block(0).shape.src != .drawn);
+
+    // with blocks the row stays; without them "Remove row" takes the empty lane away
+    f.v.rows.sel = b.id;
+    f.v.rows.pt = null;
+    try f.key(.delete, .{});
+    try testing.expectEqual(@as(usize, 0), f.tr().blocks.items.len);
+    try testing.expectEqual(lane, f.v.rows.open);
+    try f.click(.{ .part = .whole, .lane = lane }, .{}, 1);
+    try testing.expectEqual(@as(usize, 0), f.tr().auto_lanes.items.len);
+    try testing.expectEqual(@as(f32, 0), rows.extraHeight(&f.v, 0));
+}
+
+test "D192 step 4: automation with breakpoints gets no row until it is opened or has blocks; typed values for every device" {
+    const prm = @import("params_ui.zig");
+    var f = try F.init();
+    defer f.deinit();
+    const gpa = f.gpa;
+    const comp = (try f.p.apply(gpa, .{ .add_device = .{ .track = f.track, .kind = .compressor } })).created;
+    const addr: P.ParamAddr = .{ .owner = f.track, .param = P.params.track_gain };
+    const lane = (try f.p.apply(gpa, .{ .add_auto_lane = .{ .track = f.track, .addr = addr } })).created;
+    _ = try f.p.apply(gpa, .{ .add_auto_points = .{ .lane = lane, .points = &.{ .{ .tick = 0, .value = 0.2 }, .{ .tick = 4 * bar, .value = 0.8 } } } });
+    try f.frame();
+    try f.frame();
+    try testing.expectEqual(@as(f32, 0), rows.extraHeight(&f.v, 0));
+    try testing.expectApproxEqAbs(@as(f32, 0.5), rows.autos.restAt(&f.v, &f.p, lane, @floatFromInt(2 * bar)), 1e-4);
+    _ = try f.p.apply(gpa, .{ .add_block = .{ .lane = lane, .start = bar, .length = bar } });
+    try f.frame();
+    try testing.expectEqual(rows.ribbon_h, rows.extraHeight(&f.v, 0));
+    // what is typed is what is shown
+    var b: [64]u8 = undefined;
+    for (0..core.fx.specs(.compressor).len) |i| for ([_]f32{ 0, 0.3, 0.71, 1 }) |u| {
+        const a: P.ParamAddr = .{ .owner = comp, .param = @intCast(i) };
+        var c: [64]u8 = undefined;
+        const s = prm.format(&f.v, &f.p, a, u, &b);
+        const x = prm.parse(&f.v, &f.p, a, s) orelse return error.Unread;
+        try testing.expectEqualStrings(s, prm.format(&f.v, &f.p, a, x, &c));
+    };
+    try testing.expect(prm.parse(&f.v, &f.p, addr, "loud") == null);
+    try testing.expectApproxEqAbs(prm.fromReal(.pan, -0.5), prm.parse(&f.v, &f.p, .{ .owner = f.track, .param = P.params.track_pan }, "25L").?, 0.01);
 }

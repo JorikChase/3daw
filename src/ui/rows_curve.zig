@@ -44,7 +44,7 @@ pub const Saved = struct { name: core.Name = .{}, shape: Shape = .{} };
 pub const LiveSpan = struct { lane: Id, block: Id, q: Shape, cycles: u8, base: Shape, out: Shape, span: [2]f32 };
 
 /// A copied curve and what its values meant where it came from.
-pub const Clip = struct { shape: Shape, unit: units.Ctx };
+pub const Clip = struct { shape: Shape, unit: units.Ctx, auto: bool = false };
 
 // item ids
 pub const id_src = 0; // + Source
@@ -262,6 +262,7 @@ const hz_hi = 40.0;
 
 /// Setting `id` of the tool (null: another item).
 fn specOf(c: *const Cur, id: u8) ?core.fx.Spec {
+    if (c.auto != null) return null;
     const ss = P.moduleSpecs(c.shape.target);
     return if (id >= id_param and id - id_param < ss.len) ss[id - id_param] else null;
 }
@@ -350,7 +351,7 @@ pub fn items(v: *const View, L: Layout, p: *const core.Project, rr: Rect, buf: *
     for (src_names, 0..) |n, i| l.text(@intCast(id_src + i), n[0], n[1], (!part or live) and @intFromEnum(q.src) == i);
     l.text(id_tray, "Presets", "Preset curves and your own", v.rows.tray);
     const ss = P.moduleSpecs(c.shape.target);
-    if (ss.len > 0) l.text(id_sets, "Settings", "The tool's settings, and a block's own", v.rows.sets);
+    if (ss.len > 0 and c.auto == null) l.text(id_sets, "Settings", "The tool's settings, and a block's own", v.rows.sets);
     const first = l.n;
     if (q.src == .drawn or (mask(v) != 0 and !live)) {
         const m = mask(v);
@@ -758,7 +759,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 pub fn copy(v: *View, p: *const core.Project) bool {
     const c = target(v, p) orelse return false;
     const s = if (span(v, &c.shape)) |q| curves.extract(&c.shape, q[0], q[1]) orelse return false else c.shape;
-    v.rows.curve = .{ .shape = s, .unit = c.unit(p.tempo_bpm) };
+    v.rows.curve = .{ .shape = s, .unit = c.unit(p.tempo_bpm), .auto = c.auto != null };
     v.rows.clip = null;
     vw.av.say(v, "Curve copied", .{});
     return true;
@@ -773,7 +774,7 @@ pub fn paste(v: *View, p: *const core.Project) void {
     const to = c.unit(p.tempo_bpm);
     // (a time curve that follows its own cycle has no fixed value to keep)
     const cycle = to.kind == .time and @round(to.p[0]) == 0;
-    if (k.unit.kind == to.kind and !cycle and !std.meta.eql(k.unit, to)) {
+    if (!k.auto and c.auto == null and k.unit.kind == to.kind and !cycle and !std.meta.eql(k.unit, to)) {
         q.src = .drawn;
         for (q.points[0..q.n]) |*pt| {
             const r = units.real(k.unit, pt.y, pt.x);

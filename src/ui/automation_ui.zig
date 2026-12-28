@@ -156,10 +156,10 @@ fn modValue(v: *const View, id: Id) ?f32 {
 
 // ------------------------------------------------------------------ automation curve
 
-const max_pts = 512;
+pub const max_pts = 512;
 
 /// The lane's points sorted by tick (pending moves this frame applied).
-fn lanePoints(v: *const View, tr: *const core.Track, lane: Id, out: *[max_pts]M.AutoPoint) []M.AutoPoint {
+pub fn lanePoints(v: *const View, tr: *const core.Track, lane: Id, out: *[max_pts]M.AutoPoint) []M.AutoPoint {
     var n: usize = 0;
     for (tr.auto_points.items) |pt| if (pt.lane == lane and n < max_pts) {
         out[n] = pendingPoint(v, pt);
@@ -377,6 +377,11 @@ fn emitLane(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     const body = laneBody(L, lr);
     const clip = body.intersect(L.lanes);
     v.node(.{ .auto_lane = lane.id }, clip, L.lanes);
+    // D192: where a block of the parameter's row plays instead of the points
+    for (tr.blocks.items) |*b| if (b.lane == lane.id and b.on) {
+        const bx = v.tickToX(L, b.start);
+        e.rect(.{ .x = bx, .y = lr.y + 1, .w = @max(1, v.tickToX(L, b.end()) - bx), .h = lr.h - 3 }, tk.withAlpha(t.modulation, 45), t.radius_sm, L.lanes);
+    };
     var buf: [max_pts]M.AutoPoint = undefined;
     const pts = lanePoints(v, tr, lane.id, &buf);
     const color = if (lane.on) t.accent else t.text_dim;
@@ -472,6 +477,10 @@ pub fn intercept(v: *View, L: Layout, p: *const core.Project, target: vw.Target,
     const addr = prm.ofTarget(v, p, target) orelse return false;
     if (mods.cmd) {
         const track = prm.trackOf(p, addr) orelse return false;
+        if (mods.alt) { // D192: a tool row for it
+            vw.rows.autos.addRow(v, p, addr);
+            return true;
+        }
         if (prm.laneFor(p, addr) == null) v.edit(.{ .add_auto_lane = .{ .track = track, .addr = addr } }, 0);
         open(v, p, track);
         return true;

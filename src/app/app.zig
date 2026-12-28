@@ -1278,6 +1278,7 @@ pub const App = struct {
         log.crumb("plugin touch {d}/{d}", .{ t.device, t.param });
         switch (t.phase) {
             .begin => {
+                if (app.win) |w| if (@hasField(ui.Window, "view")) w.view.rows.touched.note(addr); // D192: offered first as a tool row
                 app.gestures.append(app.gpa, addr) catch {};
                 app.paramTouch(addr, t.value, .begin);
             },
