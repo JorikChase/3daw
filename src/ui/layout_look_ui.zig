@@ -1157,7 +1157,12 @@ fn panelLook(v: *View, nd: *const at.Node, w: f32) void {
     k.leaf(.{ .w = .fixed, .wv = 8 });
     const cur = if (st.colours) nd.palette.slice() else nd.look.slice();
     chip(v, if (st.colours) "ll.panel_pal" else "ll.panel_look", 0, if (st.colours) .panel_pal else .panel_look, 0, if (st.colours) "The look's own" else "Same as app", cur.len == 0, 0);
-    if (cur.len > 0) k.text(if (lookIndex(cur)) |i| sm.themes[i].label else k.fmt("{s}", .{plooks.ownLabel(v, cur) orelse cur}), .{ .face = .xs_medium, .color = t.text_primary });
+    // the tile under the pointer in full (small windows cut the longer names), else what is set
+    const at_hand: []const u8 = switch (v.hover) {
+        .ll => |c| if ((opOf(c) == .panel_look or opOf(c) == .panel_pal) and valOf(c) > 0) palId(v, valOf(c)) else cur,
+        else => cur,
+    };
+    if (at_hand.len > 0) k.text(if (lookIndex(at_hand)) |i| sm.themes[i].label else k.fmt("{s}", .{plooks.ownLabel(v, at_hand) orelse at_hand}), .{ .face = .xs_medium, .color = t.text_primary });
     k.end();
     const per: f32 = if (small) 6 else 4;
     const cw = @floor((w - 4 * (per - 1)) / per);

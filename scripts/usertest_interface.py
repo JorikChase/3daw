@@ -186,6 +186,8 @@ def choose(S):
     S.call("ui_palette", palette="look")
     S.call("ui_layout_look", part="panels")
     time.sleep(0.4)
+    S.call("ui_click", id="ll.seg.0")
+    time.sleep(0.3)
     hover(S, named(S, "ll.panel_look.", "Console"))
     S.shot("sheet-panels-hover")
     S.call("ui_click", id="ll.seg.1")
@@ -224,7 +226,7 @@ def presets(S):
 def band(S):
     """A MIDI track with notes, a synth and effects, so every panel has something to show."""
     q = 705600
-    t = S.call("track_add", name="Keys", kind="midi", color=0x4CC2D6)["created"]
+    t = S.call("track_add", name="Keys", kind="midi", color=0x4CC2D6, index=0)["created"]
     S.call("device_add", track=t, kind="station")
     S.call("device_add", track=t, kind="eq")
     c = S.call("midi_clip_add", track=t, start=0, length=16 * q, name="Chords")["created"]
@@ -235,7 +237,11 @@ def band(S):
     if main:
         for kind in ("eq", "compressor", "limiter"):
             S.call("device_add", track=main, kind=kind)
+    S.call("workspace_switch", name="arrange_session")
+    time.sleep(0.3)
     select_track(S.m, t)
+    S.call("ui_double_click", id=f"arrangement.track.{t}.midi_clip.{c}")
+    time.sleep(0.3)
     return t
 
 
