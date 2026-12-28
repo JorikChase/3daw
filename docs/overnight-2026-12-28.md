@@ -42,3 +42,18 @@ Not tonight: stem splitting (needs a large model download that is not approved).
 ## Results
 
 Filled in as branches land.
+
+### Merge 1: interface steps 1-2 and the Synth Station's first part (ea92f54)
+
+Suite on merged main: 118/118 steps, 1193 of 1214 tests passed, 21 skipped.
+
+| | Works now | Report |
+|---|---|---|
+| Values (D193) | double-click resets, Cmd/Ctrl+C copies, Cmd/Ctrl+V pastes, Return or a digit types | [interface](tests/interface/report.md) |
+| Panel looks (D196) | each panel can have its own look and its own colours, saved with the layout | same |
+| Synth Station (D194) | Surge XT 1.4.1's engine, basic panel, 46 original presets | [synth station](tests/synth-station/report.md) |
+| Fixed on the way | very short notes could hang on any instrument; instrument looks hid the key/scale row in the Live layout | |
+
+Open: the presets were measured, not listened to. The Synth Station's knobs do not follow D193 yet
+(next synth step). Building with the engine needs `src/synth/fetch-deps.sh` once (about 1 GB);
+without it 3DAW builds and the device stays silent.
