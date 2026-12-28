@@ -51,7 +51,21 @@ in 8-beat clips, EQ and compressor on every track, six shapers, a reverb and a d
 asks for a block every 2.67 ms, without a device and without sound. Rounds with and without locked
 memory take turns, 25 s each (9,375 blocks). "Missed" = blocks not ready in time.
 
-@@TABLE@@
+| run (two rounds each) | load | missed, ordinary memory | missed, locked memory | 99.9 % of blocks under: ordinary | locked |
+|---|---|---|---|---|---|
+| 1: before the early preparation | 14–25 | 69 and 21 | 7 and 7 | 6.2 and 3.9 ms | 1.4 and 1.2 ms |
+| 2: with it, busiest Mac | 33–49 | 237 and 396 | 2 and 45 | 12.1 and 28.4 ms | 0.5 and 2.1 ms |
+| 3: with it, calmer Mac | 13–29 | 1 and 11 | 0 and 3 | 0.8 and 2.3 ms | 0.6 and 2.4 ms |
+
+- Run 1: with locked memory every miss was a bar where stretched clips start (5.7–6.5 ms, no page
+  faults) or the first block. With the early preparation (runs 2 and 3) those bars no longer show up
+  among the worst blocks.
+- Run 2: of the 45, macOS started 38 more than 1 ms late.
+- The Mac slept and woke during runs 2 and 3. That shows as single gaps of about 1.6 s, in rounds of
+  both kinds; they are counted as misses above.
+- An intermediate version, which prepared twice as much per block, is left out.
+- Run back to back on one thread, the song costs 0.44–0.61 ms per block on average: the average was
+  never the problem.
 
 The Mac was busy with other builds all the time, so single numbers vary a lot; compare within a run.
 
@@ -64,7 +78,7 @@ The Mac was busy with other builds all the time, so single numbers vary a lot; c
 
 ## Tests that would catch it again
 
-- `many stretched clips on one bar …` (engine): at most 26 FFT frames per block where it took over 60,
+- `many stretched clips on one bar …` (engine): the worst block does 12 FFT frames instead of 108 (limit 26),
   the same output from the song's start, from right before the clips, and on worker threads.
 - `song audio ahead of the playhead is locked …` (engine): how much is locked, before and after playing.
 - `four dropouts in a minute …`, `the log tells a slow block …` (app), `dropouts: the card …` (ui).

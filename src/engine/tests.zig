@@ -1774,7 +1774,7 @@ fn zcHz(x: []const f32, sr: f64) f64 {
 
 test "many stretched clips on one bar: got ready over many blocks, the output stays the same" {
     // docs/perf/2026-12-dropouts.md: 12 clips starting together cost 108 FFT frames in one block
-    var p: core.Project = .{ .tempo_bpm = 126, .sample_rate = 48_000 };
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
     defer p.deinit(gpa);
     var store = io.MediaStore.init(gpa, testing.io);
     defer store.deinit();
@@ -1789,6 +1789,7 @@ test "many stretched clips on one bar: got ready over many blocks, the output st
         const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = q(4), .length = q(2) } })).created;
         _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex_pro } });
     }
+    p.tempo_bpm = 126; // other than the clips' own: they stretch
     const from: usize = @intFromFloat(@round(core.time.tickToSample(q(4), 126, 48_000)));
     const block = 128;
     const lead = from / block * block;
@@ -1804,6 +1805,7 @@ test "many stretched clips on one bar: got ready over many blocks, the output st
         var l: [block]f32 = undefined;
         var r: [block]f32 = undefined;
         if (i == 1) {
+            e.processCycle(&.{}, &l, &r); // takes the graph (and moves the playhead to its tempo)
             e.rt.renderer.pos = @intCast(lead);
         }
         try e.transport(.play);
@@ -1823,6 +1825,7 @@ test "many stretched clips on one bar: got ready over many blocks, the output st
     try testing.expect(dsp.meter.peak(out[0]) > 0.05);
     try testing.expectEqualSlices(f32, out[1], out[0]);
     try testing.expectEqualSlices(f32, out[0], out[2]);
+    std.debug.print("[stretch start] FFT frames in the worst block: {d} got ready, {d} not, {d} on workers\n", .{ worst[0], worst[1], worst[2] });
     try testing.expect(worst[1] >= 60); // what a block had to do without
     try testing.expect(worst[0] <= 26); // two per clip at most, and what is got ready
     try testing.expect(worst[2] <= 26);
