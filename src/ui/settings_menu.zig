@@ -62,6 +62,8 @@ pub const Setting = union(enum) {
     history,
     /// D191: open the Layout & Look sheet.
     layout_look,
+    /// How much the looks that move may move (On / Calm / Off).
+    motion: @import("anim.zig").Motion,
     none,
 };
 
@@ -102,6 +104,8 @@ pub const themes = [_]struct { id: []const u8, label: []const u8 }{
     .{ .id = "arcade", .label = "Arcade" },
     .{ .id = "warm-paper", .label = "Warm Paper" },
     .{ .id = "nocturne", .label = "Nocturne" },
+    // D195 near-future HUD; docs/ux/hud-look-study.md
+    .{ .id = "vantage", .label = "Vantage HUD" },
 };
 
 fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
@@ -237,7 +241,7 @@ pub fn run(v: *View, x: Setting) void {
             v.dialog = .audio;
             return;
         },
-        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool, .history, .layout_look => return runLayout(v, x),
+        .none, .ws_tab, .ws_save, .ws_rename, .ws_delete, .ws_reset, .ws_reset_all, .look, .tool, .history, .layout_look, .motion => return runLayout(v, x),
         .in_dev => |k| .{ .in_device = dev(a, k) },
         .no_input => .input_off,
         .out_dev => |k| .{ .out_device = dev(a, k) },
@@ -319,6 +323,8 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     const menus = cm.add(s, nil, "Right-click menus", .sub, null);
     _ = cm.add(s, menus, "List", .{ .menu_style = .list }, s.pref == .list);
     _ = cm.add(s, menus, "Radial", .{ .menu_style = .radial }, s.pref == .radial);
+    const mo = cm.add(s, nil, "Motion", .sub, null); // looks that move: Alien Studio, Vantage HUD
+    for ([_]@import("anim.zig").Motion{ .on, .calm, .off }, [_][]const u8{ "On", "Calm", "Off" }) |m, n| _ = item(s, mo, n, .{ .motion = m }, v.anim.motion() == m);
     const gl = cm.add(s, nil, "Glass", .sub, null); // D187
     _ = cm.add(s, gl, "Clear glass panels", .{ .glass = true }, !v.glass_off);
     _ = cm.add(s, gl, "Solid panels", .{ .glass = false }, v.glass_off);
@@ -326,6 +332,10 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
 
 fn runLayout(v: *View, x: Setting) void {
     switch (x) {
+        .motion => |m| {
+            v.anim.user = m;
+            av.tree(v).touch();
+        },
         .ws_tab => |k| {
             var eb: [64]av.Entry = undefined;
             const es = av.entries(v, &eb);

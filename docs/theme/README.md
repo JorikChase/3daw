@@ -20,6 +20,7 @@ Shipped themes:
 | `arcade` | Arcade (D95 experiment) | saturated, game-like: deep indigo, candy-bright clips, tools and meters, yellow accent, 6/9 pt radii |
 | `warm-paper` | Warm Paper (D95 experiment) | light: cream paper, ink text, mid-saturated clip colours that read on paper, vermilion accent, 5/9 pt radii |
 | `nocturne` | Nocturne (D95 experiment) | dark blue-green with jewel tones at medium lightness, topaz accent, 5/8 pt radii |
+| `vantage` | Vantage HUD (D195) | near-future HUD: near-black violet, violet accent, one diagonal corner cut, stepped knob scales; the Synth Station gets HUD drawing of its own. Study: `docs/ux/hud-look-study.md` |
 | `studio-dark` | Studio Dark | the original look: `tokens.json` dark, flat grey panels, no frames, line data |
 | `studio-light` | Studio Light | `tokens.json` light |
 
@@ -28,7 +29,7 @@ format. 3die (D79) adds the `die` skin and keys below.
 
 ### Skins: one instrument drawing, many looks
 
-`skin` (`studio` / `console` / `terminal` / `field` / `minimal` / `die`) picks the drawing family.
+`skin` (`studio` / `console` / `terminal` / `field` / `minimal` / `die` / `hud`) picks the drawing family.
 `studio` (Classic, Studio Dark/Light) keeps the original panel drawing. Every other value uses
 the one instrument drawing (`skin.zig`, `console_ui.zig`, `console_eq.zig`, `console_fx.zig`
 and the instrument paths in the tool panels), and that drawing reads the rest of the look:
@@ -76,7 +77,7 @@ without `skin` whose devices have `rim` frames is treated as `console`.
 | `tool` | per tool neon `a` and dim `b` (b defaults to `a` mixed 80 % into `display.well`): `eq`, `compressor`, `limiter`, `multiband`, `delay`, `saturator`, `reverb`, `tune`, `shaper`, `goodizer`, `plugin` (A44), `analyzer` (D79: the analysis devices) |
 | `family` | `of: {tool: family}` with families `spectral`, `dynamics`, `time`, `pitch`, `other`; `colors: {family: ["#…", …]}` assigns a family's tool neons in tool order ("bundles") |
 | `shape` | per element class (below): `corner` (`square` / `round` / `chamfer`, or `[TL, TR, BR, BL]`), `size` (pt, or per corner), `frame` (`none` / `line` / `rim`), `stroke`, `inset`, `inner`, `brackets`, `screws`, `tab`, `material` (`flat` / `gradient` / `scan` / `dots` / `grid`), `mat` (strength), `glow`. Qualified: `device[limiter]` narrows to one tool |
-| `skin` | drawing family: `studio`, `console`, `terminal`, `field`, `minimal`, `die` (3die: instrument drawing + the `die` extras) |
+| `skin` | drawing family: `studio`, `console`, `terminal`, `field`, `minimal`, `die` (3die: instrument drawing + the `die` extras), `hud` (instrument drawing; the Synth Station draws its HUD details) |
 | `die` | D79 3die extras (skin `die` only): `status`, `specimen`, `orb`, `round` (bools), `watermark` (text), `watermark.alpha`, `chevrons` (3 colours), `hot` (colour) — see `docs/theme/3die/README.md` |
 | `control` | `knob` (`dial` Console tick ring; `field` Terminal drag field with a 1 px value rule; `slider` Field fat slider; `ring` / `wedge` / `disc` a thin value arc), `ticks`, `bar` (`fill` / `outline` LED cells / `rule` hairline + 1 px rule), `meter` (`bar` / `led`), `handle` (`disc` / `ring` / `square` / `diamond`), `segment`, `gap` (LED cell length and gap, pt), `tab` (`notch` / `inset` / `pill` / `text` / `tag`: how module, editor and clip titles sit; `tag` = 3die `> NAME` specimen tag) |
 | `type` | `case` (`asis` / `upper`, for hand-placed labels), `numerals` (`font` / `seg7` / `dots`: 3DAW Dot 5×7), `readout` (7-segment digit height, pt) |

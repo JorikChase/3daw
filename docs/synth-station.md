@@ -86,6 +86,14 @@ The list beside the designs saves the design, sizes and places under a name (up 
 the sound. Layouts, the chosen scene and the tabs belong to you, not to the project, and are kept
 between sessions.
 
+### The HUD look
+
+**Layouts ▸ Looks ▸ Vantage HUD** puts the whole app in a near-future look; a panel can also wear it
+alone. In the station it adds brackets around the section under the pointer, a line under Envelopes,
+LFOs and Output that fills with what they do, square cables in Patch, and a sight with numbers on
+Play's pad. Nothing changes place. **Layouts ▸ Motion** turns its two short movements down or off.
+Why it looks so: [ux/hud-look-study.md](ux/hud-look-study.md).
+
 ### What the pictures mean
 
 The ring outside a knob is the cables' depth, the bright dot on it the value right now. The filter

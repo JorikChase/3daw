@@ -43,7 +43,10 @@ pub fn draw(c: *const Ctx, r0: Rect) void {
 }
 
 fn card(c: *const Ctx, r: Rect, name: []const u8) Rect {
-    c.e.rect(r, c.t.surface_panel, 5, c.clip);
+    c.box(r, c.t.surface_panel, 5, .panel);
+    U.hud.edge(c.e, c.t, r, c.clip);
+    U.hud.rule(c.e, c.t, r, r.y + 20.5, null, c.acc, c.clip);
+    U.hud.focus(c.v, c.e, c.t, c.host, 200 + @as(u32, name[0]) + @as(u32, @intCast(name.len)) * 256, r, c.clip);
     c.e.text(.xs_medium, name, r.x + 9, r.y + 15, c.ink, c.clip.intersect(r));
     return .{ .x = r.x + 9, .y = r.y + 23, .w = r.w - 18, .h = r.h - 31 };
 }
@@ -70,7 +73,7 @@ fn sounds(c: *const Ctx, r: Rect) void {
         if (@intFromEnum(pr.cat) != s.cat) continue;
         if (y + rh > q.y + q.h + 1) break;
         const b: Rect = .{ .x = q.x, .y = y, .w = q.w, .h = rh - 2 };
-        if (now != i) c.e.rect(b, c.t.surface_raised, 3, c.clip);
+        if (now != i) c.box(b, c.t.surface_raised, 3, .chip);
         U.listRow(c, b, pr.name, now == i, .preset_row, i);
         y += rh;
     }
@@ -112,7 +115,7 @@ fn macros(c0: *const Ctx, r: Rect) void {
         const lab = if (m.len > 0) m else "not cabled";
         // the caption is the macro's plug too: onto a control = cable
         const cr: Rect = .{ .x = cell.x, .y = y + kh, .w = cell.w, .h = 15 };
-        if (on) c.e.rect(cr, c.t.surface_hover, 3, c.clip);
+        if (on) c.box(cr, c.t.surface_hover, 3, .chip);
         c.centered(lab, cr.inset(2), cr.y + 11, if (m.len > 0) c.mod else c.dim);
         c.hit(.src, S.src_macro1 + k, cr);
     }
@@ -175,8 +178,12 @@ fn pad(c: *const Ctx, r: Rect) void {
     const y = q.y + q.h * (1 - c.p[S.macro0 + s.arr.xy[1]]);
     c.e.rect(.{ .x = x - 0.5, .y = q.y, .w = 1, .h = q.h }, tk.withAlpha(c.acc, 140), 0, c.clip.intersect(q));
     c.e.rect(.{ .x = q.x, .y = y - 0.5, .w = q.w, .h = 1 }, tk.withAlpha(c.acc, 140), 0, c.clip.intersect(q));
-    c.e.rect(.{ .x = x - 9, .y = y - 9, .w = 18, .h = 18 }, c.acc, 9, c.clip.intersect(q));
-    c.e.rect(.{ .x = x - 4, .y = y - 4, .w = 8, .h = 8 }, c.ink, 4, c.clip.intersect(q));
+    if (U.hud.on(c.t)) {
+        U.hud.sight(c.e, c.t, q, x, y, .{ c.p[S.macro0 + s.arr.xy[0]], c.p[S.macro0 + s.arr.xy[1]] }, c.clip);
+    } else {
+        c.e.rect(.{ .x = x - 9, .y = y - 9, .w = 18, .h = 18 }, c.acc, 9, c.clip.intersect(q));
+        c.e.rect(.{ .x = x - 4, .y = y - 4, .w = 8, .h = 8 }, c.ink, 4, c.clip.intersect(q));
+    }
     if (q.h > 90) for (0..2) |k| {
         const m = moves(c, s.arr.xy[k], &b);
         const lab = if (m.len > 0) m else "not cabled";

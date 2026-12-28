@@ -979,6 +979,7 @@ pub fn prefsKey(v: *const View) u64 {
     h.update(plooks.appTok(v).look.id.slice());
     h.update(v.plook.pal.slice());
     h.update(std.mem.asBytes(&v.glass_off));
+    h.update(if (v.anim.user) |m| @tagName(m) else "-");
     for (v.plook.owns()) |*o| h.update(o.id.slice());
     vw.station.hashPrefs(v, &h); // D195
     return h.final();
@@ -1009,7 +1010,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
     const app_look: []const u8 = if (v.aero.restore_set) v.aero.restore.slice() else plooks.appTok(v).look.id.slice();
     const owns = try a.alloc(wsp.OwnPalette, v.plook.n_own);
     for (v.plook.owns(), owns) |*o, *x| x.* = .{ .id = o.id.slice(), .label = o.label.slice(), .bg = plooks.toRgb(o.bg), .main = plooks.toRgb(o.main), .second = plooks.toRgb(o.second) };
-    try wsp.write(out, wsp.Prefs{ .app_look = app_look, .app_palette = if (v.aero.restore_set) "" else v.plook.pal.slice(), .palettes = owns, .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene", .station = try vw.station.writePrefs(v, a) });
+    try wsp.write(out, wsp.Prefs{ .app_look = app_look, .app_palette = if (v.aero.restore_set) "" else v.plook.pal.slice(), .palettes = owns, .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .motion = if (v.anim.user) |m| @tagName(m) else "", .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene", .station = try vw.station.writePrefs(v, a) });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -1043,6 +1044,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
         v.ctx.style = st;
     }
     v.glass_off = std.mem.eql(u8, prefs.glass, "off"); // D187
+    v.anim.user = std.meta.stringToEnum(@import("anim.zig").Motion, prefs.motion);
     plooks.restore(v, prefs.palettes, prefs.app_look, prefs.app_palette); // D196
     for (v.ws.list.items, 0..) |w, k| if (w.id.eql(prefs.active)) {
         v.ws.active = k;

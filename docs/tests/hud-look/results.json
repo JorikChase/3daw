@@ -1,0 +1,47 @@
+{
+ "rows": [
+  {
+   "step": "look",
+   "id": "listed",
+   "pass": true,
+   "detail": "Vantage HUD"
+  },
+  {
+   "step": "look",
+   "id": "no.contrast.warnings",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "look",
+   "id": "nothing.moves",
+   "pass": true,
+   "detail": "437 controls"
+  },
+  {
+   "step": "motion",
+   "id": "at.rest.nothing.moves",
+   "pass": true,
+   "detail": "two screenshots 0.5 s apart"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "shots": [
+  "01-arrangement-devices.png",
+  "02-layout-mixing.png",
+  "03-layout-sound-design.png",
+  "04-layout-editing.png",
+  "05-palette.png",
+  "06-one-panel-in-classic.png",
+  "07-station-page.png",
+  "08-station-patch.png",
+  "09-station-play.png",
+  "10-station-layouts.png",
+  "11-station-light-colours.png"
+ ]
+}

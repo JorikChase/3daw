@@ -399,7 +399,7 @@ pub fn draw(c0: *const Ctx, r0: Rect) void {
     var c = c0.*;
     c.clip = c0.clip.intersect(r);
     c.spots = &spots;
-    c.e.rect(r, c.t.surface_inset, 5, c.clip);
+    c.box(r, c.t.surface_inset, 5, .well);
     c.hit(.canvas, 0, r);
     const ox = r.x - q.pan[0];
     const oy = r.y - q.pan[1];
@@ -418,25 +418,26 @@ pub fn draw(c0: *const Ctx, r0: Rect) void {
         x.x += ox;
         x.y += oy;
     };
-    captions(&c, q);
+    captions(&c, q, 0, 4);
     soundCables(&c, q, sc);
     for (q.box, 0..) |b, m| if (b) |x| module(&c, sc, m, x);
     for (q.plus, 0..) |b, g| if (b) |x| {
         const over = s.drag == .module and s.drag.module.moved and s.drag.module.m >= fx and s.drag.module.m < env;
-        c.e.rect(x, if (over) tk.mix(c.t.surface_raised, c.acc, 0.25) else c.t.surface_raised, 4, c.clip);
+        c.box(x, if (over) tk.mix(c.t.surface_raised, c.acc, 0.25) else c.t.surface_raised, 4, .chip);
         c.centered(if (x.w < 100) "+ Effect" else "+ Effect here", x, x.y + 14.5, c.dim);
         c.hit(.add, g, x);
     };
     modCables(&c, sc, &spots);
+    captions(&c, q, 4, 5); // over the cables, which leave upward from there
     // adding: always at hand
     const b: Rect = .{ .x = r.x + r.w - 98, .y = r.y + r.h - 28, .w = 90, .h = 20 };
     c.spots = null;
-    c.e.rect(b, c.acc, 4, c.clip);
+    c.box(b, c.acc, 4, .chip);
     c.centered("+ Add module", b, b.y + 13.5, U.onColor(c.t, c.acc));
     c.hit(.add, 2, b);
 }
 
-fn captions(c: *const Ctx, q: *const View) void {
+fn captions(c: *const Ctx, q: *const View, from: usize, to: usize) void {
     const s = c.st();
     const heads = [_]struct { []const u8, []const usize }{
         .{ "Oscillators", &.{ 0, 1, 2, ring, ring + 1, noise } },
@@ -445,14 +446,15 @@ fn captions(c: *const Ctx, q: *const View) void {
         .{ "Output", &.{out} },
         .{ "Modulation: drag a plug onto any control", &.{ macros, plays } },
     };
-    for (heads, 0..) |h, k| for (h[1]) |m| if (q.box[m]) |b| {
+    for (heads[from..to], from..) |h, k| for (h[1]) |m| if (q.box[m]) |b| {
+        if (k == 4) c.e.rect(.{ .x = b.x, .y = b.y - 27, .w = c.e.measure(.micro, h[0]) + 6, .h = 14 }, c.t.surface_inset, 0, c.clip);
         c.label(h[0], b.x + 2, b.y - (if (k == 4) @as(f32, 17) else 9), 260, c.dim);
         break;
     };
-    for ([_][]const u8{ if (s.scene == 0) "Inserts A" else "Inserts B", "Sends", "Global" }, 0..) |n, g| {
+    if (from == 0) for ([_][]const u8{ if (s.scene == 0) "Inserts A" else "Inserts B", "Sends", "Global" }, 0..) |n, g| {
         const top = topOf(q, s.scene, g) orelse continue;
         c.label(n, top.x + 2, top.y - 9, 90, c.dim);
-    }
+    };
 }
 /// The first box (or the "+") of chain `g`.
 fn topOf(q: *const View, sc: usize, g: usize) ?Rect {
@@ -475,8 +477,9 @@ fn module(c: *const Ctx, sc: usize, m: usize, r: Rect) void {
     }
     const s = c.st();
     const sel = selected(s) == m;
-    c.e.rect(r.inset(-1), if (sel) c.acc else c.t.line_grid_bar, 6, c.clip);
-    c.e.rect(r, c.t.surface_panel, 5, c.clip);
+    c.box(r.inset(-1), if (sel) c.acc else c.t.line_grid_bar, 6, .panel);
+    c.box(r, c.t.surface_panel, 5, .panel);
+    U.hud.focus(c.v, c.e, c.t, c.host, 100 + @as(u32, @intCast(m)), r, c.clip);
     c.hit(.body, m, r);
     const dropping = switch (s.drag) {
         .module => |w| w.moved and w.m >= fx and w.m < env and m >= fx and m < env and w.m != m,
@@ -484,7 +487,7 @@ fn module(c: *const Ctx, sc: usize, m: usize, r: Rect) void {
         else => false,
     };
     const head: Rect = .{ .x = r.x, .y = r.y, .w = r.w, .h = 20 };
-    if (dropping) c.e.rect(head, tk.mix(c.t.surface_panel, c.acc, 0.3), 5, c.clip);
+    if (dropping) c.box(head, tk.mix(c.t.surface_panel, c.acc, 0.3), 5, .panel);
     c.e.text(.xs_medium, title(c.p, m), r.x + 9, r.y + 14, c.ink, c.clip.intersect(head));
     c.hit(.mod, m, head);
     if (removable(m)) {
@@ -595,12 +598,13 @@ fn picture(c: *const Ctx, sc: usize, m: usize, q: Rect) void {
 }
 
 fn plug(c: *const Ctx, x: f32, y: f32, col: tk.Rgba) void {
-    c.e.rect(.{ .x = x - 5, .y = y - 5, .w = 10, .h = 10 }, col, 5, c.clip);
-    c.e.rect(.{ .x = x - 2, .y = y - 2, .w = 4, .h = 4 }, c.t.surface_inset, 2, c.clip);
+    const sq = U.hud.on(c.t); // square plugs
+    c.e.rect(.{ .x = x - 5, .y = y - 5, .w = 10, .h = 10 }, col, if (sq) 0 else 5, c.clip);
+    c.e.rect(.{ .x = x - 2, .y = y - 2, .w = 4, .h = 4 }, c.t.surface_inset, if (sq) 0 else 2, c.clip);
 }
 fn source(c: *const Ctx, src: usize, x: f32, y: f32) void {
     c.spots.?.src[src] = .{ x, y };
-    if (c.st().src == src) c.e.rect(.{ .x = x - 7, .y = y - 7, .w = 14, .h = 14 }, c.ink, 7, c.clip);
+    if (c.st().src == src) c.e.rect(.{ .x = x - 7, .y = y - 7, .w = 14, .h = 14 }, c.ink, if (U.hud.on(c.t)) 0 else 7, c.clip);
     plug(c, x, y, c.mod);
     c.hit(.src, src, .{ .x = x - 8, .y = y - 8, .w = 16, .h = 16 });
 }
@@ -623,6 +627,11 @@ fn curve(e: *draw_.Emitter, a: [2]f32, b: [2]f32, c: [2]f32, d: [2]f32, w: f32, 
 }
 /// From a box's right side to another's left.
 fn across(c: *const Ctx, a: [2]f32, b: [2]f32) void {
+    if (U.hud.on(c.t)) {
+        if (@abs(a[1] - b[1]) < 1) return c.e.segment(a[0], a[1], b[0], b[1], 2.5, c.acc, c.clip);
+        const x = b[0] - 15; // one trunk just before the target
+        return U.hud.path(c.e, &.{ a, .{ x, a[1] }, .{ x, b[1] }, b }, 2.5, c.acc, c.clip);
+    }
     const k = std.math.clamp(@abs(b[0] - a[0]) * 0.5, 14, 90);
     curve(c.e, a, .{ a[0] + k, a[1] }, .{ b[0] - k, b[1] }, b, 2.5, c.acc, c.clip);
 }
@@ -731,10 +740,14 @@ fn soundCables(c: *const Ctx, q: *const View, sc: usize) void {
     const b = into(q, g0).?;
     if (topOf(q, sc, 1)) |t| {
         const y = t.y - 22;
+        if (U.hud.on(c.t)) {
+            U.hud.path(c.e, &.{ a, .{ a[0] + 12, a[1] }, .{ a[0] + 12, y }, .{ b[0] - 14, y }, .{ b[0] - 14, b[1] }, b }, 2.5, c.acc, c.clip);
+        } else {
         curve(c.e, a, .{ a[0] + 16, a[1] }, .{ a[0] + 4, y }, .{ @min(a[0] + 30, t.x), y }, 2.5, c.acc, c.clip);
         const x1 = b[0] - 30;
         c.e.segment(@min(a[0] + 30, t.x), y, x1, y, 2.5, c.acc, c.clip);
         curve(c.e, .{ x1, y }, .{ x1 + 24, y }, .{ b[0] - 20, b[1] }, b, 2.5, c.acc, c.clip);
+        }
     } else across(c, a, b);
     if (g0 != out) {
         const last = chain(c, q, null, fx + 12);
@@ -772,13 +785,18 @@ fn modCables(c: *const Ctx, sc: usize, sp: *const Spots) void {
         const c1 = [2]f32{ a0[0], a0[1] - pull };
         // in from the side it comes from, so the knob's name stays free
         const c2 = [2]f32{ b0[0] + 16, b0[1] + pull * 0.7 };
-        curve(c.e, a0, c1, c2, b0, if (lit and s.src != 0) 2.4 else 1.7, col, c.clip);
+        const wd: f32 = if (lit and s.src != 0) 2.4 else 1.7;
+        // square: up to a lane of its own above the sources, over, and up to the control
+        const lane = a0[1] - @as(f32, if (own >= S.src_macro1 and own < S.src_macro1 + S.n_macros) 64 else 36) - 8 * @as(f32, @floatFromInt(k % 3));
+        const square = U.hud.on(c.t);
+        if (square) U.hud.path(c.e, &.{ a0, .{ a0[0], lane }, .{ b0[0] + 10, lane }, .{ b0[0] + 10, b0[1] }, b0 }, wd, col, c.clip) else curve(c.e, a0, c1, c2, b0, wd, col, c.clip);
         if (!lit) continue;
         // the bead: how deep, spread along the cable so neighbours do not cover each other
-        const m = bez(a0, c1, c2, b0, 0.3 + 0.07 * @as(f32, @floatFromInt(k % 5)));
+        const u = 0.3 + 0.07 * @as(f32, @floatFromInt(k % 5));
+        const m = if (square) [2]f32{ a0[0] + (b0[0] + 10 - a0[0]) * u, lane } else bez(a0, c1, c2, b0, u);
         const w: f32 = 30;
         const q: Rect = .{ .x = m[0] - w / 2, .y = m[1] - 7, .w = w, .h = 14 };
-        c.e.rect(q, c.mod, 7, c.clip);
+        c.box(q, c.mod, 7, .chip);
         var nb: [16]u8 = undefined;
         c.centered(std.fmt.bufPrint(&nb, "{d:.0}", .{r.depth * 100}) catch "", q, q.y + 10.5, U.onColor(c.t, c.mod));
         c.hit(.wire, k, q);
@@ -786,10 +804,10 @@ fn modCables(c: *const Ctx, sc: usize, sp: *const Spots) void {
     if (elsewhere > 0) {
         var nb: [64]u8 = undefined;
         const at = s.pv[c.host].at;
-// on a plate of its own: in the low rack modules reach down here
+        // on a plate of its own: in the low rack modules reach down here
         const q: Rect = .{ .x = at.x + 6, .y = at.y + at.h - 20, .w = 300, .h = 16 };
-        c.e.rect(q, c.t.surface_inset, 3, c.clip);
-                c.label(std.fmt.bufPrint(&nb, "{d} more cable{s} in the other scene or on a part that is off", .{ elsewhere, if (elsewhere == 1) "" else "s" }) catch "", at.x + 10, at.y + at.h - 7, 330, c.dim);
+        c.box(q, c.t.surface_inset, 3, .chip);
+        c.label(std.fmt.bufPrint(&nb, "{d} more cable{s} in the other scene or on a part that is off", .{ elsewhere, if (elsewhere == 1) "" else "s" }) catch "", at.x + 10, at.y + at.h - 7, 330, c.dim);
     }
 }
 
