@@ -61,6 +61,17 @@ fn panelRaw(e: *draw.Emitter, r: Rect, radius: f32, edge: Edge) bool {
     return true;
 }
 
+/// A glass panel full of text (menus, the palette, the shortcut list): the glass shows at the rim
+/// and as a hint of what is behind; `fill` over it keeps the lines behind from mixing with the
+/// panel's own (the soft backings alone leave them readable between the words).
+pub const veil_alpha = 218;
+pub fn list(v: anytype, e: *draw.Emitter, r: Rect, radius: f32, fill: tk.Rgba) bool {
+    if (!panel(v, e, r, radius)) return false;
+    e.rect(r.inset(1.5), tk.withAlpha(fill, veil_alpha), @max(0, radiusFor(edgeOf(v), radius) - 1.5), r);
+    end(e); // the fill holds the contrast alone; backings would show as patches through it
+    return true;
+}
+
 pub fn panel(v: anytype, e: *draw.Emitter, r: Rect, radius: f32) bool {
     return panelStyled(v, e, r, radius, edgeOf(v));
 }

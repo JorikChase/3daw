@@ -265,8 +265,8 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     if (s.copy) if (badge) |r| {
         const b = draw.Rect{ .x = r.x + 3, .y = r.y + 3, .w = 13, .h = 13 };
         e.rect(b, t.accent, 3, L.lanes);
-        e.rect(.{ .x = b.x + 3, .y = b.y + 6, .w = 7, .h = 1.5 }, t.text_on_accent, 0, L.lanes);
-        e.rect(.{ .x = b.x + 5.75, .y = b.y + 3, .w = 1.5, .h = 7 }, t.text_on_accent, 0, L.lanes);
+        e.rect(.{ .x = b.x + 3, .y = b.y + 6, .w = 7, .h = 1.5 }, vw.inkOn(t, t.accent), 0, L.lanes);
+        e.rect(.{ .x = b.x + 5.75, .y = b.y + 3, .w = 1.5, .h = 7 }, vw.inkOn(t, t.accent), 0, L.lanes);
     };
 }
 

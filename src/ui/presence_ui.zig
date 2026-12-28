@@ -131,7 +131,7 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
         e.triangle(.{ .x = pt[0] - 1, .y = pt[1] - 1, .w = 9, .h = 10 }, col, L.lanes);
         const chip = chipRect(e, pt, pr.name);
         e.rect(chip, col, 3, L.arr);
-        e.text(.micro, pr.name, chip.x + 5, chip.y + 10.5, tk.rgba(0, 0, 0, 255), chip);
+        e.text(.micro, pr.name, chip.x + 5, chip.y + 10.5, vw.inkOn(&v.tok, col), chip);
         v.node(.{ .peer = pr.id }, chip, L.arr);
     }
 }
@@ -220,7 +220,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
         if (v.follow == pr.id) e.rect(.{ .x = r.x - 2, .y = r.y - 2, .w = r.w + 4, .h = r.h + 4 }, t.text_primary, 10, full);
         e.rect(r, peerColor(v, pr), 8, full);
         const ini = if (pr.name.len > 0) pr.name[0..1] else "?";
-        e.text(.micro, ini, r.x + 5, r.y + 11.5, tk.rgba(0, 0, 0, 255), r);
+        e.text(.micro, ini, r.x + 5, r.y + 11.5, vw.inkOn(t, peerColor(v, pr)), r);
         v.node(.{ .peer = pr.id }, r, full);
     }
     @import("collab_ui.zig").emitTopBar(v, e, L);
@@ -228,7 +228,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
 
 fn iconColor(v: *const View, on: bool) tk.Rgba {
     const t = &v.tok;
-    if (on) return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+    if (on) return vw.inkOn(t, t.accent);
     return if (t.control_text != 0) t.control_text else t.text_secondary;
 }
 
@@ -275,7 +275,7 @@ pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     };
     const r = Rect{ .x = std.math.clamp(ax, 4, @max(4, L.w - w - 4)), .y = if (ay + 24 > L.h) @max(0, ay - 44) else ay, .w = w, .h = 20 };
     d.rect = r;
-    if (!fglass.panel(v, e, r, 3)) e.rect(r, t.surface_raised, 3, full); // D187: Clear glass tooltip
+    if (!fglass.list(v, e, r, 3, t.surface_raised)) e.rect(r, t.surface_raised, 3, full); // D187: Clear glass tooltip
     vw.textFit(e, .xs_medium, text, r.x + 8, r.y + 14, t.text_primary, w - 16, full);
     fglass.end(e);
 }
