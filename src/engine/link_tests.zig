@@ -86,6 +86,16 @@ test "link engine: alone, Play starts at once and the transport is the session's
         a.run(t);
         t += block_us;
     }
+    // A glide on its way (see below) has rendered samples not heard yet, so the playhead is
+    // off by up to its size until it lands: let it land, then compare. It takes at most 20 ms
+    // out at 0.25 %, 8 s of audio.
+    const most: usize = @intCast(@divTrunc(@as(i64, 10_000_000), block_us));
+    var more: usize = 0;
+    while ((a.l.glide.active or a.l.glide.len != 0) and more < most) : (more += 1) {
+        a.run(t);
+        t += block_us;
+    }
+    try testing.expect(more < most);
     // the session's beat at the next block is the transport's beat there (same magnitude:
     // beat 0 was requested at Play)
     var st = try link.SessionState.create();
