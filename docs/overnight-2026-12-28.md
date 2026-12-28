@@ -72,3 +72,17 @@ Suite on merged main: 118/118 steps, 1239 of 1260 tests passed, 21 skipped.
 The Link test "alone, Play starts at once" failed now and then because it compared positions while a
 drift correction was running. It lets the correction land first now, with the same tolerance; eight
 repeats passed.
+
+### Merge 3: Vantage HUD look and the waveform after the tools (761810e)
+
+Suite on merged main: 118/118 steps, 1245 of 1266 tests passed, 21 skipped. The run before it had one
+failure, the plug-in scanner's "quiet scan" test: a one-second limit missed while other builds were
+running. Five repeats and the full rerun passed; the test is unchanged.
+
+| | Works now | Report |
+|---|---|---|
+| Vantage HUD (D195, D196) | an original near-future look for the app or any panel; Layouts > Motion (On, Calm, Off) | [study](ux/hud-look-study.md), [pictures](tests/hud-look/) |
+| Waveform after the tools (D192) | clips drawn as they sound after the shaper tools, the original as an outline; Option-O | [report](tests/timeline-tools/heard/report.md) |
+
+Limits: the waveform leaves out EQ, compressors and plug-ins, and is not in the web version, on frozen
+tracks or on take lanes. The HUD look was not tried with colour-blind viewers.
