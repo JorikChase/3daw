@@ -256,7 +256,7 @@ test "D122 workspace menu by keyboard: ⌘⌥W or Tab to the button, Return; arr
     f.key(.enter, .{});
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .layouts);
     try testing.expectEqualStrings("3DAW Default", f.v.ctx.items[f.v.ctx.hot].text());
-    f.key(.up, .{}); // Arrange + Session is first
+    for (0..1 + av.n_workflows) |_| f.key(.up, .{}); // Arrange + Session is first, then the workflow presets
     f.key(.enter, .{});
     try testing.expectEqualStrings(wsp.live_default_id, f.active());
 }

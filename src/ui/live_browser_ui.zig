@@ -495,7 +495,9 @@ pub fn colRects(s: *const State, name: Rect, out: *[3]ColRect) usize {
 }
 
 fn hit(v: *View, kind: Kind, k: u16, r: Rect, clip: Rect) void {
-    v.node(.{ .live_br = .{ .kind = kind, .k = k } }, r, clip);
+    const in = r.intersect(clip);
+    if (in.h < r.h and in.h < 12) return; // a row cut to a sliver by the list's edge
+    v.node(.{ .live_br = .{ .kind = kind, .k = k } }, in, clip);
 }
 
 pub const Kind = enum(u8) { back, fwd, search, filter, view, cat, chip, fold, sort, cols, tag_add, preview, place, group, group_by };

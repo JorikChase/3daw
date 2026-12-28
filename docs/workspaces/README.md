@@ -30,6 +30,26 @@ Upgrade: `workspaces.zon` carries `default_rev = 122`. A file written before D12
 workspace is the old default (3DAW Default) opens in Arrange + Session once; any other saved
 choice, and every choice saved since, is kept.
 
+## Workflow presets (D160)
+
+Six layouts for one kind of work each, right under Arrange + Session in the menu and the sheet, and
+on ⌃⌥2–7 (⌃⌥1 = Arrange + Session). They keep Live's track headers, control row, gestures and
+shortcuts (`.headers = "live"`).
+
+| | Preset | Panels | Its own keys |
+|---|---|---|---|
+| ⌃⌥2 | Production | browser, patterns, arrangement, step sequencer, clip / devices | ⌘⌥L patterns, ⌘⌥T steps |
+| ⌃⌥3 | Mixing | arrangement (small), mixer, devices, one device's big editor | ⌘⌥M mixer, ⌘⌥T editor |
+| ⌃⌥4 | Mastering | arrives on Main: big editor, its devices, mixer, Min:Sec ruler | ⌘⌥T editor, ⌘⌥N ruler |
+| ⌃⌥5 | Sound design | browser, sample orbs, Organism / Specimen Lab, devices | ⌘⌥Y the other synth view, ⌘⌥L orbs, ⌘⌥T big editor (Synth Station too) |
+| ⌃⌥6 | Recording | tall tracks with inputs, mixer, Min:Sec ruler | ⌘⌥M mixer |
+| ⌃⌥7 | Editing | edit modes, rulers, wide arrangement, clip, clip list | F1 / F2 / F4 modes, ⌘⌥L clip list |
+
+In all of them ⌘⌥B shows the browser, Tab swaps Arrangement and Session, ⇧Tab devices and clip.
+Change one freely: it is remembered; **Reset layout** brings the preset back, **Save as mine**
+keeps a copy. Preset fields for this: `order`, `about`, `headers`, `select` (`workspace.zig`).
+In a small window a `hide` panel that would fall below its `min` is left out until there is room.
+
 ## Screenshots (taken over MCP, `ui_screenshot`, 1440 × 900 window at 2×)
 
 | File | What |

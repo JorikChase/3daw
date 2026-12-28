@@ -1,0 +1,84 @@
+// 3DAW workflow preset "Production" (D160): browser and patterns at hand, step sequencer over a tall note editor.
+// Live's gestures, headers and shortcuts stay (`headers`); sizes are logical pt at 100 % zoom.
+// Schema: src/ui/workspace.zig, docs/workspaces/README.md.
+.{
+    .schema = "3daw.workspace/1",
+    .id = "production",
+    .label = "Production",
+    .about = "Write beats and parts",
+    .order = 1,
+    .headers = "live",
+    .provenance = "3DAW's own layout (D160).",
+    .reference_window = .{ 1512, 982 },
+
+    .root = .{ .id = "window", .kind = .column, .children = .{
+        .{ .id = "control_bar", .kind = .bar, .size = 56, .editor = "control_bar", .source = "ours" },
+        .{ .id = "body", .kind = .row, .children = .{
+            .{ .id = "left", .kind = .column, .size = 240, .min = 160, .collapse = .hide, .toggle = "view.browser", .source = "ours", .children = .{
+                .{ .id = "browser", .kind = .area, .min = 260, .editor = "browser", .collapse = .full_height, .source = "ours" },
+                .{ .id = "patterns", .kind = .area, .editor = "patterns", .size = 190, .min = 80, .collapse = .hide, .toggle = "view.patterns", .source = "ours" },
+            } },
+            .{ .id = "right", .kind = .column, .children = .{
+                .{ .id = "overview", .kind = .bar, .size = 16, .editor = "overview", .toggle = "view.overview", .source = "ours" },
+                .{ .id = "main", .kind = .area, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .min = 110, .toggle = "view.main.swap", .source = "ours" },
+                .{ .id = "steps", .kind = .area, .editor = "step_seq", .size = 170, .min = 120, .collapse = .hide, .toggle = "view.steps", .source = "ours" },
+                .{ .id = "detail", .kind = .area, .editor = "clip", .alt_editors = .{ "clip", "device_chain" }, .size = 270, .min = 72, .collapse = .strip, .toggle = "view.detail.swap", .source = "ours" },
+            } },
+        } },
+        .{ .id = "status_bar", .kind = .bar, .size = 20, .editor = "status_bar", .source = "ours" },
+    } },
+
+    .sections = .{
+        .{ .editor = "arrangement", .id = "track_height", .visible = true, .size = 51 },
+        .{ .editor = "arrangement", .id = "mixer.io", .visible = false },
+    },
+
+    .toggles = .{
+        .{ .action = "view.patterns", .mac = "Cmd+Opt+L", .win = "Ctrl+Alt+L", .kind = .show_hide, .target = "patterns" },
+        .{ .action = "view.steps", .mac = "Cmd+Opt+T", .win = "Ctrl+Alt+T", .kind = .show_hide, .target = "steps" },
+        .{ .action = "view.main.swap", .mac = "Tab", .win = "Tab", .kind = .swap, .target = "main" },
+        .{ .action = "view.detail.swap", .mac = "Shift+Tab", .win = "Shift+Tab", .kind = .swap, .target = "detail" },
+        .{ .action = "view.detail.swap.alt", .mac = "F12", .win = "F12", .kind = .swap, .target = "detail" },
+        .{ .action = "view.detail.stack", .mac = "Opt-click view toggle", .win = "Alt-click view toggle", .kind = .stack, .target = "detail" },
+        .{ .action = "view.browser", .mac = "Cmd+Opt+B", .win = "Ctrl+Alt+B", .target = "left" },
+        .{ .action = "view.overview", .mac = "Cmd+Opt+O", .win = "Ctrl+Alt+O", .target = "overview" },
+        .{ .action = "view.io", .mac = "Cmd+Opt+I", .win = "Ctrl+Alt+I", .target = "mixer.io" },
+        .{ .action = "view.sends", .mac = "Cmd+Opt+S", .win = "Ctrl+Alt+S", .target = "mixer.sends" },
+        .{ .action = "view.returns", .mac = "Cmd+Opt+R", .win = "Ctrl+Alt+R", .target = "mixer.returns" },
+        .{ .action = "view.mixer", .mac = "Cmd+Opt+M", .win = "Ctrl+Alt+M", .target = "mixer" },
+        .{ .action = "view.clip", .mac = "Cmd+Opt+3", .win = "Ctrl+Alt+3", .target = "detail" },
+        .{ .action = "view.device", .mac = "Cmd+Opt+4", .win = "Ctrl+Alt+4", .target = "detail" },
+        .{ .action = "view.learn", .mac = "Cmd+Opt+7", .win = "Ctrl+Alt+7", .target = "left" },
+        .{ .action = "view.take_lanes", .mac = "Cmd+Opt+U", .win = "Ctrl+Alt+U", .target = "take_lanes" },
+        .{ .action = "view.filter", .mac = "Cmd+Opt+G", .win = "Ctrl+Alt+G", .target = "browser" },
+        .{ .action = "view.plugin_windows", .mac = "Cmd+Opt+P", .win = "Ctrl+Alt+P" },
+        .{ .action = "view.video", .mac = "Cmd+Opt+V", .win = "Ctrl+Alt+V" },
+        .{ .action = "view.second_window", .mac = "Cmd+Shift+W", .win = "Ctrl+Shift+W" },
+        // D80: Shift+Space opens the command palette in every workspace (Cmd+K stays). Live's
+        // Shift+Space "continue play from stop point" moves to Opt+Space; 3DAW's Stop never
+        // rewinds, so Space already continues. Rebind either here.
+        .{ .action = "palette.open", .mac = "Shift+Space", .win = "Shift+Space", .kind = .mode },
+        .{ .action = "transport.continue", .mac = "Opt+Space", .win = "Alt+Space", .kind = .mode },
+        .{ .action = "view.full_screen", .mac = "Ctrl+Cmd+F", .win = "F11" },
+        .{ .action = "mode.automation", .mac = "A", .win = "A", .kind = .mode },
+        .{ .action = "mode.draw", .mac = "B", .win = "B", .kind = .mode },
+        .{ .action = "midi.fold", .mac = "F", .win = "F", .kind = .mode },
+        .{ .action = "midi.fold_scale", .mac = "G", .win = "G", .kind = .mode },
+        .{ .action = "midi.highlight_scale", .mac = "K", .win = "K", .kind = .mode },
+        .{ .action = "midi.focus", .mac = "N", .win = "N", .kind = .mode },
+        .{ .action = "focus.control_bar", .mac = "Opt+0", .win = "Alt+0", .kind = .focus, .target = "control_bar" },
+        .{ .action = "focus.session", .mac = "Opt+1", .win = "Alt+1", .kind = .focus, .target = "main" },
+        .{ .action = "focus.arrangement", .mac = "Opt+2", .win = "Alt+2", .kind = .focus, .target = "main" },
+        .{ .action = "focus.clip", .mac = "Opt+3", .win = "Alt+3", .kind = .focus, .target = "detail" },
+        .{ .action = "focus.device", .mac = "Opt+4", .win = "Alt+4", .kind = .focus, .target = "detail" },
+        .{ .action = "focus.browser", .mac = "Opt+5", .win = "Alt+5", .kind = .focus, .target = "browser" },
+        .{ .action = "focus.learn", .mac = "Opt+7", .win = "Alt+7", .kind = .focus, .target = "left" },
+        .{ .action = "focus.clip_panel", .mac = "Opt+8", .win = "Alt+8", .kind = .focus, .target = "detail" },
+        .{ .action = "focus.arrangement_mixer", .mac = "Opt+Shift+M", .win = "Alt+Shift+M", .kind = .focus, .target = "mixer" },
+        .{ .action = "track.height.optimize", .mac = "H", .win = "H", .kind = .mode },
+        .{ .action = "track.width.optimize", .mac = "W", .win = "W", .kind = .mode },
+        .{ .action = "zoom.selection", .mac = "Z", .win = "Z", .kind = .mode },
+        .{ .action = "zoom.back", .mac = "X", .win = "X", .kind = .mode },
+    },
+    .focus_order = .{ "control_bar", "main", "steps", "detail", "browser", "patterns", "status_bar" },
+}

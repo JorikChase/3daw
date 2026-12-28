@@ -591,8 +591,90 @@ pub fn applyPalette(t: *Tokens, pal: *const Tokens) void {
         l.aero.sky = pal.look.aero.sky;
         l.aero.glass_tint = pal.look.aero.glass_tint;
         l.aero.shadow = pal.look.aero.shadow;
+        l.aero.backdrop = pal.look.aero.backdrop;
+        l.aero.shafts = pal.look.aero.shafts;
+        l.aero.floaters = pal.look.aero.floaters;
     }
     fixText(t);
+}
+
+/// The nearest colour to `c` that has `min`:1 on `bg` (moved toward black or white, whichever reads).
+pub fn readable(c: Rgba, bg: Rgba, min: f32) Rgba {
+    const white = tk.rgba(255, 255, 255, 255);
+    const black = tk.rgba(0, 0, 0, 255);
+    return reach(c, if (contrast(white, bg) >= contrast(black, bg)) white else black, &.{bg}, min);
+}
+
+/// A colour from hue (0–360), saturation and lightness (0–1): the "your own colours" strips.
+pub fn colorAt(h: f32, s: f32, l: f32) Rgba {
+    return fromHsl(h / 360, s, l, 255);
+}
+
+/// Your own palette from three colours: background, main colour, second colour. `base` gives the
+/// clip colours and tool hues. Everything else is derived, and contrast is fixed here: a
+/// background in the middle greys moves to where text reads, and every signal colour gets 3:1.
+pub fn paletteFrom(base: *const Tokens, bg_in: Rgba, main_in: Rgba, second_in: Rgba) Tokens {
+    const white = tk.rgba(255, 255, 255, 255);
+    const black = tk.rgba(0, 0, 0, 255);
+    const light = contrast(black, bg_in) > contrast(white, bg_in) * 1.15;
+    const ink = if (light) black else white;
+    const away = if (light) white else black;
+    const bg = reach(bg_in | 0xff000000, away, &.{ink}, if (light) 11 else 10);
+    const S = struct {
+        fn on(c: Rgba, b: Rgba) Rgba {
+            return readable(c | 0xff000000, b, 3);
+        }
+    };
+    var t = base.*;
+    t.bg_app = tk.mix(bg, black, if (light) 0.08 else 0.3);
+    t.surface_panel = bg;
+    t.surface_inset = if (light) tk.mix(bg, white, 0.5) else tk.mix(bg, black, 0.45);
+    t.surface_raised = tk.mix(bg, ink, 0.07);
+    t.surface_hover = tk.mix(bg, ink, 0.14);
+    t.area_header = tk.mix(bg, ink, 0.04);
+    t.line_divider = tk.mix(bg, black, if (light) 0.25 else 0.55);
+    t.line_grid = tk.mix(bg, ink, 0.06);
+    t.line_grid_bar = tk.mix(bg, ink, 0.14);
+    t.state_hover = tk.withAlpha(ink, 20);
+    t.state_pressed = tk.withAlpha(ink, 48);
+    t.waveform_body = tk.mix(bg, black, 0.4);
+    t.text_primary = tk.mix(ink, bg, 0.08);
+    t.text_secondary = tk.mix(ink, bg, 0.28);
+    t.text_dim = tk.mix(ink, bg, 0.42);
+    t.accent = S.on(main_in, bg);
+    t.accent_soft = tk.mix(bg, t.accent, 0.3);
+    t.selection_inactive = tk.mix(bg, t.accent, 0.15);
+    t.modulation = S.on(second_in, bg);
+    t.focus_ring = ink;
+    t.automation = S.on(base.automation, bg);
+    t.state_play = S.on(base.state_play, bg);
+    t.state_record = S.on(base.state_record, bg);
+    t.state_warn = S.on(base.state_warn, bg);
+    t.text_on_accent = if (contrast(white, t.accent) > contrast(black, t.accent)) white else black;
+    t.control_fill = tk.mix(bg, ink, 0.3);
+    t.control_well = t.surface_inset;
+    t.arrangement_lane = tk.mix(t.bg_app, t.surface_inset, 0.5);
+    t.control_text = t.text_primary;
+    t.loop_bar = t.accent;
+    t.overlay_glass = tk.withAlpha(bg, 184);
+    t.overlay_border = tk.withAlpha(ink, 26);
+    const l = &t.look;
+    l.light = light;
+    l.aero.backdrop = .none;
+    l.device_body = tk.mix(bg, ink, 0.02);
+    l.display_well = t.surface_inset;
+    l.device_line = t.line_divider;
+    l.device_rim = t.surface_hover;
+    l.track_plate = t.surface_raised;
+    l.screw = t.line_grid_bar;
+    l.ghost = tk.withAlpha(ink, 28);
+    for (&l.tool, 0..) |*tc, i| {
+        tc.a = S.on(if (i % 3 == 0) t.accent else if (i % 3 == 1) t.modulation else tk.mix(t.accent, t.modulation, 0.5), l.display_well);
+        tc.b = tk.mix(l.display_well, tc.a, 0.3);
+    }
+    for (&t.meter_stops) |*m| m.color = S.on(m.color, l.display_well);
+    fixText(&t);
+    return t;
 }
 
 // ------------------------------------------------------------------ resolving a stack

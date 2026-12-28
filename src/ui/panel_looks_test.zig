@@ -170,3 +170,149 @@ test "D196: the sheet and MCP set a panel's look; a missing theme is refused and
     try av.mcp(v, .{ .op = "panel_look", .area = n.name.slice(), .name = "app", .dir = "look" }, &w);
     try testing.expect(!pl.own(n));
 }
+
+fn hoverOn(f: *F, target: view.Target) !void {
+    const n = f.v.findNode(target) orelse {
+        std.debug.print("no node for {any}\n", .{target});
+        return error.TestUnexpectedResult;
+    };
+    try f.v.inject(.{ .pointer_move = .{ .x = n.rect.x + n.rect.w / 2, .y = n.rect.y + n.rect.h / 2 } });
+    f.frame();
+    f.frame();
+}
+fn press(f: *F, target: view.Target) !void {
+    const n = f.v.findNode(target) orelse return error.TestUnexpectedResult;
+    const x = n.rect.x + n.rect.w / 2;
+    const y = n.rect.y + n.rect.h / 2;
+    try f.v.inject(.{ .pointer_down = .{ .x = x, .y = y } });
+    try f.v.inject(.{ .pointer_up = .{ .x = x, .y = y } });
+    f.frame();
+    // the host's part: load the look that was asked for
+    for (f.v.requests.items) |r| if (r == .set_look) f.v.setTokens(try f.st.load(r.set_look.id));
+    f.frame();
+}
+
+test "D196: a look, its colours and a layout show while hovered, go back on leaving, stay on a click, and undo" {
+    const f = try testing.allocator.create(F);
+    defer testing.allocator.destroy(f);
+    try f.init();
+    defer f.deinit();
+    const v = &f.v;
+    const lk = struct {
+        fn of(op: ll.Op, val: u16) view.Target {
+            return .{ .ll = ll.code(op, val) };
+        }
+    }.of;
+    const id = struct {
+        fn is(x: *View, want: []const u8) !void {
+            try testing.expectEqualStrings(want, x.tok.look.id.slice());
+        }
+    }.is;
+    ll.open(v, .looks);
+    f.frame();
+    f.frame();
+    const serial = av.prefsKey(v);
+    // a look
+    try hoverOn(f, lk(.look, 5));
+    try id(v, "terminal");
+    try testing.expectEqual(serial, av.prefsKey(v)); // nothing to save
+    try hoverOn(f, lk(.done, 0));
+    try id(v, "classic");
+    try press(f, lk(.look, 5));
+    try id(v, "terminal");
+    try testing.expectEqual(@as(usize, 1), v.plook.undo.items.len);
+    // the app's colours, apart from the look
+    const own_bg = v.tok.surface_panel;
+    try hoverOn(f, lk(.pal, 5)); // Studio Light's
+    try testing.expect(v.tok.look.light and v.tok.look.skin == .terminal);
+    try hoverOn(f, lk(.done, 0));
+    try testing.expectEqual(own_bg, v.tok.surface_panel);
+    try press(f, lk(.pal, 5));
+    try hoverOn(f, lk(.done, 0));
+    try testing.expect(v.tok.look.light and v.tok.look.skin == .terminal and v.plook.pal.eql("studio-light"));
+    ll.key(v, .z, .{ .cmd = true });
+    f.frame();
+    try testing.expectEqual(own_bg, v.tok.surface_panel);
+    // one panel
+    ll.open(v, .panels);
+    f.frame();
+    f.frame();
+    const i = v.ll.sel;
+    try hoverOn(f, lk(.panel_look, 3));
+    try testing.expectEqualStrings("console", pl.of(v, i).look.id.slice());
+    try testing.expect(!pl.own(&av.tree(v).nodes[i]));
+    try press(f, lk(.panel_look, 3));
+    try testing.expect(av.tree(v).nodes[i].look.eql("console"));
+    ll.key(v, .z, .{ .cmd = true });
+    f.frame();
+    try testing.expect(!pl.own(&av.tree(v).nodes[i]));
+    ll.key(v, .z, .{ .cmd = true, .shift = true });
+    f.frame();
+    try testing.expect(av.tree(v).nodes[i].look.eql("console"));
+    // a layout
+    ll.open(v, .layouts);
+    f.frame();
+    f.frame();
+    const was = v.ws.active;
+    var eb: [64]av.Entry = undefined;
+    const es = av.entries(v, &eb);
+    var k: u16 = 0;
+    while (es[k].active) k += 1;
+    const other = es[k].open.?;
+    try hoverOn(f, lk(.ws, k));
+    try testing.expectEqual(other, v.ws.active);
+    f.v.inject(.{ .key = .{ .key = .escape, .mods = .{} } }) catch {};
+    f.frame();
+    try testing.expectEqual(was, v.ws.active);
+}
+
+test "D196: your own colours read in every look, wherever the background is; they save, delete and come back" {
+    const f = try testing.allocator.create(F);
+    defer testing.allocator.destroy(f);
+    try f.init();
+    defer f.deinit();
+    const v = &f.v;
+    const base = try f.st.load("studio-dark");
+    var bad: usize = 0;
+    var bi: usize = 0;
+    while (bi < 28) : (bi += 1) {
+        const h = @as(f32, @floatFromInt(bi % 7)) * 51;
+        const l = 0.03 + 0.31 * @as(f32, @floatFromInt(bi / 7));
+        for (0..6) |m| {
+            const q = theme.paletteFrom(&base, theme.colorAt(h, 0.5, l), theme.colorAt(@as(f32, @floatFromInt(m)) * 60, 0.9, 0.5), theme.colorAt(h, 0.4, l));
+            for (sm.themes) |x| {
+                var t = (try f.st.load(x.id));
+                theme.applyPalette(&t, &q);
+                for ([_]tk.Rgba{ t.text_primary, t.text_secondary, t.text_dim }) |c| if (worst(&t, c) < 4.5) {
+                    bad += 1;
+                };
+                if (theme.contrast(t.accent, t.surface_panel) < 2.95 or theme.contrast(t.text_on_accent, t.accent) < 4.5) bad += 1;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+
+    ll.open(v, .looks);
+    f.frame();
+    f.frame();
+    const before = v.tok.surface_panel;
+    try press(f, .{ .ll = ll.code(.own_new, 0) });
+    try press(f, .{ .ll = ll.code(.own_pick, 8) }); // a green background
+    try hoverOn(f, .{ .ll = ll.code(.done, 0) });
+    try testing.expect(v.tok.surface_panel != before); // shown while it is made
+    try press(f, .{ .ll = ll.code(.own_save, 0) });
+    try testing.expectEqualStrings("own-1", v.plook.pal.slice());
+    const made = v.tok.surface_panel;
+    try testing.expect(made >> 24 == 255 and (made >> 8 & 0xff) > (made & 0xff) + 10); // green, solid
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try av.writePrefs(v, &out.writer);
+    const z = try testing.allocator.dupeZ(u8, out.written());
+    defer testing.allocator.free(z);
+    pl.deleteOwn(v, "own-1");
+    f.frame();
+    try testing.expectEqual(before, v.tok.surface_panel);
+    try testing.expect(av.readPrefs(v, z));
+    f.frame();
+    try testing.expectEqual(made, v.tok.surface_panel);
+}

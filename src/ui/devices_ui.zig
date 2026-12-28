@@ -167,6 +167,13 @@ pub fn autoMinWidth(v: *const View, L: Layout, p: *const core.Project, d: *const
     return @max(minWidth(d), fxui.fitWidth(kind, rackRect(v, L, p).h + Layout.panel_title_h));
 }
 
+/// Width of a device whose full editor is open in a tool area (D67): just its name.
+pub const summary_w: f32 = 180;
+
+fn summaryOnly(v: *const View, d: *const core.Device) bool {
+    return vw.editors.toolShows(v, d.id);
+}
+
 /// Widths of a track's devices (unscrolled), written to `out` (first `out.len` devices).
 pub fn widths(v: *const View, L: Layout, p: *const core.Project, tr: *const core.Track, out: []f32) []f32 {
     const n = @min(out.len, tr.devices.items.len);
@@ -175,11 +182,11 @@ pub fn widths(v: *const View, L: Layout, p: *const core.Project, tr: *const core
     var fixed: f32 = 0;
     var basis: f32 = 0;
     for (tr.devices.items[0..n]) |*d| {
-        if (v.dev_w.get(d.id)) |w| fixed += std.math.clamp(w, minWidth(d), dev_w_max) else basis += defaultWidth(v, d);
+        if (summaryOnly(v, d)) fixed += summary_w else if (v.dev_w.get(d.id)) |w| fixed += std.math.clamp(w, minWidth(d), dev_w_max) else basis += defaultWidth(v, d);
     }
     const k = if (basis > 0) @max(0, avail - fixed) / basis else 0;
     for (tr.devices.items[0..n], 0..) |*d, i| {
-        out[i] = if (v.dev_w.get(d.id)) |w|
+        out[i] = if (summaryOnly(v, d)) summary_w else if (v.dev_w.get(d.id)) |w|
             std.math.clamp(w, minWidth(d), dev_w_max)
         else
             std.math.clamp(@floor(defaultWidth(v, d) * k), autoMinWidth(v, L, p, d), dev_w_max);
@@ -191,7 +198,7 @@ pub fn widths(v: *const View, L: Layout, p: *const core.Project, tr: *const core
         var i = n;
         while (i > 0) {
             i -= 1;
-            if (v.dev_w.get(tr.devices.items[i].id) != null) continue;
+            if (v.dev_w.get(tr.devices.items[i].id) != null or summaryOnly(v, &tr.devices.items[i])) continue;
             const rest = avail - sum;
             if (rest > 0) out[i] += rest;
             break;

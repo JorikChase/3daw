@@ -961,6 +961,7 @@ pub fn pointerUp(v: *View) void {
 /// that tab applies it, switching away restores the theme that was on before.
 pub fn syncLook(v: *View) void {
     if (v.ws.list.items.len == 0) return;
+    if (v.ll.ws_from != null) return; // D191: a layout shown while its card is hovered
     const k = v.ws.active;
     if (k == v.aero.last_ws) return;
     const first = v.aero.last_ws == std.math.maxInt(usize);

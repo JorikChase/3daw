@@ -530,7 +530,7 @@ test "↑ / ↓ with only a track selected (no insert marker) select the track a
 test "D117 other workspaces keep their layout (headers left, one control row)" {
     var f = F.init(testing.allocator) catch return error.SkipZigTest;
     defer f.deinit();
-    for (f.v.ws.list.items, 0..) |w, k| if (!w.id.eql("arrange_session")) {
+    for (f.v.ws.list.items, 0..) |w, k| if (!w.id.eql("arrange_session") and w.base.order == 0) { // the workflow presets (D160) have Live's
         av.switchTo(&f.v, k);
         try f.frame();
         const L = f.v.layout();

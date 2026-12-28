@@ -7,20 +7,20 @@
     .id = "specimen",
     .title = "Grow a sound: Specimen and Alchemy",
     .menu = "Grow a sound (Specimen)",
-    .about = "Breed a sound from the selected instrument in Alien Studio, then open the Specimen Lab.",
+    .about = "Breed a sound from the selected instrument in the Sound design layout, then open the Specimen Lab.",
     .order = 2,
     .steps = .{
         .{
             .target = "transport.layouts",
             .say = "Open the workspace menu (the grid button).",
-            .done = .{ .{ .node = "ctx_menu.item*|Alien Studio" } },
+            .done = .{ .{ .node = "ctx_menu.item*|Sound design" } },
             .show = .{ .{ .click = "transport.layouts" } },
         },
         .{
-            .target = "ctx_menu.item*|Alien Studio",
-            .say = "Choose Alien Studio.",
+            .target = "ctx_menu.item*|Sound design",
+            .say = "Choose Sound design.",
             .done = .{ .{ .node = "area.organism" } },
-            .show = .{ .{ .click = "ctx_menu.item*|Alien Studio" } },
+            .show = .{ .{ .click = "ctx_menu.item*|Sound design" } },
         },
         .{
             .target = "organism.act.0",

@@ -1348,8 +1348,7 @@ pub const View = struct {
 
     /// Swap the theme (D59): colours and look change, layout never does (theme.lockLayout).
     pub fn setTokens(v: *View, t: tk.Tokens) void {
-        v.tok = t;
-        v.theme_gen +%= 1;
+        plooks.setApp(v, &t); // D196: with the app's palette
     }
 
     pub fn resize(v: *View, w: f32, h: f32, scale: f32) void {
@@ -2557,6 +2556,7 @@ pub const View = struct {
             .hist_node, .hist_seg, .hist_canvas, .hist_branch, .hist_link => if (history_ui.wheel(v, x, dx, dy, mods)) return,
             else => {},
         }
+        if (editors.mixerWheel(v, x, y, dx, dy, mods)) return;
         if (av.scrolled(v, x, y, dy, mods)) return; // 3DAW editors: lists, ⌘+wheel = area zoom
         if (clip_view.scrolled(v, p, x, y, dx, dy, mods)) return; // the sample editor's own zoom / scroll
         if (piano.scrolled(v, L, p, x, y, dx, dy, mods)) return;
@@ -2794,6 +2794,8 @@ pub const View = struct {
         var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot, .glass_knob = glass_knob };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
+        @import("areas_view.zig").arrive(v, p); // D160
+        plooks.tick(v); // D196: the look under the pointer in the Layout & Look sheet
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)
         aero.emitGlass(v, &e); // D78: glass panels under the areas

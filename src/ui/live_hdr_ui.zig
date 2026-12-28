@@ -77,7 +77,7 @@ pub const State = struct {
 pub fn on(v: *const View) bool {
     if (v.lh.on) |o| return o;
     if (v.ws.list.items.len == 0) return false;
-    return av.cur(v).id.eql("arrange_session");
+    return av.liveStyle(v);
 }
 
 pub fn shown(v: *const View, s: Switch) bool {

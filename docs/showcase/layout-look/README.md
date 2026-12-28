@@ -38,15 +38,14 @@ who mostly rearrange panels. It is the least clear option for first-time users.
 
 - `c-map.jpg`
 
-## For Jorik to pick
+## The open questions, as chosen (D191, D196)
 
-1. Should A (Tabs) stay the default, or do you prefer B or C? Over MCP (`ui_layout_look`), all
-   three can still be compared.
-2. **Per-panel app look:** right now only the Specimen panel has a look of its own. Every other
-   panel uses the app look. Should any panel be able to use any look (for example, the mixer in
-   Console while the rest is Classic)? That needs a second set of theme colours per panel.
-3. Should the top bar get a visible button for this sheet (next to the Layouts button)? For now
-   it lives inside the Layouts menu so the Live view stays unchanged.
-4. **Live preview:** should a look card preview on hover before you click? Today a click applies
-   it, and clicking another card is the way back.
-5. **Shortcut:** is ⌘⌥⇧W right (⌘⌥W stays the plain workspace menu)?
+Built with the recommended answers; each can still be changed.
+
+1. **Tabs stay the default.** One choice per screen; B and C remain over MCP (`ui_layout_look`).
+2. **Any panel can wear any look** (D196), and separately any colours.
+3. **No extra top-bar button.** The Live default keeps its top bar (D122): the sheet is in the
+   layouts menu (grid button), ⇧Space and on ⌘⌥⇧W.
+4. **Pointing at a card previews it** in the whole app (or the one panel); leaving brings back
+   what was set, a click keeps it, ⌘Z in the sheet takes it back.
+5. **⌘⌥⇧W stays**, next to ⌘⌥W for the plain menu.

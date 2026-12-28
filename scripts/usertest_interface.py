@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""D193 / D196 interface user test, offscreen over MCP: values first, then panels in any look.
+"""Interface user test, offscreen over MCP: values (D193), panels in any look (D196), choosing with
+live preview, own colours and undo (D191), and the workflow presets (D160).
 
     python3 -I scripts/usertest_interface.py [--binary zig-out/bin/3daw] [--out docs/tests/interface]
 """
 import argparse, os, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Session  # noqa: E402
+from usertest_lib import Session, select_track  # noqa: E402
 from aero_glass_shots import song  # noqa: E402
 
 
@@ -113,8 +114,9 @@ def looks(S):
     cell = next(k for k, v in t.items() if k.startswith("ll.panel_look.") and v.get("name") == "Console")
     S.call("ui_click", id=cell)
     time.sleep(0.3)
-    pal = next(k for k, v in t.items() if k.startswith("ll.panel_pal.") and v.get("name") == "Arcade")
-    S.call("ui_click", id=pal)
+    S.call("ui_click", id="ll.seg.1")
+    time.sleep(0.3)
+    S.call("ui_click", id=named(S, "ll.panel_pal.", "Arcade"))
     time.sleep(0.3)
     S.shot("sheet-panel-picked")
     S.call("ui_key", key="escape")
@@ -125,19 +127,143 @@ def looks(S):
     S.shot("panel-floating")
 
 
+def named(S, prefix, name):
+    return next(k for k, v in S.tree().items() if k.startswith(prefix) and v.get("name") == name)
+
+
+def hover(S, nid, wait=0.35):
+    S.call("ui_hover", id=nid)
+    time.sleep(wait)
+
+
+def current(S):
+    r = S.call("ui_palette")
+    return r["look"], r["palette"]
+
+
+def choose(S):
+    """D191/D196: hover shows, leaving reverts, a click keeps, Cmd+Z takes back; own colours."""
+    def checked(prefix, name):
+        return (S.tree()[named(S, prefix, name)].get("states") or {}).get("checked")
+
+    S.call("ui_layout_look", part="looks")
+    time.sleep(0.4)
+    S.shot("sheet-looks")
+    hover(S, named(S, "ll.look.", "Terminal"))
+    S.shot("preview-look-hover")
+    S.check("choose", "look.hover_is_not_a_choice", checked("ll.look.", "Classic") is True, "Classic stays marked while Terminal shows")
+    hover(S, "ll.done")
+    S.shot("preview-look-left")
+    S.call("ui_click", id=named(S, "ll.look.", "Terminal"))
+    time.sleep(0.4)
+    S.check("choose", "look.click_keeps", current(S)[0] == "terminal", str(current(S)))
+    S.call("ui_click", id=named(S, "ll.pal.", "Warm Paper"))
+    time.sleep(0.4)
+    hover(S, "ll.done")
+    S.check("choose", "colours.apart_from_look", current(S) == ("terminal", "warm-paper"), str(current(S)))
+    S.shot("look-with-other-colours")
+    S.call("ui_key", key="z", cmd=True)
+    S.call("ui_key", key="z", cmd=True)
+    time.sleep(0.4)
+    S.check("choose", "undo.both", current(S) == ("classic", ""), str(current(S)))
+    S.call("ui_click", id="ll.own_new")
+    time.sleep(0.3)
+    S.shot("own-colours-start")
+    for nid in ("ll.own.0.15", "ll.own.0.26", "ll.own.1.3", "ll.own.2.12"):
+        S.call("ui_click", id=nid)
+        time.sleep(0.2)
+    hover(S, "ll.done")
+    S.shot("own-colours-picked")
+    S.call("ui_click", id="ll.own_save")
+    time.sleep(0.4)
+    S.check("choose", "own.saved_and_on", current(S)[1] == "own-1", str(S.call("ui_palette")["own"]))
+    S.call("ui_key", key="escape")
+    time.sleep(0.3)
+    S.shot("own-colours-app")
+    S.call("ui_palette", colors="#8a8a8a,#8a8a80,#7f7f8a", label="Hard case")
+    time.sleep(0.3)
+    S.shot("own-colours-hard-case")
+    S.call("ui_palette", palette="look")
+    S.call("ui_layout_look", part="panels")
+    time.sleep(0.4)
+    S.call("ui_click", id="ll.seg.0")
+    time.sleep(0.3)
+    hover(S, named(S, "ll.panel_look.", "Console"))
+    S.shot("sheet-panels-hover")
+    S.call("ui_click", id="ll.seg.1")
+    time.sleep(0.3)
+    S.shot("sheet-panels-colours")
+    S.call("ui_layout_look", part="layouts")
+    time.sleep(0.4)
+    S.shot("sheet-layouts")
+    hover(S, named(S, "ll.ws.", "Mixing"))
+    S.shot("preview-layout-hover")
+    hover(S, "ll.done")
+    S.check("choose", "layout.reverts", S.call("workspace_list")["active"] == "arrange_session", "leaving the card brings the layout back")
+    S.call("ui_key", key="escape")
+
+
+PRESETS = ["production", "mixing", "mastering", "sound_design", "recording", "editing"]
+
+
+def presets(S):
+    """D160: each workflow preset by its shortcut, then by one click in the menu; reset."""
+    for i, p in enumerate(PRESETS):
+        S.call("ui_key", key=str(i + 2), ctrl=True, alt=True)
+        time.sleep(0.5)
+        S.check("presets", f"{p}.shortcut", S.call("workspace_list")["active"] == p, f"Ctrl+Opt+{i + 2}")
+        S.shot(f"preset-{p}")
+    S.call("ui_click", id="transport.layouts")
+    time.sleep(0.3)
+    S.shot("layouts-menu")
+    S.call("ui_click", id=next(k for k, v in S.tree().items() if k.startswith("ctx_menu.item") and v.get("name", "").startswith("Mixing")))
+    time.sleep(0.3)
+    S.check("presets", "menu.one_click", S.call("workspace_list")["active"] == "mixing", "")
+    S.call("ui_key", key="1", ctrl=True, alt=True)
+    time.sleep(0.3)
+
+
+def band(S):
+    """A MIDI track with notes, a synth and effects, so every panel has something to show."""
+    q = 705600
+    t = S.call("track_add", name="Keys", kind="midi", color=0x4CC2D6, index=0)["created"]
+    S.call("device_add", track=t, kind="station")
+    S.call("device_add", track=t, kind="eq")
+    c = S.call("midi_clip_add", track=t, start=0, length=16 * q, name="Chords")["created"]
+    for b in range(4):
+        for k in (0, 4, 7, 11):
+            S.call("note_add", clip=c, key=60 + k + 2 * (b % 2), tick=b * 4 * q, length=3 * q, velocity=0.7)
+    main = next((x["id"] for x in S.call("project_get")["tracks"] if x.get("role") == "main"), None)
+    if main:
+        for kind in ("eq", "compressor", "limiter"):
+            S.call("device_add", track=main, kind=kind)
+    S.call("workspace_switch", name="arrange_session")
+    time.sleep(0.3)
+    select_track(S.m, t)
+    S.call("ui_double_click", id=f"arrangement.track.{t}.midi_clip.{c}")
+    time.sleep(0.3)
+    return t
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", default="zig-out/bin/3daw")
     ap.add_argument("--out", default="docs/tests/interface")
-    ap.add_argument("--part", default="")
+    ap.add_argument("--part", default="", help="values, looks, choose or presets")
+    ap.add_argument("--size", default="", help="window size, e.g. 1024x640")
     a = ap.parse_args()
-    with Session("interface", a.out, binary=a.binary, args=("--offscreen",)) as S:
+    with Session("interface", a.out, binary=a.binary, args=("--offscreen",) + (("--size", a.size) if a.size else ())) as S:
         song(S.m)
         time.sleep(0.8)
         if a.part in ("", "values"):
             values(S)
         if a.part in ("", "looks"):
             looks(S)
+        if a.part in ("", "choose"):
+            choose(S)
+        if a.part in ("", "presets"):
+            band(S)
+            presets(S)
     p, n = S.passed()
     print(f"{p}/{n}")
     os.makedirs(a.out, exist_ok=True)

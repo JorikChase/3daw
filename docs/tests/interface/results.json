@@ -1,8 +1,8 @@
 {
  "part": "interface",
  "date": "2026-12-28",
- "passed": 23,
- "total": 23,
+ "passed": 36,
+ "total": 36,
  "checks": [
   {
    "step": "values",
@@ -137,6 +137,84 @@
    "detail": "39 controls in the Console look too"
   },
   {
+   "step": "choose",
+   "id": "look.hover_is_not_a_choice",
+   "pass": true,
+   "detail": "Classic stays marked while Terminal shows"
+  },
+  {
+   "step": "choose",
+   "id": "look.click_keeps",
+   "pass": true,
+   "detail": "('terminal', '')"
+  },
+  {
+   "step": "choose",
+   "id": "colours.apart_from_look",
+   "pass": true,
+   "detail": "('terminal', 'warm-paper')"
+  },
+  {
+   "step": "choose",
+   "id": "undo.both",
+   "pass": true,
+   "detail": "('classic', '')"
+  },
+  {
+   "step": "choose",
+   "id": "own.saved_and_on",
+   "pass": true,
+   "detail": "[{'id': 'own-1', 'label': 'My colours 1', 'colors': ['#4b546b', '#f2c43a', '#4ad9d9']}]"
+  },
+  {
+   "step": "choose",
+   "id": "layout.reverts",
+   "pass": true,
+   "detail": "leaving the card brings the layout back"
+  },
+  {
+   "step": "presets",
+   "id": "production.shortcut",
+   "pass": true,
+   "detail": "Ctrl+Opt+2"
+  },
+  {
+   "step": "presets",
+   "id": "mixing.shortcut",
+   "pass": true,
+   "detail": "Ctrl+Opt+3"
+  },
+  {
+   "step": "presets",
+   "id": "mastering.shortcut",
+   "pass": true,
+   "detail": "Ctrl+Opt+4"
+  },
+  {
+   "step": "presets",
+   "id": "sound_design.shortcut",
+   "pass": true,
+   "detail": "Ctrl+Opt+5"
+  },
+  {
+   "step": "presets",
+   "id": "recording.shortcut",
+   "pass": true,
+   "detail": "Ctrl+Opt+6"
+  },
+  {
+   "step": "presets",
+   "id": "editing.shortcut",
+   "pass": true,
+   "detail": "Ctrl+Opt+7"
+  },
+  {
+   "step": "presets",
+   "id": "menu.one_click",
+   "pass": true,
+   "detail": ""
+  },
+  {
    "step": "harness",
    "id": "no.crash_report",
    "pass": true,
@@ -158,10 +236,29 @@
   "10-sheet-panels.png",
   "11-sheet-panel-picked.png",
   "12-panel-look-and-palette.png",
-  "13-panel-floating.png"
+  "13-panel-floating.png",
+  "14-sheet-looks.png",
+  "15-preview-look-hover.png",
+  "16-preview-look-left.png",
+  "17-look-with-other-colours.png",
+  "18-own-colours-start.png",
+  "19-own-colours-picked.png",
+  "20-own-colours-app.png",
+  "21-own-colours-hard-case.png",
+  "22-sheet-panels-hover.png",
+  "23-sheet-panels-colours.png",
+  "24-sheet-layouts.png",
+  "25-preview-layout-hover.png",
+  "26-preset-production.png",
+  "27-preset-mixing.png",
+  "28-preset-mastering.png",
+  "29-preset-sound_design.png",
+  "30-preset-recording.png",
+  "31-preset-editing.png",
+  "32-layouts-menu.png"
  ],
  "data": {
-  "wall_seconds": 28.2,
-  "app_log_tail": "info: 3DAW 38019db-20261228 starting; macOS 27.2.1; pid 76368\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.788 (build 788); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/b/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-76368/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:62083/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 51.8,
+  "app_log_tail": "info: 3DAW d338c1d-20261228 starting; macOS 27.2.1; pid 6168\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.801 (build 801); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/b/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-6168/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:57364/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

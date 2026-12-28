@@ -241,3 +241,53 @@ test "D191 look swatches match design/themes" {
     }
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "D160 the six workflow presets: ⌃⌥2–7, first in the list, Live's headers; reset, save as mine" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const v = &f.v;
+    const main = try core.project.ensureMain(&f.p, f.gpa);
+    _ = f.frame();
+    const names = [_][]const u8{ "arrange_session", "production", "mixing", "mastering", "sound_design", "recording", "editing" };
+    const keys = [_]T.Key{ .digit1, .digit2, .digit3, .digit4, .digit5, .digit6, .digit7 };
+    var eb: [64]av.Entry = undefined;
+    for (av.entries(v, &eb)[0..names.len], names) |e, n| try testing.expectEqualStrings(n, e.id);
+    for (keys, names) |k, n| {
+        f.key(k, .{ .ctrl = true, .alt = true });
+        try testing.expectEqualStrings(n, av.cur(v).id.slice());
+        try testing.expect(@import("live_hdr_ui.zig").on(v));
+        if (std.mem.eql(u8, n, "mastering")) try testing.expectEqual(main, v.sel_track.?);
+    }
+    // a changed preset goes back; a copy is yours and keeps the headers
+    f.key(.digit3, .{ .ctrl = true, .alt = true });
+    try testing.expect(!v.lh.show[0]);
+    const m = av.tree(v).find("mixer").?;
+    _ = try av.apply(v, m, .{ .set_editor = .history });
+    try av.resetActive(v);
+    try testing.expectEqual(at.Editor.mixer, av.tree(v).nodes[av.tree(v).find("mixer").?].editor);
+    f.key(.digit1, .{ .ctrl = true, .alt = true });
+    try testing.expect(v.lh.show[0]); // In/Out hidden for mixing only
+}
+
+test "D160 mixer panel: Main stays at the right, the wheel and the selection reach every track" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const v = &f.v;
+    const main = try core.project.ensureMain(&f.p, f.gpa);
+    var ids: [30]core.Id = undefined;
+    for (&ids, 0..) |*t, i| t.* = (try f.p.apply(f.gpa, .{ .add_track = .{ .name = core.Name.from("T"), .index = @intCast(i) } })).created;
+    _ = f.frame();
+    f.key(.digit3, .{ .ctrl = true, .alt = true });
+    try testing.expect(f.v.findNode(.{ .strip_title = main }) != null);
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[0] }) != null);
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[29] }) == null);
+    v.sel_track = ids[29];
+    _ = f.frame();
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[29] }) != null and f.v.findNode(.{ .strip_title = main }) != null);
+    const r = f.v.findNode(.{ .strip_title = main }).?.rect;
+    try v.inject(.{ .pointer_move = .{ .x = r.x + 5, .y = r.y + 5 } });
+    _ = f.frame();
+    try testing.expect(@import("editors_ui.zig").mixerWheel(v, r.x + 5, r.y + 5, 0, -3000, .{}));
+    _ = f.frame();
+    try testing.expect(f.v.findNode(.{ .strip_title = ids[0] }) != null);
+}
