@@ -59,7 +59,7 @@ pub fn button(k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on
         return;
     }
     const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
-    const on_c = if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+    const on_c = @import("../theme.zig").inkOn(t, on_color);
     var opts = o;
     opts.bg = if (on) on_color else t.surface_hover;
     opts.radius = t.radius_sm;

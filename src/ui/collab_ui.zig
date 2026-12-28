@@ -86,7 +86,7 @@ pub fn emitArrangement(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
             // flag with the initial on the ruler
             const fr = Rect{ .x = x - 0.5, .y = L.ruler.y + 2, .w = 11, .h = 11 };
             e.rect(fr, col, 2, clip);
-            if (pr.name.len > 0) e.text(.micro, pr.name[0..1], fr.x + 2.5, fr.y + 9, tk.rgba(0, 0, 0, 255), fr);
+            if (pr.name.len > 0) e.text(.micro, pr.name[0..1], fr.x + 2.5, fr.y + 9, vw.inkOn(&v.tok, col), fr);
         }
     }
     emitLink(v, e, L);
@@ -96,7 +96,7 @@ pub fn emitArrangement(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
         const label = std.fmt.bufPrint(&b, "Following {s} · Esc to stop", .{pr.name}) catch "Following";
         const r = Rect{ .x = L.lanes.x + 8, .y = L.arr.y + 6, .w = e.measure(.micro, label) + 16, .h = 18 };
         e.rect(r, peerCol(v, pr), 4, L.lanes);
-        e.text(.micro, label, r.x + 8, r.y + 12.5, tk.rgba(0, 0, 0, 255), r);
+        e.text(.micro, label, r.x + 8, r.y + 12.5, vw.inkOn(&v.tok, peerCol(v, pr)), r);
         v.node(.follow_chip, r, L.lanes);
         _ = t;
     };
@@ -154,7 +154,7 @@ pub fn emitSlot(v: *View, e: *draw.Emitter, p: *const core.Project, ti: usize, s
         const s = std.fmt.bufPrint(&b, "{d}", .{n}) catch "2";
         const br = Rect{ .x = sr.x + sr.w - 16, .y = sr.y + 2, .w = 14, .h = 12 };
         e.rect(br, v.tok.state_warn, 3, clip);
-        e.text(.micro, s, br.x + 4, br.y + 9.5, tk.rgba(0, 0, 0, 255), br);
+        e.text(.micro, s, br.x + 4, br.y + 9.5, vw.inkOn(&v.tok, v.tok.state_warn), br);
     }
 }
 
@@ -204,7 +204,7 @@ pub fn emitPiano(v: *View, e: *draw.Emitter, P: piano.Parts, cl: piano.ClipLoc, 
         chip_x -= w + 4;
         const r = Rect{ .x = chip_x, .y = G.y + 4, .w = w, .h = 14 };
         e.rect(r, col, 3, G);
-        e.text(.micro, pr.name, r.x + 5, r.y + 10.5, tk.rgba(0, 0, 0, 255), r);
+        e.text(.micro, pr.name, r.x + 5, r.y + 10.5, vw.inkOn(&v.tok, col), r);
     }
 }
 
@@ -244,7 +244,7 @@ pub fn emitTopBar(v: *View, e: *draw.Emitter, L: Layout) void {
         const s = std.fmt.bufPrint(&b, "{d}", .{@min(v.presence.unread, 99)}) catch "";
         const br = Rect{ .x = cr.x + cr.w - 10, .y = cr.y - 3, .w = e.measure(.micro, s) + 8, .h = 13 };
         e.rect(br, t.state_record, 6, full);
-        e.text(.micro, s, br.x + 4, br.y + 9.5, tk.rgba(255, 255, 255, 255), br);
+        e.text(.micro, s, br.x + 4, br.y + 9.5, vw.inkOn(t, t.state_record), br);
     }
 }
 
@@ -254,7 +254,7 @@ fn emitLink(v: *View, e: *draw.Emitter, L: Layout) void {
     const label = linkLabel(v, &lb) orelse return;
     const r = linkRect(v, e, L, label);
     e.rect(r, if (v.presence.link == .offline) t.surface_raised else tk.withAlpha(t.state_warn, 230), 4, L.lanes);
-    e.text(.micro, label, r.x + 8, r.y + 12.5, if (v.presence.link == .offline) t.text_primary else tk.rgba(0, 0, 0, 255), r);
+    e.text(.micro, label, r.x + 8, r.y + 12.5, if (v.presence.link == .offline) t.text_primary else vw.inkOn(t, tk.withAlpha(t.state_warn, 230)), r);
     v.node(.link_chip, r, L.lanes);
 }
 

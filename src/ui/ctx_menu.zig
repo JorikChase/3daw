@@ -1559,7 +1559,7 @@ fn emitList(v: *View, e: *draw.Emitter) void {
         const par = if (d == 0) nil else s.path[d - 1];
         if (d > 0 and par == nil) break;
         const r = levelRect(v, d);
-        if (!fglass.panel(v, e, r, t.radius_sm)) { // D187: Clear glass, else solid
+        if (!fglass.list(v, e, r, t.radius_sm, t.surface_raised)) { // D187: Clear glass, else solid
             e.rect(.{ .x = r.x + 2, .y = r.y + 3, .w = r.w, .h = r.h }, tk.withAlpha(tk.rgba(0, 0, 0, 255), 110), t.radius_sm, full);
             e.rect(r, t.surface_raised, t.radius_sm, full);
             outline(e, r, t.line_divider, full);

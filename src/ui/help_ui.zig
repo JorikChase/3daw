@@ -451,7 +451,7 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
     const b = g.box;
     // overlay glass (D26), drawn like the palette's: no backdrop blur yet, so the glass is
     // nearly opaque (palette.zig) over a soft shadow and a 1 px hairline
-    if (!fglass.panel(v, e, b, t.overlay_radius)) { // D187: Clear glass, else the solid overlay
+    if (!fglass.list(v, e, b, t.overlay_radius, t.surface_raised)) { // D187: Clear glass, else the solid overlay
         e.rect(.{ .x = b.x - 6, .y = b.y + 6, .w = b.w + 12, .h = b.h + 16 }, tk.withAlpha(t.overlay_shadow, @intFromFloat(60 * a)), t.overlay_radius + 6, full);
         e.rect(b, fade(t.overlay_border, a), t.overlay_radius, full);
         const glass_a: f32 = @floatFromInt(@max(t.overlay_glass >> 24, 245));

@@ -559,17 +559,17 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         v.node(.{ .solo = tr.id }, sr, col);
         xfadeKeys(v, e, tr, col, false);
         // pan (horizontal)
-        const pr = Rect{ .x = x + 6, .y = col.y + 46, .w = sw - 12, .h = 8 };
+        const pr = Rect{ .x = x + 6, .y = col.y + 43, .w = sw - 12, .h = 8 };
         e.rect(pr, t.surface_inset, 2, col);
         const pc = pr.x + pr.w / 2;
         const px = pc + tr.pan * pr.w / 2;
         e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1, @abs(px - pc)), .h = pr.h - 2 }, t.accent, 1, col);
         v.node(.{ .pan = tr.id }, pr, col);
         // D155: Width right under Pan
-        vw.emitWidthBox(v, e, .{ .x = x + 6, .y = col.y + 57, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.surface_inset, t.accent, t.text_secondary, false, col);
+        vw.emitWidthBox(v, e, .{ .x = x + 6, .y = col.y + 53, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.surface_inset, t.accent, t.text_secondary, false, col);
         // gain: value + bar; meter
         var gb: [16]u8 = undefined;
-        e.text(.micro, std.fmt.bufPrint(&gb, "{d:.1} dB", .{tr.gain_db}) catch "", x + 6, col.y + 70, t.text_secondary, col);
+        e.text(.micro, std.fmt.bufPrint(&gb, "{d:.1} dB", .{tr.gain_db}) catch "", x + 6, col.y + 71.5, t.text_secondary, col);
         const gr = Rect{ .x = x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
         e.rect(gr, t.surface_inset, 2, col);
         const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
@@ -645,16 +645,16 @@ fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usiz
     v.node(.{ .solo = tr.id }, sr, col);
     xfadeKeys(v, e, tr, col, true);
     // pan: bipolar from the centre
-    const pr = Rect{ .x = col.x + 6, .y = col.y + 46, .w = sw - 12, .h = 8 };
+    const pr = Rect{ .x = col.x + 6, .y = col.y + 43, .w = sw - 12, .h = 8 };
     e.rect(pr, t.look.display_well, 0, col);
     const pc = pr.x + pr.w / 2;
     const px = pc + tr.pan * pr.w / 2;
     e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1.5, @abs(px - pc)), .h = pr.h - 2 }, c, 0, col);
     e.rect(.{ .x = pc - 0.5, .y = pr.y - 1, .w = 1, .h = pr.h + 2 }, t.text_dim, 0, col);
     v.node(.{ .pan = tr.id }, pr, col);
-    vw.emitWidthBox(v, e, .{ .x = col.x + 6, .y = col.y + 57, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.look.display_well, c, t.text_secondary, false, col); // D155
+    vw.emitWidthBox(v, e, .{ .x = col.x + 6, .y = col.y + 53, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.look.display_well, c, t.text_secondary, false, col); // D155
     var gb: [16]u8 = undefined;
-    _ = skin.readout(e, t, col.x + 6, col.y + 60, 8, std.fmt.bufPrint(&gb, "{d:.1}", .{tr.gain_db}) catch "", t.text_primary, col);
+    _ = skin.readout(e, t, col.x + 6, col.y + 64.5, 8, std.fmt.bufPrint(&gb, "{d:.1}", .{tr.gain_db}) catch "", t.text_primary, col);
     const gr = Rect{ .x = col.x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
     const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
     if (@import("glass_slider.zig").enabled(t)) @import("glass_slider.zig").slider(e, t, gr, u, .{}, col) else skin.bar(e, t, gr, u, c, col); // D123

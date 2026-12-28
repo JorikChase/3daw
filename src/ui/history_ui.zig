@@ -460,7 +460,7 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
         // a stub's flag sits beside its ring; a lane's above where it starts
         const lr = if (l.nodes.len == 0) Rect{ .x = x, .y = ly - 6.5, .w = lw, .h = 13 } else Rect{ .x = x, .y = ly - 22, .w = lw, .h = 13 };
         e.rect(lr, tk.withAlpha(col, if (l.branch == g.cur) 255 else 70), 3, bclip);
-        e.text(.micro, lbl, lr.x + 4, lr.y + 9.5, if (l.branch == g.cur) tk.rgba(0, 0, 0, 255) else t.text_primary, bclip);
+        e.text(.micro, lbl, lr.x + 4, lr.y + 9.5, if (l.branch == g.cur) vw.inkOn(t, col) else t.text_primary, bclip);
     }
     // ---- D132 links to other projects: a dashed curve from the step to a tag with the name
     for (g.links, 0..) |l, li| {
@@ -521,7 +521,7 @@ pub fn linkTag(s: *const State, g: *const G.Graph, i: usize, w: f32) ?Rect {
 fn abTag(e: *draw.Emitter, t: *const tk.Tokens, x: f32, y: f32, lbl: []const u8, clip: Rect) void {
     const r = Rect{ .x = x - 6, .y = y + 9, .w = 12, .h = 12 };
     e.rect(r, if (lbl[0] == 'B') t.state_warn else t.accent, 3, clip);
-    e.text(.micro, lbl, x - e.measure(.micro, lbl) / 2, y + 18.5, tk.rgba(0, 0, 0, 255), clip);
+    e.text(.micro, lbl, x - e.measure(.micro, lbl) / 2, y + 18.5, vw.inkOn(t, if (lbl[0] == 'B') t.state_warn else t.accent), clip);
 }
 
 fn indexIn(ids: []const u32, id: u32) ?usize {
@@ -794,7 +794,7 @@ fn drawMini(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) vo
         for ([_]struct { n: u16, l: []const u8 }{ .{ .n = row.devices, .l = "D" }, .{ .n = row.automation, .l = "A" }, .{ .n = row.contents, .l = "N" } }) |bd| {
             if (bd.n == 0) continue;
             e.rect(.{ .x = bx, .y = y + 2, .w = 9, .h = @min(rh - 3, 11) }, t.state_warn, 2, clip);
-            if (rh >= 9) e.text(.micro, bd.l, bx + 1.5, y + @min(rh - 3, 11) - 0.5, tk.rgba(0, 0, 0, 255), clip);
+            if (rh >= 9) e.text(.micro, bd.l, bx + 1.5, y + @min(rh - 3, 11) - 0.5, vw.inkOn(t, t.state_warn), clip);
             bx -= 10;
         }
         if (row.change) |ch| if (ch == .removed) e.rect(.{ .x = x0, .y = y + rh * 0.5, .w = tw, .h = 1 }, tk.withAlpha(t.state_record, 120), 0, clip);
