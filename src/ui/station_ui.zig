@@ -23,6 +23,7 @@ const vw = @import("view.zig");
 const values = @import("values_ui.zig");
 const states = @import("states_ui.zig");
 pub const lay = @import("station_layout.zig");
+const curve_ui = @import("station_curve.zig");
 pub const patch = @import("station_patch.zig");
 const playing = @import("station_play.zig");
 
@@ -39,7 +40,7 @@ const section_names = [_][]const u8{ "Oscillators", "Filters", "Envelopes", "LFO
 const n_sections = section_names.len;
 
 /// What a click or drag on `.station` means: kind << 16 | index.
-pub const Hit = enum(u16) { pick, choose, toggle, sect, big, scene, osc, flt, env, lfo, slot, src, dot, cable, cable_del, preset, preset_prev, preset_next, preset_cat, preset_row, key, close, flt_xy, env_pt, design, arrs, arr_row, arr_save, arr_ren, arr_del, arr_reset, divide, grab, canvas, body, mod, mod_del, wire, jack, unroute, add, add_row, add_to, pad, pad_axis };
+pub const Hit = enum(u16) { pick, choose, toggle, sect, big, scene, osc, flt, env, lfo, slot, src, dot, cable, cable_del, preset, preset_prev, preset_next, preset_cat, preset_row, key, close, flt_xy, env_pt, design, arrs, arr_row, arr_save, arr_ren, arr_del, arr_reset, divide, grab, canvas, body, mod, mod_del, wire, jack, unroute, add, add_row, add_to, pad, pad_axis, curve, curve_pt, curve_tool, curve_shape };
 pub fn code(h: Hit, i: usize) u32 {
     return (@as(u32, @intFromEnum(h)) << 16) | @as(u32, @intCast(i));
 }
@@ -50,15 +51,15 @@ pub fn hitOf(c: u32) Hit {
 pub fn kindOf(c: u32) states.Kind {
     return switch (hitOf(c)) {
         // a picture, the backdrop of a list, the keys: nothing lights up under the pointer
-        .close, .flt_xy, .key, .canvas, .body, .pad => .none,
+        .close, .flt_xy, .key, .canvas, .body, .pad, .curve => .none,
         .divide => if (c & 0xffff == 6 or c & 0xffff == 7) .resize_ns else .resize_ew,
-        .grab => .grab,
+        .grab, .curve_pt => .grab,
         else => .button,
     };
 }
 
 const Rec = struct { param: bool, code: u32, r: Rect, canvas: bool = false };
-const Pop = union(enum) { none, choice: u16, presets, arrs, add };
+const Pop = union(enum) { none, choice: u16, presets, arrs, add, shapes: u8 };
 pub const Drag = union(enum) {
     none,
     /// A cable being pulled from source `src` (moved = it left the chip).
@@ -79,6 +80,10 @@ pub const Drag = union(enum) {
     /// A sound cable being pulled from oscillator output `o`.
     route: struct { o: u8, x0: f32, y0: f32, moved: bool = false },
     pad: Rect,
+    /// Steps of LFO `lfo` being drawn: the last one and its value.
+    steps: struct { lfo: u8, area: Rect, shape: core.project.Shape, last: u8, y: f32 },
+    /// Point `i` of LFO `lfo`'s curve, or the bend of the line that ends there.
+    curve: struct { lfo: u8, area: Rect, shape: core.project.Shape, i: u8, bend: bool, x0: f32, y0: f32 },
 };
 
 pub const State = struct {
@@ -128,6 +133,8 @@ pub const State = struct {
     /// LFOs shown in the patch view although nothing is cabled to them yet (bit per LFO).
     shown: u16 = 0,
     hud: hud.State = .{},
+    /// The picked point of the drawn LFO.
+    curve_pt: ?u8 = null,
 
     pub fn designIn(s: *const State, host: u8) lay.Design {
         return if (host == 0) s.arr.designOf() else s.rack_design;
@@ -971,6 +978,7 @@ pub fn envDisplay(c: *const Ctx, r: Rect, b: usize, which: usize) void {
 }
 
 pub fn lfoDisplay(c: *const Ctx, r: Rect, b: usize) void {
+    if (curve_ui.is(@intFromFloat(c.p[b]))) return curve_ui.emit(c, r, b);
     well(c, r);
     if (r.h < 16) return;
     const t: usize = @intFromFloat(c.p[b]);
@@ -1288,10 +1296,9 @@ fn drawRack(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
 // ------------------------------------------------------------------ lists over the panel
 
 fn hidden(p: *const Params, i: usize, k: usize) bool {
-    const names = S.choicesOf(p, i);
-    if (names[k].len == 0) return true;
-    // step sequencer, drawn and formula LFOs need an editor that is not there yet
-    if (i < S.n_engine and S.rows[i].choices.len == 10 and std.mem.eql(u8, names[7], "Step Sequencer")) return k >= 7 and @as(usize, @intFromFloat(p[i])) != k;
+    if (S.choicesOf(p, i)[k].len == 0) return true;
+    // formula LFOs need the engine's script language, which is not in the build
+    if (S.isLfoType(i)) return k == 9 and p[i] != 9;
     return false;
 }
 
@@ -1303,6 +1310,7 @@ pub fn popover(c: *const Ctx) void {
         .none => {},
         .arrs => arrList(c),
         .add => patch.addList(c),
+        .shapes => curve_ui.shapeList(c),
         .choice => |i| {
             const names = S.choicesOf(c.p, i);
             var n: usize = 0;
@@ -1562,6 +1570,7 @@ pub fn pointerDown(v: *View, target: anytype, x: f32, y: f32, clicks: u8) void {
     s.key = key;
     const nd = nodeAt(v, .{ .station = .{ .dev = target.dev, .code = target.code } }, x, y);
     const host: u8 = if (nd) |n| hostOf(s, target, n.rect) else 0;
+    if (h != .curve and h != .curve_pt and h != .curve_tool) s.curve_pt = null;
     if (h != .arr_ren) endRename(s); // a click elsewhere keeps what was typed
     if (h != .preset_row and h != .preset_cat and h != .preset_prev and h != .preset_next) s.browse_key = 0;
     switch (h) {
@@ -1747,6 +1756,7 @@ pub fn pointerDown(v: *View, target: anytype, x: f32, y: f32, clicks: u8) void {
             v.drag = .station_drag;
             playing.dragPad(v, s.drag.pad, x, y);
         },
+        .curve, .curve_pt, .curve_tool, .curve_shape => curve_ui.pointerDown(v, h, i, (nd orelse return).rect, x, y, clicks, host, key),
         .pad_axis => s.arr.xy[i] = (s.arr.xy[i] + 1) % S.n_macros,
     }
 }
@@ -1819,6 +1829,7 @@ pub fn pointerDrag(v: *View, x: f32, y: f32, fine: bool) void {
             s.pv[h].pan = .{ d.p0[0] + d.x0 - x, d.p0[1] + d.y0 - y };
         },
         .pad => |r| playing.dragPad(v, r, x, y),
+        .steps, .curve => curve_ui.pointerDrag(v, x, y),
         .divide => |*w| {
             const i = w.i;
             w.moved = w.moved or @abs(x - w.x0) + @abs(y - w.y0) > 3;
@@ -2043,7 +2054,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const pr = &f.dev.fx;
     const P = std.fmt.bufPrint;
     var ib: [64]u8 = undefined;
-    var vb: [512]u8 = undefined;
+    var vb: [1600]u8 = undefined;
     var nb: [96]u8 = undefined;
     var tb: [64]u8 = undefined;
     const pre0 = if (host == 0) "station" else "station_rack";
@@ -2076,17 +2087,27 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             .preset_row => S.presets.all[i].name,
             .preset_cat => std.meta.tags(S.presets.Cat)[i].label(),
             .slot => S.rows[S.fxType(S.fx_order[i])].name,
+            .curve => "LFO curve",
+            .curve_pt => try P(&nb, "Point {d}", .{(i & 0xff) + 1}),
+            .curve_tool => curve_ui.toolName(i),
+            .curve_shape => core.project.curve_presets[@min(i, core.project.curve_presets.len - 1)].name,
             else => @tagName(h),
         };
         const val: []const u8 = switch (h) {
             .pick => try P(&vb, "{{\"display\":\"{s}\"}}", .{S.text(pr, i, pr[i], &tb)}),
             .toggle => if (pr[i] >= 0.5) "{\"on\":true}" else "{\"on\":false}",
+            .curve => blk: {
+                var cw: std.Io.Writer = .fixed(&vb);
+                try curve_ui.writeValue(v, &cw, f.dev.id, i >> 8);
+                break :blk cw.buffered();
+            },
             .cable, .wire => try P(&vb, "{{\"depth\":{d:.3}}}", .{pr[S.routeDepth(i)]}),
             .preset => try P(&vb, "{{\"preset\":\"{s}\",\"cables\":{d},\"device\":{d},\"live\":{},\"armed\":\"{s}\",\"design\":\"{t}\",\"layout\":\"{s}\"}}", .{ if (presetNow(pr)) |k| S.presets.all[k].name else "", cables, f.dev.id, s.live, S.sources[s.src].name, s.designIn(host), arrName(s) }),
             else => "",
         };
         try View.put(w, first, filter, .{ .id = try P(&ib, "{s}.{s}.{d}", .{ pre, @tagName(h), i }), .parent = parent, .role = "button", .name = name, .rect = r.r, .visible = true, .value = val, .actions = switch (h) {
-            .src, .dot, .cable, .wire, .flt_xy, .env_pt, .divide, .grab, .mod, .jack, .canvas, .pad => "[\"click\",\"drag\"]",
+            .src, .dot, .cable, .wire, .flt_xy, .env_pt, .divide, .grab, .mod, .jack, .canvas, .pad, .curve => "[\"click\",\"drag\"]",
+            .curve_pt => "[\"drag\",\"double_click\"]",
             else => "[\"click\"]",
         } });
     }

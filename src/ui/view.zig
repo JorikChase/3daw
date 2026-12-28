@@ -1894,6 +1894,7 @@ pub const View = struct {
                 if ((e.key == .delete or e.key == .backspace) and !e.mods.cmd and live_ui.deleteSelected(v, p)) return; // D117 selected locator
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameKey(v, e.key, e.mods); // pad rename
                 if (v.station.ren != null) return station.renameKey(v, e.key, e.mods); // D195 a saved arrangement
+                if (!e.mods.cmd and @import("station_curve.zig").keyDown(v, e.key)) return; // D194 a point of a drawn LFO
                 // D80: Shift+Space opens the palette (⌘K too); inside it Shift+Space types a space
                 if (v.paletteChord(e.key, e.mods) and !(v.pal.open and e.key == .space)) {
                     const was = v.pal.open;
@@ -2111,6 +2112,7 @@ pub const View = struct {
         };
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
+        if (target != .station) v.station.curve_pt = null; // its keys are for what was clicked last
         if (rows.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D192
         if (!v.right_down and clicks < 2 and stretch_ui.pointerDown(v, L, p, target, x, mods)) return; // D118
         if (edit_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // R20

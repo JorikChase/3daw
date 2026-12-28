@@ -1,4 +1,4 @@
-# Synth Station: report (steps 1 to 5, and the presets)
+# Synth Station: report (steps 1 to 5, the presets, and the LFO editors)
 
 Engine, embedding, presets, the modular panel with its patch view, three designs and saved layouts.
 The HUD look has its own study: [docs/ux/hud-look-study.md](../../ux/hud-look-study.md). Guide:
@@ -49,6 +49,24 @@ is still when nothing changes; the look and Motion ▸ Off are still there after
 | ![play](../hud-look/shots/09-station-play.png) Play | ![app](../hud-look/shots/01-arrangement-devices.png) The whole app |
 | ![one panel](../hud-look/shots/06-one-panel-in-classic.png) One panel, the app in Classic | ![light](../hud-look/shots/11-station-light-colours.png) The look in light colours |
 
+## Steps and Drawn LFOs (`scripts/usertest_station_lfo.py`, offscreen, no sound)
+
+18 of 18 checks pass (`lfo/results.json`): one stroke sets all steps and is one undo step; count, glide,
+random; points added, moved, bent; one line's type; a ready-made shape; the same edit in Patch and over
+MCP; a drawn gate on the volume moves the level. The engine's output is compared with the curve:
+
+| What | Result |
+|---|---|
+| Drawn LFO against its curve | within 0.011 of ±1 (the engine's rate table drifts slightly in phase) |
+| Stepped LFO against its steps | exact, except within 0.3 % of a cycle at a jump |
+| Realtime = offline with both, allocations on the audio thread | bit-identical, none |
+
+| | |
+|---|---|
+| ![steps](lfo/shots/03-steps-big.png) Steps, expanded | ![drawn](lfo/shots/06-drawn-big.png) Drawn, expanded |
+| ![shapes](lfo/shots/05-shapes.png) Ready-made shapes | ![page](lfo/shots/08-playing.png) On the Page, playing |
+| ![patch](lfo/shots/10-hud-patch.png) On a Patch module, HUD look | ![hud](lfo/shots/12-hud-steps.png) Steps, HUD look |
+
 ## Tests
 
 Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202 of 1223 tests passed,
@@ -72,6 +90,10 @@ Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202
 - Presets with a mono mode were silent when a note came right after loading.
 - A live or preview note pressed and released within one audio block hung, on **every** instrument
   (`src/engine/render.zig`; an older bug, fixed here with a test).
+
+- Any curve on the timeline lost its line types (Hold, Smooth …) while one of its points was dragged,
+  and after an undo that changed only points (`overlay` in `src/core/schema.zig`; an older bug, fixed
+  here with a test).
 
 ## Choices I made
 
@@ -101,6 +123,13 @@ Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202
   choice for this style.
 - **No interface sounds and no glitch effects**: both would be taken for faults in an audio tool.
 - **Motion is a setting for the whole app** (Layouts ▸ Motion), so it also covers Alien Studio.
+- **A drawn LFO is stored as one of the timeline's curves**, hosted by the station, not as parameters: undo,
+  sync, saving and `curve_edit` came with it, and no parameter was used up.
+- **One cycle of a Steps LFO is the whole pattern**, so Rate sets the pattern's length, not a step's.
+- **At most 31 steps**: a curve holds 32 points.
+- **Steps and Drawn share one curve per LFO.** Drawn shows the steps as they are; Steps plays a drawn curve
+  as 16 steps, and changes it only when you edit.
+- **Presets hold no curves**, and loading one leaves yours alone.
 - **Filter cables follow a measurement of the engine**: in the serial routings "Both" sounds the same
   as "Filter 1", so no cable past filter 1 is drawn. A test holds this.
 
@@ -108,9 +137,9 @@ Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202
 
 - The HUD look was not tried with colour-blind viewers or by people using it. Four of the eight
   sources for its study could not be opened.
-- No editor for the step-sequencer, drawn (MSEG) and formula LFO shapes; they are hidden from the
-  list. The drawn ones should reuse the timeline's curve editor (`claude/timeline-tools-6f5d08`, not
-  merged yet), and their points need storage beside the parameters: only 59 of the 1024 are free.
+- The formula LFO is not offered: it needs the engine's script language, which is not in the build.
+- The step sequencer has no per-step retrigger or shuffle, which the engine's own has.
+- Drawn curves cannot be saved as one's own shapes from the station; the timeline's curve bar can.
 - The oscillator with audio input, and the effects for Airwindows, convolution and audio input, are
   not offered.
 - The web build has no engine.

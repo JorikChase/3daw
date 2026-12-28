@@ -29,6 +29,8 @@ pub const Param = extern struct {
 };
 
 const H = opaque {};
+/// Value -1..1 of a drawn LFO curve at a phase 0..1.
+pub const CurveFn = *const fn (curve: *const anyopaque, phase: f64) callconv(.c) f32;
 const c = struct {
     extern fn tdaw_synth_create(fs: f64) ?*H;
     extern fn tdaw_synth_destroy(s: *H) void;
@@ -40,6 +42,7 @@ const c = struct {
     extern fn tdaw_synth_wavetable(s: *H, scene: c_int, osc: c_int, data: [*]const f32, frames: c_int, size: c_int) bool;
     extern fn tdaw_synth_route(s: *H, slot: c_int, src: c_int, index: c_int, src_scene: c_int, dst: c_int) bool;
     extern fn tdaw_synth_seal(s: *H) void;
+    extern fn tdaw_synth_curve(s: *H, scene: c_int, lfo: c_int, eval: CurveFn, curve: *const anyopaque) void;
     extern fn tdaw_synth_set(s: *H, id: c_int, v: f32) void;
     extern fn tdaw_synth_set01(s: *H, id: c_int, v: f32) void;
     extern fn tdaw_synth_sync(s: *H, id: c_int, on: bool) void;
@@ -102,6 +105,11 @@ pub const Engine = struct {
     }
     pub fn seal(e: Engine) void {
         if (comptime available) c.tdaw_synth_seal(e.h);
+    }
+
+    /// LFO `lfo` (0..11), when its type is 8, plays `f(curve, phase)`. `curve` outlives the engine.
+    pub fn curve(e: Engine, scene: usize, lfo: usize, f: CurveFn, ctx: *const anyopaque) void {
+        if (comptime available) c.tdaw_synth_curve(e.h, @intCast(scene), @intCast(lfo), f, ctx);
     }
 
     // ---- realtime

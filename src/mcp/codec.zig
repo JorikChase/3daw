@@ -108,6 +108,7 @@ const name_overrides = .{
     .{ "loop_blocks", "blocks_loop" },
     .{ "blocks_range", "blocks_range" },
     .{ "edit_curve", "curve_edit" }, // D198
+    .{ "set_station_curve", "station_set_curve" }, // D194
     // ---- Native instruments (docs/instruments.md)
     .{ "add_zone", "zone_add" },
     .{ "edit_zone", "zone_edit" },

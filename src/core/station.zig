@@ -398,9 +398,17 @@ pub fn isSynced(p: *const Params, i: usize) bool {
 
 // ---------------------------------------------------------------- values
 
+/// The type of an LFO (`lfoAt(scene, l, 0)`).
+pub fn isLfoType(i: usize) bool {
+    if (i < scene_a or i >= scene_a + 2 * scene_len) return false;
+    const off = (i - scene_a) % scene_len;
+    return off >= s.lfo and off < s.lfo + n_lfos * lfo_len and (off - s.lfo) % lfo_len == 0;
+}
+
 /// The value handed to the engine for parameter `i` holding `v`.
 pub fn engineValue(p: *const Params, i: usize, v: f32) f32 {
     const r = &rows[i];
+    if (isLfoType(i) and v == 7) return 8; // "Steps" is a drawn curve too (station_curves.zig)
     if (dynOf(p, i)) |d| {
         const x = d.min + std.math.clamp(v, 0, 1) * (d.max - d.min);
         if (d.kind == .f and isSynced(p, i)) return syncedValue(d.class, x);

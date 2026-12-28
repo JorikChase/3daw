@@ -159,7 +159,7 @@ const ModJ = struct {
     smooth_ms: f32 = 10,
     source: core.Id = P.none,
 };
-const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{}, host: core.Id = P.none };
+const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{}, host: core.Id = P.none, slot: u8 = 0 };
 /// D192 placed tool blocks (version 11; `core.Block` with only the used curve points).
 const BlockJ = struct { id: core.Id, lane: core.Id, start: core.Tick, length: core.Tick, loop: core.Tick = 0, offset: core.Tick = 0, on: bool = true, own: bool = false, shape: ShapeJ = .{} };
 const TrackJ = struct {
@@ -325,7 +325,7 @@ pub fn deviceToJson(gpa: std.mem.Allocator, d: *const core.Device, modules: []co
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const ls = try arena_state.allocator().alloc(LaneJ, modules.len);
-    for (modules, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = try ShapeJ.of(arena_state.allocator(), &l.shape), .host = l.host };
+    for (modules, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = try ShapeJ.of(arena_state.allocator(), &l.shape), .host = l.host, .slot = l.slot };
     const f: DeviceFileJ = .{ .device = try deviceJ(arena_state.allocator(), d), .modules = ls };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .emit_null_optional_fields = false });
 }
@@ -347,7 +347,7 @@ pub fn deviceFromJson(gpa: std.mem.Allocator, text: []const u8) !DevicePreset {
     if (f.version > format_version) return error.UnsupportedVersion;
     var o: DevicePreset = .{ .device = deviceCore(f.device) };
     for (f.modules[0..@min(f.modules.len, max_preset_modules)]) |l| {
-        o.modules[o.n_modules] = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host };
+        o.modules[o.n_modules] = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host, .slot = l.slot };
         o.n_modules += 1;
     }
     return o;
@@ -395,7 +395,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
         for (t.devices.items, ds) |*d, *od| od.* = try deviceJ(a, d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
-        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = try ShapeJ.of(arena_state.allocator(), &l.shape), .host = l.host };
+        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = try ShapeJ.of(arena_state.allocator(), &l.shape), .host = l.host, .slot = l.slot };
         o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = t.width, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .blocks = bs_: {
             const bj = try a.alloc(BlockJ, t.blocks.items.len);
             for (t.blocks.items, bj) |*b, *ob| ob.* = .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = b.loop, .offset = b.offset, .on = b.on, .own = b.own, .shape = try ShapeJ.of(a, &b.shape) };
@@ -486,7 +486,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             tp.devices.appendAssumeCapacity(deviceCore(d));
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
-        for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host });
+        for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host, .slot = l.slot });
         for (t.blocks) |b| if (b.length >= P.blocks.min_len) {
             try tp.blocks.append(gpa, .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = if (b.loop >= P.blocks.min_len) b.loop else b.length, .offset = @max(0, b.offset), .on = b.on, .own = b.own, .shape = b.shape.toCore() });
         };
@@ -757,6 +757,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.clip, d.clip);
             try testing.expectEqual(c.on, d.on);
             try testing.expectEqual(c.host, d.host);
+            try testing.expectEqual(c.slot, d.slot);
             try expectSameShape(&c.shape, &d.shape);
         }
         try testing.expectEqual(x.blocks.items.len, y.blocks.items.len);

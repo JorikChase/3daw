@@ -35,6 +35,9 @@ bool tdaw_synth_wavetable(tdaw_synth *, int scene, int osc, const float *data, i
 // `src_scene` to parameter `dst`. false = the engine does not allow this pair, or a duplicate.
 bool tdaw_synth_route(tdaw_synth *, int slot, int src, int index, int src_scene, int dst);
 void tdaw_synth_seal(tdaw_synth *);
+// LFO `lfo` (0..11) of `scene`, when its type is 8 (drawn), plays `eval(curve, phase 0..1)` (-1..1).
+// Both must stay valid as long as the synth; `eval` is called on the audio thread.
+void tdaw_synth_curve(tdaw_synth *, int scene, int lfo, float (*eval)(const void *, double), const void *curve);
 
 // ---- realtime
 // A parameter in engine units (floats) or its index (ints and switches).

@@ -169,7 +169,10 @@ const Owner = struct { track: usize, clip: Id = none, auto: bool = false };
 
 /// What a block can sit on.
 pub fn ownerOf(p: *const Project, lane: Id) ?Owner {
-    if (p.findLane(lane)) |l| return .{ .track = l.track, .clip = p.tracks.items[l.track].lanes.items[l.lane].clip };
+    if (p.findLane(lane)) |l| {
+        const x = &p.tracks.items[l.track].lanes.items[l.lane];
+        return if (x.slot == 0) .{ .track = l.track, .clip = x.clip } else null; // D194: a synth's LFO is no tool
+    }
     if (p.findDevice(lane)) |l| return if (p.tracks.items[l.track].devices.items[l.device].kind == .shaper) .{ .track = l.track } else null;
     if (p.findAutoLane(lane)) |l| return .{ .track = l.track, .auto = true };
     return null;

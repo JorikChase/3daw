@@ -212,17 +212,24 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
         decode(P.Shape, p, key ++ ".", &.{ "n", "points" }, get);
         if (get.get(key ++ ".pts")) |v| if (v == .bytes) {
             const n = @min(v.bytes.len / 12, P.max_shape_points);
+            // points without their types beside them (`overlay`): the types stay
+            const keep = n == p.n and get.get(key ++ ".seg") == null;
             p.n = @intCast(n);
             for (0..n) |i| p.points[i] = .{
+                .seg = if (keep) p.points[i].seg else .curve,
+                .tan = if (keep) p.points[i].tan else P.curves.auto_tan,
                 .x = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 ..][0..4], .little)),
                 .y = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 + 4 ..][0..4], .little)),
                 .bend = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 + 8 ..][0..4], .little)),
             };
         };
-        if (get.get(key ++ ".seg")) |v| if (v == .bytes and v.bytes.len == @as(usize, p.n) * 5) for (0..p.n) |i| {
-            p.points[i].seg = std.enums.fromInt(P.curves.Seg, v.bytes[i * 5]) orelse .curve;
-            const tan: f32 = @bitCast(std.mem.readInt(u32, v.bytes[i * 5 + 1 ..][0..4], .little));
-            p.points[i].tan = if (tan >= -1 and tan <= 1) tan else P.curves.auto_tan;
+        if (get.get(key ++ ".seg")) |v| if (v == .bytes) {
+            const typed = v.bytes.len == @as(usize, p.n) * 5;
+            if (typed or v.bytes.len == 0) for (p.points[0..p.n], 0..) |*q, i| {
+                q.seg = if (typed) std.enums.fromInt(P.curves.Seg, v.bytes[i * 5]) orelse .curve else .curve;
+                const tan: f32 = if (typed) @bitCast(std.mem.readInt(u32, v.bytes[i * 5 + 1 ..][0..4], .little)) else P.curves.auto_tan;
+                q.tan = if (tan >= -1 and tan <= 1) tan else P.curves.auto_tan;
+            };
         };
         return;
     }
@@ -1202,12 +1209,18 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    // a curve's segment types come after its points: they need the new point count
+    for ([_]bool{ false, true }) |types| try overlayPass(a, p, ops, types);
+}
+
+fn overlayPass(a: Allocator, p: *P.Project, ops: []const u8, types: bool) !void {
     var r: Reader = .{ .b = ops };
     while (!r.done()) switch (try r.byte()) {
         'S' => {
             const map = try r.str();
             const key = try r.str();
             const v = try r.value();
+            if (std.mem.endsWith(u8, key, "shape.seg") != types) continue;
             var one: Lookup = .empty;
             try one.put(a, key, v);
             if (std.mem.eql(u8, map, "project")) {

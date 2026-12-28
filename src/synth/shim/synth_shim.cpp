@@ -229,6 +229,16 @@ bool tdaw_synth_route(tdaw_synth *t, int slot, int src, int index, int src_scene
     return t->routes[slot].r != nullptr;
 }
 
+void tdaw_synth_curve(tdaw_synth *t, int scene, int lfo, float (*eval)(const void *, double), const void *curve)
+{
+    if (scene < 0 || scene >= n_scenes || lfo < 0 || lfo >= n_lfos)
+        return;
+    auto &m = t->s->storage.getPatch().msegs[scene][lfo];
+    m.editMode = MSEGStorage::LFO; // one cycle = phase 0..1
+    m.tdawEval = eval;
+    m.tdawCurve = curve;
+}
+
 void tdaw_synth_seal(tdaw_synth *t)
 {
     UseRand use(t->rnd);

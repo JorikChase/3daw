@@ -247,6 +247,8 @@ pub const FxRef = struct {
     latency: u32 = 0,
     /// Native instruments: zones / pads (empty for FX).
     inst: Inst = .{},
+    /// The drawn LFO curves of a Synth Station.
+    curves: station.Curves = .{},
     /// Some pad params of this drum rack are automated (use `box.pads_ovr` while automated).
     pad_targets: bool = false,
     /// Synth Station: the engine built for this graph's structure (null: not in this build).
@@ -342,7 +344,7 @@ pub fn processStation(ref: *const FxRef, params: *const [F.max_params]f32, evs: 
     @memset(r, 0);
     const z = b.st.stn;
     z.dev = b.seed orelse b.id;
-    z.process(ref.eng, params, ev[0..n], x0, bpm, playing, l, r);
+    z.process(ref.eng, params, &ref.curves, ev[0..n], x0, bpm, playing, l, r);
     for (&b.gr, [3]f32{ z.level, z.voices, z.last_key }) |*a, v| a.store(@bitCast(v), .monotonic);
 }
 

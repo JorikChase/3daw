@@ -4,7 +4,8 @@
 # release tag + commit, shallow, with only the source submodules the engine needs: no JUCE, no
 # GUI, no LuaJIT, no Python. src/synth/build_part.zig compiles it when present; without it 3DAW
 # builds with the Synth Station's engine unavailable. Needs git (no GitHub login). About 1 GB on disk.
-# The clone is then patched (patches/*.patch): realtime-safe lists and locks, fixed random seeds.
+# The clone is then patched (patches/*.patch): realtime-safe lists and locks, fixed random seeds,
+# LFO curves drawn in 3DAW. Run it again after an update that adds a patch: it applies what is new.
 set -e
 cd "$(dirname "$0")"
 SURGE_TAG=v1.4.1
@@ -27,6 +28,7 @@ apply() {
   git -C "deps/$2" apply "$P" || { echo "Surge: patch $1 does not apply; delete src/synth/deps and run again"; exit 1; }
 }
 apply surge-1.4.1-3daw surge
+apply surge-1.4.1-drawn-lfo surge
 apply sst-basic-blocks-3daw surge/libs/sst/sst-basic-blocks
 apply eurorack-3daw surge/libs/eurorack/eurorack
 touch deps/.ready # last: build_part.zig takes a half-fetched folder as not there

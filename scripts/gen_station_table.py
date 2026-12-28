@@ -109,6 +109,9 @@ def choices(labels):
         order.append(key)
     return "&" + sets[key]
 
+# 3DAW's names for the two LFO types whose curve it draws itself (core/station_curves.zig)
+OWN = {"Step Sequencer": "Steps", "MSEG": "Drawn"}
+
 def ok_labels(r):
     return r["valtype"] == 0 and 1 < len(r["text"]) <= 64 and all(num(t)[0] is None or t[0] not in "-0123456789" for t in r["text"])
 
@@ -122,6 +125,7 @@ for r in P:
     ch = "&.{}"
     s = r["storage"]
     lab = r["text"]
+    if re.match(r"[ab]_lfo\d+_shape$", s): lab = [OWN.get(t, t) for t in lab]
     kind = {0: "int", 1: "sw", 2: "f"}[r["valtype"]]
     if s.endswith("_type") and s.startswith("fx"): lab = [t if i not in BAD_FX else "" for i, t in enumerate(lab)]
     if re.match(r"[ab]_osc\d_type", s): lab = [t if i not in BAD_OSC else "" for i, t in enumerate(lab)]

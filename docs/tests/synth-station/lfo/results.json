@@ -1,0 +1,126 @@
+{
+ "rows": [
+  {
+   "step": "type",
+   "id": "listed",
+   "pass": true,
+   "detail": "['Sine', 'Triangle', 'Square', 'Sawtooth', 'Noise', 'Sample & Hold', 'Envelope', 'Steps', 'Drawn']"
+  },
+  {
+   "step": "steps",
+   "id": "eight",
+   "pass": true,
+   "detail": "{'scene': 0, 'lfo': 0, 'lane': 0, 'steps': 8, 'glide': False, 'points': [[0.0, 1.0, 0.0], [0.125, 0.5, 0.0], [0.25, 0.75, 0.0], [0.375, 0.25, 0.0], [0.5, 0.875, 0.0], [0.625, 0.5, 0.0], [0.75, 0.625, 0.0], [0.875, 0.0, 0.0], [1.0, 1.0, 0.0]], 'segs': 'hhhhhhhhh', 'source': 'drawn'}"
+  },
+  {
+   "step": "steps",
+   "id": "stroke.draws.all",
+   "pass": true,
+   "detail": "[0.05, 0.163, 0.275, 0.388, 0.613, 0.725, 0.838, 0.95]"
+  },
+  {
+   "step": "steps",
+   "id": "one.undo",
+   "pass": true,
+   "detail": "{'scene': 0, 'lfo': 0, 'lane': 0, 'steps': 8, 'glide': False, 'points': [[0.0, 1.0, 0.0], [0.125, 0.5, 0.0], [0.25, 0.75, 0.0], [0.375, 0.25, 0.0], [0.5, 0.875, 0.0], [0.625, 0.5, 0.0], [0.75, 0.625, 0.0], [0.875, 0.0, 0.0], [1.0, 1.0, 0.0]], 'segs': 'hhhhhhhhh', 'source': 'drawn'}"
+  },
+  {
+   "step": "steps",
+   "id": "sixteen",
+   "pass": true,
+   "detail": "16"
+  },
+  {
+   "step": "steps",
+   "id": "glide",
+   "pass": true,
+   "detail": "{'scene': 0, 'lfo': 0, 'lane': 4, 'steps': 16, 'glide': True, 'points': [[0.0, 0.37, 0.0], [0.063, 0.68, 0.0], [0.125, 0.43, 0.0], [0.188, 0.36, 0.0], [0.25, 0.32, 0.0], [0.313, 0.33, 0.0], [0.375, 0.05, 0.0], [0.438, 0.17, 0.0], [0.5, 0.11, 0.0], [0.563, 0.56, 0.0], [0.625, 0.07, 0.0], [0.688, 0.05, 0.0], [0.75, 0.34, 0.0], [0.813, 0.92, 0.0], [0.875, 0.98, 0.0], [0.938, 0.82, 0.0], [1.0, 0.37, 0.0]], 'segs': 'sssssssssssssssss', 'source': 'drawn'}"
+  },
+  {
+   "step": "drawn",
+   "id": "keeps.the.steps",
+   "pass": true,
+   "detail": "17"
+  },
+  {
+   "step": "drawn",
+   "id": "point.added.and.moved",
+   "pass": true,
+   "detail": "[[0.0, 0.0, 0.0], [0.35, 1.0, -0.6], [0.625, 0.25, 0.0], [1.0, 1.0, 0.0]]"
+  },
+  {
+   "step": "drawn",
+   "id": "option.bends",
+   "pass": true,
+   "detail": "[[0.0, 0.0, 0.0], [0.35, 1.0, -0.6], [0.625, 0.25, 0.0], [1.0, 1.0, 0.78]]"
+  },
+  {
+   "step": "drawn",
+   "id": "one.line.smooth",
+   "pass": true,
+   "detail": "cccs"
+  },
+  {
+   "step": "mcp",
+   "id": "curve_edit",
+   "pass": true,
+   "detail": "[[0.0, 1.0, 0.0], [0.35, 0.0, -0.6], [0.625, 0.75, 0.0], [1.0, 0.0, 0.0]]"
+  },
+  {
+   "step": "mcp",
+   "id": "station_set_curve",
+   "pass": true,
+   "detail": "{'scene': 0, 'lfo': 0, 'lane': 4, 'steps': 0, 'glide': False, 'points': [[0.0, 1.0, 0.0], [0.5, 0.0, 0.0], [1.0, 1.0, 0.0]], 'segs': 'chh', 'source': 'drawn'}"
+  },
+  {
+   "step": "sound",
+   "id": "cabled",
+   "pass": true,
+   "detail": "station.cable.0"
+  },
+  {
+   "step": "sound",
+   "id": "level.follows",
+   "pass": true,
+   "detail": "level 0.0176 .. 0.1149"
+  },
+  {
+   "step": "patch",
+   "id": "small.picture",
+   "pass": true,
+   "detail": "['station.canvas.curve.0', 'station.curve.0']"
+  },
+  {
+   "step": "patch",
+   "id": "point.added",
+   "pass": true,
+   "detail": "[[0.0, 1.0, 0.0], [0.25, 0.8, 0.0], [0.5, 0.0, 0.0], [1.0, 1.0, 0.0]]"
+  },
+  {
+   "step": "timeline",
+   "id": "no.tool.row",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "shots": [
+  "01-types.png",
+  "02-steps-page.png",
+  "03-steps-big.png",
+  "04-steps-glide.png",
+  "05-shapes.png",
+  "06-drawn-big.png",
+  "07-drawn-page.png",
+  "08-playing.png",
+  "09-patch.png",
+  "10-hud-patch.png",
+  "11-hud-drawn.png",
+  "12-hud-steps.png"
+ ]
+}

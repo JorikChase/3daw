@@ -473,3 +473,156 @@ test "station HUD look: motion is short, ends, and is off when the user or the s
         try testing.expectEqual(@as(usize, if (m == .on or m == .calm) 2 else 0), moving - rest);
     }
 }
+
+const C = core.project.station_curves;
+const curves = core.project.curves;
+fn curveRect(f: *F, h: st.Hit, i: usize) !@import("draw.zig").Rect {
+    return (f.v.findNode(.{ .station = .{ .dev = f.dev_id, .code = st.code(h, i) } }) orelse return error.NoSuchNode).rect;
+}
+fn lfoShape(f: *F, slot: u8) ?core.project.Shape {
+    const l = C.laneOf(&f.p.tracks.items[0], f.dev_id, slot) orelse return null;
+    return l.shape;
+}
+fn setType(f: *F, lfo: usize, t: usize) !void {
+    _ = try f.h.do(f.gpa, &f.p, .{ .set_fx_param = .{ .device = f.dev_id, .param = @intCast(S.lfoAt(0, lfo, 0)), .value = @floatFromInt(t) } }, 0);
+    f.v.station.lfo = @intCast(lfo);
+    f.v.station.big = .lfo;
+    try f.frame();
+    try f.frame();
+}
+
+test "station LFO steps: a stroke draws across them in one undo step; count, glide, flip, reverse, random" {
+    var f = try F.init(testing.allocator, 1600, 1000);
+    defer f.deinit();
+    try setType(&f, 1, C.type_steps);
+    const slot = C.slotOf(0, 1);
+    try testing.expect(lfoShape(&f, slot) == null); // looking at it changes nothing
+    const r = try curveRect(&f, .curve, 1 << 8);
+    // from the first step's bottom to the last one's top
+    try f.drag(.{ r.x + r.w / 16, r.y + r.h - 1 }, .{ r.x + r.w * 15 / 16, r.y + 1 });
+    var s = lfoShape(&f, slot).?;
+    try testing.expectEqual(@as(?usize, 8), C.stepCount(&s));
+    try testing.expectEqual(@as(f32, 0), s.points[0].y);
+    try testing.expectEqual(@as(f32, 1), s.points[7].y);
+    for (0..7) |i| try testing.expect(s.points[i + 1].y >= s.points[i].y); // none jumped over
+    try testing.expect(s.points[3].y > 0.2 and s.points[3].y < 0.7);
+    _ = try f.h.undo(f.gpa, &f.p); // one step back: as before the stroke
+    try testing.expect(lfoShape(&f, slot) == null);
+    _ = try f.h.redo(f.gpa, &f.p);
+    try f.frame();
+    try f.click(.curve_tool, 1 << 8 | 1); // more
+    try testing.expectEqual(@as(?usize, 9), C.stepCount(&lfoShape(&f, slot).?));
+    try f.click(.curve_tool, 1 << 8 | 0);
+    try testing.expectEqual(s.points, lfoShape(&f, slot).?.points);
+    try f.click(.curve_tool, 1 << 8 | 2); // glide
+    s = lfoShape(&f, slot).?;
+    try testing.expect(C.isGlide(&s) and C.stepCount(&s) == @as(?usize, 8));
+    try f.click(.curve_tool, 1 << 8 | 10); // flip
+    try testing.expectEqual(@as(f32, 1), lfoShape(&f, slot).?.points[0].y);
+    try f.click(.curve_tool, 1 << 8 | 11); // reverse
+    try testing.expectEqual(@as(f32, 0), lfoShape(&f, slot).?.points[0].y);
+    try f.click(.curve_tool, 1 << 8 | 3); // random
+    const x = lfoShape(&f, slot).?;
+    try testing.expect(C.stepCount(&x) == @as(?usize, 8) and C.isGlide(&x) and !std.meta.eql(x.points, s.points));
+    // the other LFOs have no curve, and nothing shows up as a tool on the timeline
+    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[0].lanes.items.len);
+    var it: usize = 0;
+    for (f.v.nodes.items) |n| it += @intFromBool(n.target == .row);
+    try testing.expectEqual(@as(usize, 0), it);
+}
+
+test "station LFO drawn: add, move, bend, remove a point, line types, a ready-made shape; Steps keeps the curve" {
+    var f = try F.init(testing.allocator, 1600, 1000);
+    defer f.deinit();
+    try setType(&f, 0, C.type_drawn);
+    const n0 = C.default(C.type_drawn).n;
+    const r = try curveRect(&f, .curve, 0);
+    // a click in the open adds a point, and the same press moves it: one undo step
+    try f.drag(.{ r.x + r.w * 0.8, r.y + r.h * 0.3 }, .{ r.x + r.w * 0.75, r.y + r.h * 0.1 });
+    var s = lfoShape(&f, 1).?;
+    try testing.expectEqual(n0 + 1, s.n);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), s.points[3].x, 1e-4); // on the sixteenth
+    try testing.expectApproxEqAbs(@as(f32, 0.9), s.points[3].y, 0.02);
+    try testing.expectEqual(@as(?u8, 3), f.v.station.curve_pt);
+    _ = try f.h.undo(f.gpa, &f.p);
+    try testing.expect(lfoShape(&f, 1) == null);
+    _ = try f.h.redo(f.gpa, &f.p);
+    try f.frame();
+    // the point again, from its own handle; the neighbours stop it
+    const p = try f.at(.curve_pt, 3);
+    try f.drag(p, .{ r.x + 2, p[1] });
+    s = lfoShape(&f, 1).?;
+    try testing.expectEqual(s.points[2].x, s.points[3].x);
+    try testing.expect(s.valid());
+    // the first and the last point only go up and down
+    const e = try f.at(.curve_pt, 0);
+    try f.drag(e, .{ e[0] + 60, r.y + r.h / 2 });
+    s = lfoShape(&f, 1).?;
+    try testing.expectEqual(@as(f32, 0), s.points[0].x);
+    try testing.expectEqual(@as(f32, 0.5), s.points[0].y); // at rest, on the middle line
+    // Option bends the line under the pointer
+    const b0 = s.points[1].bend;
+    try f.v.inject(.{ .pointer_down = .{ .x = r.x + r.w * 0.1, .y = r.y + 4, .mods = .{ .alt = true } } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_move = .{ .x = r.x + r.w * 0.1, .y = r.y + 24, .mods = .{ .alt = true } } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_up = .{ .x = r.x + r.w * 0.1, .y = r.y + 24 } });
+    try f.frame();
+    try f.frame();
+    s = lfoShape(&f, 1).?;
+    try testing.expect(s.points[1].bend != b0);
+    try testing.expectEqual(n0 + 1, s.n);
+    // the picked line's type (Hold), only that one
+    try f.click(.curve_tool, 8);
+    s = lfoShape(&f, 1).?;
+    try testing.expectEqual(curves.Seg.hold, s.points[1].seg);
+    try testing.expectEqual(curves.Seg.curve, s.points[2].seg);
+    // Delete removes the picked point; after a click elsewhere the key is not ours
+    f.v.station.curve_pt = 2;
+    try key(&f, .delete, .{});
+    try f.frame();
+    try testing.expectEqual(n0, lfoShape(&f, 1).?.n);
+    try testing.expect(f.v.station.curve_pt == null);
+    // a double-click too
+    try doubleClick(&f, try f.at(.curve_pt, 1));
+    try testing.expectEqual(n0 - 1, lfoShape(&f, 1).?.n);
+    // a ready-made shape
+    try f.click(.curve_tool, 12);
+    const k = core.project.curvePresetIndex("Trance gate 3-3-2").?;
+    try f.click(.curve_shape, k);
+    s = lfoShape(&f, 1).?;
+    try testing.expectEqual(core.project.curve_presets[k].pts.len, s.n);
+    // as steps it becomes 16 of them; the stored curve waits until the steps are changed
+    try setType(&f, 0, C.type_steps);
+    try testing.expectEqual(s, lfoShape(&f, 1).?);
+    try f.click(.curve_tool, 0);
+    try testing.expectEqual(@as(?usize, 15), C.stepCount(&lfoShape(&f, 1).?));
+}
+
+test "station LFO curves: the patch view's small picture draws them too, at every size" {
+    var f = try F.init(testing.allocator, 1600, 1000);
+    defer f.deinit();
+    for ([_]usize{ C.type_steps, C.type_drawn }) |t| for ([_]usize{ 0, 7 }) |l| {
+        try setType(&f, l, t);
+        for (std.enums.values(@TypeOf(f.v.station.rack_design))) |d| for ([_]?st.Section{ null, .lfo }) |big| {
+            f.v.station.arr.design = @intFromEnum(d);
+            f.v.station.big = big;
+            try f.frame();
+            try f.frame();
+            try testing.expect(f.v.station.n_rec[0] < f.v.station.rec[0].len);
+        };
+    };
+    // drawn in the patch view: the same edit, and its module is picked
+    f.v.station.arr.design = 1;
+    f.v.station.big = null;
+    f.v.station.shown = 1;
+    f.v.station.insp = .osc;
+    try setType(&f, 0, C.type_steps);
+    f.v.station.big = null;
+    f.v.station.insp = .osc;
+    try f.frame();
+    const r = try curveRect(&f, .curve, 0);
+    try f.drag(.{ r.x + 3, r.y + 2 }, .{ r.x + 3, r.y + r.h - 2 });
+    try testing.expect(lfoShape(&f, 1).?.points[0].y < 0.15);
+    try testing.expectEqual(st.Section.lfo, f.v.station.insp);
+}

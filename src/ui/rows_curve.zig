@@ -74,7 +74,7 @@ pub const Item = struct { id: u8, r: Rect, label: []const u8, name: []const u8, 
 pub const max_items = 48;
 
 const Seg = struct { name: []const u8, seg: curves.Seg, bend: f32 };
-const segs = [_]Seg{
+pub const segs = [_]Seg{
     .{ .name = "Line (1)", .seg = .curve, .bend = 0 },
     .{ .name = "Bend (2)", .seg = .curve, .bend = 0.5 },
     .{ .name = "S curve (3)", .seg = .s_curve, .bend = 0.5 },
@@ -420,6 +420,27 @@ pub fn items(v: *const View, L: Layout, p: *const core.Project, rr: Rect, buf: *
     return buf[0..l.n];
 }
 
+/// A line type's icon.
+pub fn segPicture(k: usize) Shape {
+    const g = segs[k];
+    var s: Shape = .{};
+    s.points[0] = .{ .x = 0, .y = 0 };
+    s.points[1] = .{ .x = 1, .y = 1, .seg = g.seg, .bend = g.bend, .tan = 0 };
+    if (g.seg == .smooth) { // a wave through points, not the S
+        s.n = 4;
+        s.points[1] = .{ .x = 0.3, .y = 0.95, .seg = .smooth };
+        s.points[2] = .{ .x = 0.7, .y = 0.1, .seg = .smooth };
+        s.points[3] = .{ .x = 1, .y = 0.7, .seg = .smooth, .tan = 0.6 };
+        s.points[0].tan = 0.8;
+    }
+    if (g.seg == .hold) {
+        s.n = 3;
+        s.points[1] = .{ .x = 0.6, .y = 1, .seg = .hold };
+        s.points[2] = .{ .x = 1, .y = 1 };
+    }
+    return s;
+}
+
 /// The picture on an icon or a thumbnail.
 fn picture(v: *const View, it: *const Item) ?Shape {
     var s: Shape = .{};
@@ -431,21 +452,7 @@ fn picture(v: *const View, it: *const Item) ?Shape {
             curves.bake(&s);
         },
         id_seg...id_seg + segs.len - 1 => {
-            const g = segs[it.id - id_seg];
-            s.points[0] = .{ .x = 0, .y = 0 };
-            s.points[1] = .{ .x = 1, .y = 1, .seg = g.seg, .bend = g.bend, .tan = 0 };
-            if (g.seg == .smooth) { // a wave through points, not the S
-                s.n = 4;
-                s.points[1] = .{ .x = 0.3, .y = 0.95, .seg = .smooth };
-                s.points[2] = .{ .x = 0.7, .y = 0.1, .seg = .smooth };
-                s.points[3] = .{ .x = 1, .y = 0.7, .seg = .smooth, .tan = 0.6 };
-                s.points[0].tan = 0.8;
-            }
-            if (g.seg == .hold) {
-                s.n = 3;
-                s.points[1] = .{ .x = 0.6, .y = 1, .seg = .hold };
-                s.points[2] = .{ .x = 1, .y = 1 };
-            }
+            s = segPicture(it.id - id_seg);
         },
         id_preset...id_saved - 1 => P.curve_presets[it.id - id_preset].applyTo(&s),
         id_saved...id_saved + max_saved - 1 => {

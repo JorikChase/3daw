@@ -21,6 +21,8 @@ const synth = @import("synth");
 
 const F = core.fx;
 const S = core.station;
+const C = core.project.station_curves;
+const Shape = core.project.Shape;
 const Ev = dsp.inst.Ev;
 const Params = [F.max_params]f32;
 
@@ -35,6 +37,35 @@ const max_held = 64;
 pub const scope_len = 2048;
 pub const n_src = 41;
 const max_queue = 512;
+
+/// The drawn LFO curves of one station, made with the graph (control thread).
+pub const Curves = struct {
+    list: []const One = &.{},
+    /// Hash of the content: the audio thread copies the curves when it changes.
+    key: u64 = 0,
+    pub const One = struct { slot: u8, shape: Shape };
+
+    pub fn of(a: std.mem.Allocator, t: *const core.Track, d: *const core.Device) !Curves {
+        var l: std.ArrayList(One) = .empty;
+        var h = std.hash.Wyhash.init(1);
+        for (0..C.n_slots) |k| {
+            const slot: u8 = @intCast(k + 1);
+            const ty: usize = @intFromFloat(d.fx[S.lfoAt(k / S.n_lfos, k % S.n_lfos, 0)]);
+            if (ty != C.type_steps and ty != C.type_drawn) continue;
+            const lane = C.laneOf(t, d.id, slot);
+            const s = C.playing(ty, if (lane) |x| &x.shape else null);
+            h.update(&.{ slot, s.n });
+            h.update(std.mem.sliceAsBytes(s.points[0..s.n]));
+            try l.append(a, .{ .slot = slot, .shape = s });
+        }
+        return .{ .list = l.items, .key = h.final() };
+    }
+};
+
+fn evalCurve(ctx: *const anyopaque, phase: f64) callconv(.c) f32 {
+    const s: *const Shape = @ptrCast(@alignCast(ctx));
+    return @floatCast(2 * core.project.curves.eval(s, std.math.clamp(phase, 0, 0.9999999)) - 1);
+}
 const quiet_blocks = 64;
 
 /// One built engine. Control thread: create, refs, free. Audio thread: `e`, `applied`.
@@ -47,6 +78,9 @@ pub const Eng = struct {
     applied: Params,
     /// Cable `i` exists in the engine.
     cable: [S.n_routes]bool = @splat(false),
+    /// The curves its drawn LFOs read (audio thread).
+    shapes: [C.n_slots]Shape = @splat(.{}),
+    curves_key: u64 = 0,
 
     fn create(gpa: std.mem.Allocator, p: *const Params, key: u64, fs: f64) ?*Eng {
         const e = synth.Engine.create(fs) orelse return null;
@@ -78,6 +112,7 @@ pub const Eng = struct {
             z.cable[i] = e.route(i, r.src.id, r.src.index, r.src.scene, r.dst);
             if (z.cable[i]) e.routeDepth(i, p[S.routeDepth(i)]);
         }
+        for (&z.shapes, 0..) |*x, k| e.curve(k / S.n_lfos, k % S.n_lfos, evalCurve, x);
         e.seal();
         return z;
     }
@@ -109,7 +144,11 @@ pub const Eng = struct {
         }
     }
 
-    fn apply(z: *Eng, p: *const Params) void {
+    fn apply(z: *Eng, p: *const Params, cv: *const Curves) void {
+        if (z.curves_key != cv.key) {
+            z.curves_key = cv.key;
+            for (cv.list) |*x| z.shapes[x.slot - 1] = x.shape;
+        }
         const n = S.n;
         if (std.mem.eql(u8, std.mem.sliceAsBytes(z.applied[0..n]), std.mem.sliceAsBytes(p[0..n]))) return;
         for (z.applied[0..n], p[0..n], 0..) |*a, v, i| if (a.* != v) {
@@ -194,9 +233,9 @@ pub const Station = struct {
     // ---------------------------------------------------------------- audio thread
 
     /// One chunk: `evs` sorted by offset, `x0` = song sample of l[0].
-    pub fn process(s: *Station, eng: ?*Eng, p: *const Params, evs: []const Ev, x0: i64, bpm: f64, playing: bool, l: []f32, r: []f32) void {
+    pub fn process(s: *Station, eng: ?*Eng, p: *const Params, cv: *const Curves, evs: []const Ev, x0: i64, bpm: f64, playing: bool, l: []f32, r: []f32) void {
         const next = eng orelse return;
-        if (s.cur != next) s.take(next, p);
+        if (s.cur != next) s.take(next, p, cv);
         // a start, stop or jump: when nothing sounds, begin again like a fresh render at x0
         if (s.next_x == null or s.next_x.? != x0) {
             if (s.quiet >= quiet_blocks and s.nheld == 0 and s.nq == 0) {
@@ -223,7 +262,7 @@ pub const Station = struct {
             o += m;
             if (s.ph == block) {
                 s.ph = 0;
-                s.cell(p, x0 + @as(i64, @intCast(o)) - block, bpm, playing);
+                s.cell(p, cv, x0 + @as(i64, @intCast(o)) - block, bpm, playing);
             }
         }
         var sum: f64 = 0;
@@ -241,7 +280,7 @@ pub const Station = struct {
     }
 
     /// Take over a new engine: the old one fades, held notes start again on the new one.
-    fn take(s: *Station, next: *Eng, p: *const Params) void {
+    fn take(s: *Station, next: *Eng, p: *const Params, cv: *const Curves) void {
         if (s.old) |o| o.held.store(false, .release);
         s.old = null;
         if (s.cur) |c| {
@@ -256,15 +295,15 @@ pub const Station = struct {
         }
         next.held.store(true, .release);
         s.cur = next;
-        next.apply(p);
+        next.apply(p, cv);
         for (s.held[0..s.nheld]) |h| next.e.noteOn(h.ch, h.key, h.vel, h.id);
         if (s.nheld > 0) s.pristine = false;
     }
 
     /// One complete grid cell starting at song sample `x`.
-    fn cell(s: *Station, p: *const Params, x: i64, bpm: f64, playing: bool) void {
+    fn cell(s: *Station, p: *const Params, cv: *const Curves, x: i64, bpm: f64, playing: bool) void {
         const z = s.cur.?;
-        z.apply(p);
+        z.apply(p, cv);
         for (s.q[0..s.nq]) |e| s.event(z, e, x);
         s.nq = 0;
         const ppq = if (bpm > 0) @as(f64, @floatFromInt(x)) / s.fs * bpm / 60 else 0;
