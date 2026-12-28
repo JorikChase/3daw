@@ -1,0 +1,164 @@
+{
+ "part": "timeline-tools",
+ "date": "2026-12-28",
+ "passed": 19,
+ "total": 19,
+ "checks": [
+  {
+   "step": "rows",
+   "id": "hosted_and_lanes_have_rows",
+   "pass": true,
+   "detail": "['arrangement.track.2.row.10', 'arrangement.track.2.row.10.name', 'arrangement.track.2.row.10.on', 'arrangement.track.2.row.8', 'arrangement.track.2.row.8.name', 'arrangement.track.2.row.8.on', 'arrangement.track.2.row.9', 'arrangement.track.2.row.9.name']"
+  },
+  {
+   "step": "rows",
+   "id": "click_opens",
+   "pass": true,
+   "detail": "{'tool': 'volume', 'from': 'track', 'open': True, 'loops': True, 'depth': 1.0, 'points': [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], 'readout': '0.0 dB', 'at': 0}"
+  },
+  {
+   "step": "draw",
+   "id": "block_over_bars_2_3",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0}, {'x': 1, 'y': 1, 'bend': 0}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "move",
+   "id": "snaps_two_bars_on",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 8467200, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0}, {'x': 1, 'y': 1, 'bend': 0}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "move",
+   "id": "one_undo_step",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0}, {'x': 1, 'y': 1, 'bend': 0}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "copy",
+   "id": "option_drag_copies",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0}, {'x': 1, 'y': 1, 'bend': 0}], 'p': [0, 0, 0, 0], 'input': 0}}, {'id': 12, 'lane': 10, 'start': 11289600, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0}, {'x': 1, 'y': 1, 'bend': 0}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "split",
+   "id": "cmd_e",
+   "pass": true,
+   "detail": "3"
+  },
+  {
+   "step": "duplicate",
+   "id": "cmd_d",
+   "pass": true,
+   "detail": "4"
+  },
+  {
+   "step": "undo",
+   "id": "back_to_two_blocks",
+   "pass": true,
+   "detail": "2"
+  },
+  {
+   "step": "points",
+   "id": "click_adds",
+   "pass": true,
+   "detail": "['arrangement.track.2.row.10.block.11.point.0', 'arrangement.track.2.row.10.block.11.point.1', 'arrangement.track.2.row.10.block.11.point.2']"
+  },
+  {
+   "step": "points",
+   "id": "typed_-6_dB_reads_back",
+   "pass": true,
+   "detail": "{'tool': 'volume', 'from': 'track', 'open': True, 'loops': False, 'depth': 1.0, 'readout': '-6.0 dB', 'at': 4233600}"
+  },
+  {
+   "step": "sound",
+   "id": "outside_blocks_unchanged",
+   "pass": true,
+   "detail": "max difference 0.0"
+  },
+  {
+   "step": "sound",
+   "id": "inside_block_shaped",
+   "pass": true,
+   "detail": "rms difference 0.0495"
+  },
+  {
+   "step": "over",
+   "id": "click_on_the_audio_adds_a_point",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "many",
+   "id": "six_or_more_rows",
+   "pass": true,
+   "detail": "7"
+  },
+  {
+   "step": "fold",
+   "id": "shift_o_hides_rows",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "clips",
+   "id": "blocks_count_from_the_clip",
+   "pass": true,
+   "detail": "[[661.0, 469.0, 80.0, 14.0]]"
+  },
+  {
+   "step": "clips",
+   "id": "one_row_for_both",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-ribbons.png",
+  "02-block-drawn.png",
+  "03-block-copied.png",
+  "04-split-and-duplicate.png",
+  "05-typed-value.png",
+  "06-blocks-off.png",
+  "07-over-audio.png",
+  "08-over-audio-edited.png",
+  "09-many-rows.png",
+  "10-rows-hidden.png",
+  "11-one-line.png",
+  "12-clip-tools.png",
+  "13-small-track.png",
+  "14-look-3die-amber.png",
+  "15-look-3die.png",
+  "16-look-3die-mono.png",
+  "17-look-3die-paper.png",
+  "18-look-3die-specimen.png",
+  "19-look-3die-phosphor.png",
+  "20-look-alien-studio.png",
+  "21-look-alien-studio-abyss.png",
+  "22-look-alien-studio-daylight.png",
+  "23-look-arcade.png",
+  "24-look-classic.png",
+  "25-look-console.png",
+  "26-look-field.png",
+  "27-look-minimal.png",
+  "28-look-nocturne.png",
+  "29-look-soft-console.png",
+  "30-look-soft-console-light.png",
+  "31-look-studio-dark.png",
+  "32-look-studio-light.png",
+  "33-look-terminal.png",
+  "34-look-warm-paper.png"
+ ],
+ "data": {
+  "points_per_bar": 80.0,
+  "wall_seconds": 29.7
+ }
+}

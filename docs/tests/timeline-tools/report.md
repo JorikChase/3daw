@@ -18,7 +18,15 @@
   (`src/dsp/placed.zig`), realtime against offline (`src/engine/tests.zig`), the project file, the
   shared-session schema and validator, and the rows (`src/ui/rows_test.zig`).
 
-SUITE_RESULT
+Results on the final code with `main` merged in: full suite 112 of 112 steps, 1180 of 1200 tests
+passed, 20 skipped, none failed. User test 19 of 19.
+
+## Frame cost
+
+A rough check, offscreen at 1600 x 1000 with the pointer moving: 30 tracks with 7 tools each. Mean
+work per frame: 2.2 ms with the rows shown, 2.5 ms with one open, 6.4 ms with the rows hidden,
+where the old curves are drawn over the audio. One run each while other builds were running. With
+rows shown, fewer tracks fit on the screen, so this does not say that rows cost less per track.
 
 ## Screenshots
 

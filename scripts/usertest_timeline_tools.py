@@ -55,6 +55,7 @@ def main():
     old = open(keep).read() if os.path.exists(keep) else None
     with Session("timeline-tools", OUT, args=("--offscreen", "--size", "1600x1000")) as S:
         run(S)
+    S.data.pop("app_log_tail", None)  # holds local paths
     r = S.write_report("Tools as rows of blocks (D192)", "Offscreen run over MCP.", [])
     os.replace(keep, os.path.join(OUT, "results.md"))
     if old is not None:
