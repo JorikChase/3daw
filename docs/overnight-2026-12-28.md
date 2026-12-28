@@ -18,6 +18,27 @@ Never write judgment calls as D-lines.
 Shared files (`view.zig`, `root.zig`, `project.zig`, `server.zig`): small hunks, commit often, merge
 `main` before each report.
 
+## Open-source feature queue (D197)
+
+R30/R33/R35 checked against `src/` on 2026-12-28 by searching for each feature. Short, high-value items come first.
+
+| # | Feature | Solved well in | 3DAW today | Goes to |
+|---|---|---|---|---|
+| 0 | Audio dropouts during playback on a big set (28 logged in one evening) | n/a | cause unknown | first free thread |
+| 1 | Loudness assistant: measure, then one-click gain to a target on Main | Ardour | LUFS target only when rendering | T2 |
+| 2 | EQ peak hold and resonance colouring (D175/D176) | Ardour's analyser | missing | T2 |
+| 3 | Find a loop's tempo on import | Audacity, Zrythm | missing | T1 |
+| 4 | Groove from MIDI or audio, per clip | openDAW | project groove only | T1 |
+| 5 | Reference mastering and Auto-EQ | openDAW | missing | T3 |
+| 6 | Song sections list that moves whole parts | Ardour | range moves only | T1 |
+| 7 | Chord track, chord builder, rescale | Helio, Zrythm | scale and chord stamps | T2 |
+| 8 | DAWproject import and export (D181) | Bitwig spec, openDAW | missing | T3 |
+| 9 | Clip FX (D184) | Ardour | missing | T1 |
+| 10 | Spectral selection, noise reduction, click removal | Audacity | view only | T3 |
+| 11 | MIDI learn for controllers | most DAWs | none found | T2 |
+
+Not tonight: stem splitting (needs a large model download that is not approved).
+
 ## Results
 
 Filled in as branches land.
