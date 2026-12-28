@@ -209,8 +209,9 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     var idb: [96]u8 = undefined;
     const put = View.put;
     const acts = "[\"drag\",\"double_click\"]";
-    try put(w, first, filter, .{ .id = "area.divider.bottom", .parent = "app", .role = "separator", .name = "Arrangement / bottom area", .rect = dividerRect(v, L, .bottom), .visible = true, .extra = try F(&idb, ",\"collapsed\":{}", .{v.bottom_collapsed}), .value = try F(&b1, "{{\"size\":{d:.0},\"min\":{d:.0},\"max\":{d:.0},\"collapse_below\":{d:.0},\"editor\":\"{s}\"}}", .{ L.panel.h, Layout.panel_title_h, v.bottomMax(), View.collapse_at, @tagName(v.bottom) }), .actions = "[\"drag\",\"double_click\",\"click\"]" });
-    try put(w, first, filter, .{ .id = "area.divider.headers", .parent = "app", .role = "separator", .name = "Track headers / lanes", .rect = dividerRect(v, L, .headers), .visible = true, .value = try F(&b1, "{{\"size\":{d:.0},\"min\":{d:.0},\"max\":{d:.0}}}", .{ L.headers.w, Layout.header_w_min, headerMax(v) }), .actions = acts });
+    const shown = L.arr.w > 1 and L.arr.h > 1; // not under a maximised area
+    try put(w, first, filter, .{ .id = "area.divider.bottom", .parent = "app", .role = "separator", .name = "Arrangement / bottom area", .rect = dividerRect(v, L, .bottom), .visible = shown, .extra = try F(&idb, ",\"collapsed\":{}", .{v.bottom_collapsed}), .value = try F(&b1, "{{\"size\":{d:.0},\"min\":{d:.0},\"max\":{d:.0},\"collapse_below\":{d:.0},\"editor\":\"{s}\"}}", .{ L.panel.h, Layout.panel_title_h, v.bottomMax(), View.collapse_at, @tagName(v.bottom) }), .actions = "[\"drag\",\"double_click\",\"click\"]" });
+    try put(w, first, filter, .{ .id = "area.divider.headers", .parent = "app", .role = "separator", .name = "Track headers / lanes", .rect = dividerRect(v, L, .headers), .visible = shown, .value = try F(&b1, "{{\"size\":{d:.0},\"min\":{d:.0},\"max\":{d:.0}}}", .{ L.headers.w, Layout.header_w_min, headerMax(v) }), .actions = acts });
     var pidb: [96]u8 = undefined;
     for (p.tracks.items, 0..) |*tr, i| {
         const r = trackResizeRect(v, L, i);

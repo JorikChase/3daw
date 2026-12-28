@@ -513,3 +513,27 @@ test "Tune graph editor (D82/D67): notes as blobs; drag = target, edge = span, d
     try testing.expect(asked);
     try testing.expectEqual(@as(u32, 0), f.v.lk.duplicates);
 }
+
+test "a maximised area has no dividers of the areas under it" {
+    var f = try F.init(testing.allocator, 1);
+    defer f.deinit();
+    f.v.resize(1440, 900, 2);
+    try f.frame();
+    const t = av.tree(&f.v);
+    const count = struct {
+        fn of(v: anytype) usize {
+            var c: usize = 0;
+            for (v.nodes.items) |nd| c += @intFromBool(nd.target == .area_split);
+            return c;
+        }
+    }.of;
+    _ = try av.apply(&f.v, t.find("main").?, .{ .split = .{ .dir = .vertical, .frac = 0.5, .editor = .tool } });
+    try f.frame();
+    try testing.expect(count(&f.v) > 0);
+    t.maximized = t.find("main").?;
+    try f.frame();
+    try testing.expectEqual(@as(usize, 0), count(&f.v));
+    t.maximized = 0xffff;
+    try f.frame();
+    try testing.expect(count(&f.v) > 0);
+}

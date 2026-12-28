@@ -26,6 +26,7 @@ const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
+const skin = @import("skin.zig");
 const vw = @import("view.zig");
 const av = @import("areas_view.zig");
 const lh = @import("live_hdr_ui.zig");
@@ -394,13 +395,13 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     field(v, e, R.position, bbsText(&buf, s.playhead, p.beats_per_bar, false), false, R.position);
     nodeIf(v, .position, R.position, R.position);
     e.rect(R.play, if (s.playing) t.state_play else t.surface_hover, t.radius_sm, R.play);
-    e.triangle(.{ .x = R.play.x + 8, .y = R.play.y + 4, .w = 9, .h = 12 }, if (s.playing) tk.rgba(0, 0, 0, 255) else t.state_play, R.play);
+    e.triangle(.{ .x = R.play.x + 8, .y = R.play.y + 4, .w = 9, .h = 12 }, if (s.playing) vw.inkOn(t, t.state_play) else t.state_play, R.play);
     nodeIf(v, .play, R.play, R.play);
     e.rect(R.stop, t.surface_hover, t.radius_sm, R.stop);
     e.rect(.{ .x = R.stop.x + 7, .y = R.stop.y + 5, .w = 10, .h = 10 }, t.text_primary, 1, R.stop);
     nodeIf(v, .stop, R.stop, R.stop);
     e.rect(R.record, if (s.recording) t.state_record else t.surface_hover, t.radius_sm, R.record);
-    e.rect(.{ .x = R.record.x + 6, .y = R.record.y + 4, .w = 12, .h = 12 }, if (s.recording) tk.rgba(0, 0, 0, 255) else t.text_secondary, 6, R.record);
+    e.rect(.{ .x = R.record.x + 6, .y = R.record.y + 4, .w = 12, .h = 12 }, if (s.recording) vw.inkOn(t, t.state_record) else t.text_secondary, 6, R.record);
     nodeIf(v, .record, R.record, R.record);
     v.button(e, R.overdub, "+", s.overdub, t.accent, R.overdub);
     hit(v, .overdub, 0, 0, R.overdub, R.overdub);
@@ -412,14 +413,14 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
         if (m.sess.on) break true;
     } else false;
     v.button(e, R.back, "", overridden, t.state_play, R.back);
-    backGlyph(e, R.back, if (overridden) tk.rgba(0, 0, 0, 255) else t.text_secondary, R.back);
+    backGlyph(e, R.back, if (overridden) vw.inkOn(t, t.state_play) else t.text_secondary, R.back);
     hit(v, .back_to_arr, 0, 0, R.back, R.back);
     v.button(e, R.capture, "", false, t.accent, R.capture);
     vw.captureIcon(e, R.capture, t.text_secondary, R.capture);
     nodeIf(v, .capture_midi, R.capture, R.capture);
     v.button(e, R.session_rec, "", s.slot_rec_track != 0, t.state_record, R.session_rec);
     {
-        const c = if (s.slot_rec_track != 0) tk.rgba(0, 0, 0, 255) else t.text_secondary;
+        const c = if (s.slot_rec_track != 0) vw.inkOn(t, t.state_record) else t.text_secondary;
         const r = R.session_rec;
         const d: f32 = 10;
         e.rect(.{ .x = r.x + (r.w - d) / 2, .y = r.y + (r.h - d) / 2, .w = d, .h = d }, c, d / 2, R.session_rec);
@@ -430,13 +431,13 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     field(v, e, R.loop_start, bbsText(&buf, s.loop_start, p.beats_per_bar, false), false, R.loop_start);
     hit(v, .loop_start, 0, 0, R.loop_start, R.loop_start);
     v.button(e, R.punch_in, "", s.punch_in, t.state_record, R.punch_in);
-    vw.punchIcon(e, R.punch_in, true, if (s.punch_in) tk.rgba(0, 0, 0, 255) else t.text_secondary, R.punch_in);
+    vw.punchIcon(e, R.punch_in, true, if (s.punch_in) vw.inkOn(t, t.state_record) else t.text_secondary, R.punch_in);
     nodeIf(v, .punch_in_toggle, R.punch_in, R.punch_in);
     v.button(e, R.loop, "", s.loop_on, t.accent, R.loop);
     loopGlyph(e, R.loop, if (s.loop_on) vw.inkOn(t, t.accent) else t.text_secondary, R.loop);
     nodeIf(v, .loop_toggle, R.loop, R.loop);
     v.button(e, R.punch_out, "", s.punch_out, t.state_record, R.punch_out);
-    vw.punchIcon(e, R.punch_out, false, if (s.punch_out) tk.rgba(0, 0, 0, 255) else t.text_secondary, R.punch_out);
+    vw.punchIcon(e, R.punch_out, false, if (s.punch_out) vw.inkOn(t, t.state_record) else t.text_secondary, R.punch_out);
     nodeIf(v, .punch_out_toggle, R.punch_out, R.punch_out);
     field(v, e, R.loop_len, bbsText(&buf, s.loop_end - s.loop_start, p.beats_per_bar, true), false, R.loop_len);
     hit(v, .loop_len, 0, 0, R.loop_len, R.loop_len);
@@ -730,12 +731,17 @@ pub fn emitIo(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const M.T
                 std.fmt.bufPrint(&buf, "{d}", .{@as(u32, tr.input) + 1}) catch "";
             drop(v, e, r1, ch, c);
             hit(v, .in_ch, tr.id, 0, r1, c);
-            const mw = (w - 2) / 3;
             const labels = [_][]const u8{ "In", "Auto", "Off" };
+            // each switch as wide as its word needs: "Auto" in a third of the column was cut
+            const share = [_]f32{ 0.28, 0.42, 0.30 };
+            var mx = x;
             for (labels, 0..) |lab, k| {
-                const r = Rect{ .x = x + @as(f32, @floatFromInt(k)) * (mw + 1), .y = rows[2], .w = mw, .h = fh };
+                const mw = (w - 2) * share[k];
+                const r = Rect{ .x = mx, .y = rows[2], .w = mw, .h = fh };
+                mx += mw + 1;
                 const lit = @intFromEnum(tr.monitor) == k;
-                v.button(e, r, lab, lit, if (k == 0) t.state_warn else t.accent, c);
+                const on_c = if (k == 0) t.state_warn else t.accent;
+                if (skin.framed(t) and !t.look.aeroOn()) skin.keyAs(e, t, r, lab, lit, on_c, true, c) else v.button(e, r, lab, lit, on_c, c);
                 hit(v, .monitor, tr.id, @intCast(k), r, c);
             }
         },

@@ -223,6 +223,47 @@ def presets(S):
     time.sleep(0.3)
 
 
+def find_editor(n, ed):
+    if n.get("editor") == ed:
+        return n
+    return next((r for r in (find_editor(k, ed) for k in n.get("children", [])) if r), None)
+
+
+def contrast(S):
+    """The known list of the whole-interface pass: keys, names on coloured fills, menus, maximise."""
+    S.call("workspace_switch", name="arrange_session")
+    time.sleep(0.4)
+    head = next(k for k in S.tree() if k.startswith("arrangement.track.") and k.endswith(".header"))
+    tid = int(head.split(".")[2])
+    S.call("device_add", track=tid, kind="compressor")
+    dark = S.call("track_add", name="Dark", kind="midi", color=0x1B2A6B, index=1)["created"]
+    S.call("midi_clip_add", track=dark, start=0, length=16 * 705600, name="Dark clip")
+    select_track(S.m, tid)
+    for name in LOOKS:
+        S.call("ui_theme_set", id=name)
+        time.sleep(0.5)
+        S.shot(f"look-{name}")
+        if name in ("classic", "studio-light", "alien-studio"):
+            S.call("ui_click", id="transport.layouts")
+            time.sleep(0.3)
+            S.shot(f"menu-{name}")
+            S.call("ui_key", key="escape")
+    S.call("ui_theme_set", id="classic")
+    # a maximised area covers the dividers of the areas under it
+    S.call("workspace_switch", name="mixing")
+    time.sleep(0.4)
+    mix = find_editor(S.call("area_list")["root"], "mixer")
+    S.call("area_set", area=str(mix["id"]), action="maximize")
+    time.sleep(0.4)
+    left = [k for k, n in S.tree().items() if "divider" in k and n["bounds"][2] * n["bounds"][3] > 0]
+    S.check("known", "maximise.no_dividers", not left, ", ".join(left))
+    S.shot("maximised")
+    S.call("area_set", area=str(mix["id"]), action="maximize")
+
+
+LOOKS = ["classic", "console", "studio-light", "alien-studio", "terminal", "soft-console-light", "arcade", "3die-paper"]
+
+
 def band(S):
     """A MIDI track with notes, a synth and effects, so every panel has something to show."""
     q = 705600
@@ -249,7 +290,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", default="zig-out/bin/3daw")
     ap.add_argument("--out", default="docs/tests/interface")
-    ap.add_argument("--part", default="", help="values, looks, choose or presets")
+    ap.add_argument("--part", default="", help="values, looks, choose, contrast or presets")
     ap.add_argument("--size", default="", help="window size, e.g. 1024x640")
     a = ap.parse_args()
     with Session("interface", a.out, binary=a.binary, args=("--offscreen",) + (("--size", a.size) if a.size else ())) as S:
@@ -261,6 +302,8 @@ if __name__ == "__main__":
             looks(S)
         if a.part in ("", "choose"):
             choose(S)
+        if a.part in ("", "contrast"):
+            contrast(S)
         if a.part in ("", "presets"):
             band(S)
             presets(S)

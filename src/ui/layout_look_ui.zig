@@ -1316,7 +1316,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         const label = av.tree(v).nodes[st.drag].editor.label();
         const r = Rect{ .x = v.pointer[0] + 10, .y = v.pointer[1] + 8, .w = 12 + 6.5 * @as(f32, @floatFromInt(label.len)), .h = 18 };
         e.rect(r, t.accent, 3, full);
-        e.text(.micro, label, r.x + 6, r.y + 12, t.text_on_accent, full);
+        e.text(.micro, label, r.x + 6, r.y + 12, vw.inkOn(t, t.accent), full);
     }
 }
 

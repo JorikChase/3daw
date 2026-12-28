@@ -717,18 +717,9 @@ pub fn dragDelta(x0: f32, y0: f32, x: f32, y: f32) f32 {
     return (x - x0) + (y0 - y);
 }
 
-/// Text colour that reads on `bg`: text.primary on dark fills, text.on.accent (else near
-/// black) on light ones. WCAG relative luminance 0.18 is where black and white text tie.
+/// Text colour that reads on the fill `bg` (theme.zig `inkOn`).
 pub fn inkOn(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
-    const lin = struct {
-        fn f(c: tk.Rgba, sh: u5) f32 {
-            const v = @as(f32, @floatFromInt((c >> sh) & 0xff)) / 255;
-            return if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
-        }
-    }.f;
-    const y = 0.2126 * lin(bg, 0) + 0.7152 * lin(bg, 8) + 0.0722 * lin(bg, 16);
-    if (y <= 0.18) return t.text_primary;
-    return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(14, 14, 14, 255);
+    return @import("theme.zig").inkOn(t, bg);
 }
 
 /// Header parts for a track (D117: the right-hand Live header in the Arrange + Session layout).
@@ -2928,9 +2919,8 @@ pub const View = struct {
         if (skin.framed(t)) return skin.key(e, t, r, label, on, on_color, clip);
         e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
         const lw = e.measure(.micro, label);
-        const on_c = if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
         const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
-        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) on_c else off_c, clip);
+        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) inkOn(t, on_color) else off_c, clip);
     }
 
     /// Capture MIDI's target: the selected track when it is a MIDI track (else the core picks
@@ -2954,22 +2944,22 @@ pub const View = struct {
         if (L.live_bar.h > 0) return v.emitTitleRow(e, L, p); // D117
         // play / stop / record / loop
         e.rect(R.play, if (s.playing) t.state_play else t.surface_hover, t.radius_sm, full);
-        e.triangle(.{ .x = R.play.x + 11, .y = R.play.y + 6, .w = 10, .h = 12 }, if (s.playing) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
+        e.triangle(.{ .x = R.play.x + 11, .y = R.play.y + 6, .w = 10, .h = 12 }, if (s.playing) inkOn(t, t.state_play) else t.text_primary, full);
         v.node(.play, R.play, full);
         e.rect(R.stop, t.surface_hover, t.radius_sm, full);
         e.rect(.{ .x = R.stop.x + 10, .y = R.stop.y + 7, .w = 10, .h = 10 }, t.text_primary, 1, full);
         v.node(.stop, R.stop, full);
         e.rect(R.record, if (s.recording) t.state_record else t.surface_hover, t.radius_sm, full);
-        e.rect(.{ .x = R.record.x + 9, .y = R.record.y + 6, .w = 12, .h = 12 }, if (s.recording) tk.rgba(0, 0, 0, 255) else t.state_record, 6, full);
+        e.rect(.{ .x = R.record.x + 9, .y = R.record.y + 6, .w = 12, .h = 12 }, if (s.recording) inkOn(t, t.state_record) else t.state_record, 6, full);
         v.node(.record, R.record, full);
         v.button(e, R.loop, "LOOP", s.loop_on, t.accent, full);
         v.node(.loop_toggle, R.loop, full);
         if (R.tap.w > 0) {
             v.button(e, R.punch_in, "", s.punch_in, t.state_record, full);
-            punchIcon(e, R.punch_in, true, if (s.punch_in) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
+            punchIcon(e, R.punch_in, true, if (s.punch_in) inkOn(t, t.state_record) else t.text_primary, full);
             v.node(.punch_in_toggle, R.punch_in, full);
             v.button(e, R.punch_out, "", s.punch_out, t.state_record, full);
-            punchIcon(e, R.punch_out, false, if (s.punch_out) tk.rgba(0, 0, 0, 255) else t.text_primary, full);
+            punchIcon(e, R.punch_out, false, if (s.punch_out) inkOn(t, t.state_record) else t.text_primary, full);
             v.node(.punch_out_toggle, R.punch_out, full);
             v.button(e, R.capture, "", false, t.accent, full);
             captureIcon(e, R.capture, t.state_record, full);
@@ -3318,7 +3308,7 @@ pub const View = struct {
             const bx = Rect{ .x = r.x + r.w - 14, .y = r.y + 2, .w = 11, .h = 9 };
             e.rect(bx, if (own) t.accent else tk.mix(col, 0xff000000, 0.45), 2, lc);
             const lw = e.measure(.micro, modeBadge(m));
-            e.text(.micro, modeBadge(m), bx.x + (bx.w - lw) / 2, bx.y + 7.5, if (own) tk.rgba(0, 0, 0, 255) else col, lc);
+            e.text(.micro, modeBadge(m), bx.x + (bx.w - lw) / 2, bx.y + 7.5, if (own) inkOn(t, t.accent) else skin.legibleAt(t, col, tk.mix(col, 0xff000000, 0.45), 4.5), lc);
             name_right = bx.x - 2;
         };
         if (c.gain_db != 0 and r.w > 64) { // clip gain in the title bar (Live shows it in Clip View)
@@ -3326,11 +3316,11 @@ pub const View = struct {
             const gs = std.fmt.bufPrint(&gb, "{s}{d:.1} dB", .{ if (c.gain_db > 0) "+" else "", c.gain_db }) catch "";
             const gw = e.measure(.micro, gs);
             const gx = name_right - gw - 2;
-            e.text(.micro, gs, gx, r.y + 9.5, if (framed) t.text_secondary else tk.mix(col, 0xff000000, 0.82), (Rect{ .x = gx - 1, .y = r.y, .w = gw + 3, .h = strip_h }).intersect(lc));
+            e.text(.micro, gs, gx, r.y + 9.5, if (framed) t.text_secondary else @import("theme.zig").titleInk(col), (Rect{ .x = gx - 1, .y = r.y, .w = gw + 3, .h = strip_h }).intersect(lc));
             name_right = gx - 4;
         }
         const nc = Rect{ .x = r.x + 3, .y = r.y, .w = name_right - r.x - 3, .h = strip_h };
-        if (!framed) e.text(.xs_medium, label, @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
+        if (!framed) e.text(.xs_medium, label, @max(r.x, lc.x) + 4, r.y + 10, @import("theme.zig").titleInk(col), nc.intersect(lc));
         // audio body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
         if (foreign) {

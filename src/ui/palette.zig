@@ -369,7 +369,7 @@ pub fn panelRect(v: *const View) ?Rect {
 /// Glass overlay frame: shadow, hairline border, translucent fill (D26).
 pub fn glass(v: *const View, e: *draw.Emitter, r: Rect, full: Rect) void {
     const t = &v.tok;
-    if (@import("float_glass.zig").panel(v, e, r, t.overlay_radius)) return; // D187: Clear glass
+    if (@import("float_glass.zig").list(v, e, r, t.overlay_radius, t.surface_raised)) return; // D187: Clear glass
     if (t.look.skinned()) { // D76 Console: a framed overlay module with a neon rim (opaque body)
         const skin = @import("skin.zig");
         e.rect(.{ .x = r.x - 6, .y = r.y + 6, .w = r.w + 12, .h = r.h + 16 }, tk.withAlpha(t.overlay_shadow, 90), 12, full);
@@ -443,7 +443,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             defer k.end();
             if (v.pal.scope != .all) { // active scope token (Spotlight-style), shown even with chips hidden
                 k.box(.{ .h = .fixed, .hv = field_h - 22, .pad = .xy(7, 0), .bg = t.accent, .radius = t.radius_sm, .cross = .center });
-                k.text(scopeLabel(v.pal.scope), .{ .face = .xs_medium, .color = tk.rgba(0, 0, 0, 255) });
+                k.text(scopeLabel(v.pal.scope), .{ .face = .xs_medium, .color = vw.inkOn(t, t.accent) });
                 k.end();
             }
             k.box(.{ .h = .fit, .gap = 1, .cross = .center });
@@ -467,7 +467,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             for (scopes) |sc| {
                 const on = v.pal.scope == sc;
                 k.box(.{ .id = k.fmt("palette.chip.{s}", .{@tagName(sc)}), .tag = .{ .palette_chip = sc }, .role = "tab", .name = scopeLabel(sc), .states = if (on) ",\"selected\":true" else ",\"selected\":false", .actions = "[\"click\"]", .hidden = !v.pal.chips_visible, .h = .fixed, .hv = 20, .pad = .xy(9, 0), .cross = .center, .bg = if (on) t.accent else tk.withAlpha(t.surface_hover, 220), .radius = 10 });
-                k.text(scopeLabel(sc), .{ .face = .xs_medium, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_secondary });
+                k.text(scopeLabel(sc), .{ .face = .xs_medium, .color = if (on) vw.inkOn(t, t.accent) else t.text_secondary });
                 k.end();
             }
         }
@@ -651,7 +651,7 @@ fn itemRow(v: *View, idx: u32, off: bool) void {
     if (it.section == .sound) {
         if (it.licence) |l| {
             k.box(.{ .h = .fixed, .hv = 14, .pad = .xy(5, 0), .cross = .center, .bg = licenceColor(t, l), .radius = 3 });
-            k.text(licenceLabel(l), .{ .face = .micro, .color = tk.rgba(0, 0, 0, 255) });
+            k.text(licenceLabel(l), .{ .face = .micro, .color = vw.inkOn(t, licenceColor(t, l)) });
             k.end();
         }
         const secs: u32 = @intFromFloat(@max(0, @round(it.duration_s)));

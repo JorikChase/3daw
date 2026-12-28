@@ -506,7 +506,7 @@ pub fn emitArrangeClip(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
         const strip_h: f32 = 13;
         e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, if (c.mute) tk.mix(col, t.waveform_body, 0.6) else col, t.radius_sm, lc);
         const nc = Rect{ .x = r.x + 3, .y = r.y, .w = r.w - 6, .h = strip_h };
-        e.text(.xs_medium, if (c.name.len > 0) c.name.slice() else "MIDI", @max(r.x, lc.x) + 4, r.y + 10, tk.mix(col, 0xff000000, 0.82), nc.intersect(lc));
+        e.text(.xs_medium, if (c.name.len > 0) c.name.slice() else "MIDI", @max(r.x, lc.x) + 4, r.y + 10, @import("theme.zig").titleInk(col), nc.intersect(lc));
         // mini notes: the clip's key range fills the body
         const body = Rect{ .x = r.x, .y = r.y + strip_h + 2, .w = r.w, .h = r.h - strip_h - 4 };
         if (body.h >= 4) {

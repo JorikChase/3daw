@@ -86,3 +86,13 @@ running. Five repeats and the full rerun passed; the test is unchanged.
 
 Limits: the waveform leaves out EQ, compressors and plug-ins, and is not in the web version, on frozen
 tracks or on take lanes. The HUD look was not tried with colour-blind viewers.
+
+### Merge 4: interface pass, the known list (1a65bee)
+
+Suite on merged main: 118/118 steps, 1247/1268 tests passed, 21 skipped.
+
+Menus, the command palette, the shortcut list and tooltips are mostly filled over their glass. Labels on
+coloured fills hold 4.5:1. The compressor's Key button, the monitor switch's "Auto", the mixer's volume
+number and the dividers over a maximised area are fixed ([report](tests/interface/report.md)).
+
+Open: dialogs still have see-through glass; the new HUD look was not checked in the app with these changes.

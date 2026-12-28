@@ -520,6 +520,29 @@ fn worst(c: Rgba, bgs: []const Rgba) f32 {
     return m;
 }
 
+/// Text or icon colour that reads on the fill `bg`: the look's own ink when it holds 4.5:1 there,
+/// else black or white, whichever reads better. A translucent fill is judged as it
+/// looks over a panel. Every label on a coloured clip, key or button uses this.
+pub fn inkOn(t: *const Tokens, bg: Rgba) Rgba {
+    const b = over(bg, over(t.surface_panel, over(t.bg_app, tk.rgba(0, 0, 0, 255))));
+    for ([_]Rgba{ t.text_on_accent, t.text_primary }) |c| if (c >> 24 == 255 and contrast(c, b) >= 4.5) return c;
+    return bw(b);
+}
+
+/// The title on a clip's colour: a dark shade of that colour while it reads (4.5:1), else `bw`
+/// (dark clip colours, where the dark shade vanished).
+pub fn titleInk(col: Rgba) Rgba {
+    const c = tk.mix(col, tk.rgba(0, 0, 0, 255), 0.82);
+    return if (contrast(c, col) >= 4.5) c else bw(col);
+}
+
+/// Black or white, whichever reads better on `bg` (one of them always holds 4.5:1).
+pub fn bw(bg: Rgba) Rgba {
+    const k = tk.rgba(0, 0, 0, 255);
+    const w = tk.rgba(255, 255, 255, 255);
+    return if (contrast(k, bg) >= contrast(w, bg)) k else w;
+}
+
 /// `c` moved toward `pole` (black or white) just far enough to reach `min`:1 on every `bgs`.
 fn reach(c: Rgba, pole: Rgba, bgs: []const Rgba, min: f32) Rgba {
     var k: f32 = 0;
@@ -1392,4 +1415,17 @@ test "polish: the theme list skips JSON files that are not themes" {
     var s = Store.init(std.testing.allocator, "design/tokens.json", "design/themes");
     var buf: [64]Store.Entry = undefined;
     for (s.list(&buf)) |e| try std.testing.expect(!std.mem.eql(u8, e.id.slice(), "classic-tuning"));
+}
+
+test "ink on any fill holds 4.5:1: clips, keys, buttons, with and without a look's own ink" {
+    var x: u32 = 0;
+    while (x < 512) : (x += 1) {
+        const bg = tk.rgba(@intCast((x & 7) * 36), @intCast((x >> 3 & 7) * 36), @intCast((x >> 6 & 7) * 36), 255);
+        try std.testing.expect(contrast(titleInk(bg), bg) >= 4.5);
+        try std.testing.expect(contrast(bw(bg), bg) >= 4.5);
+        for ([_]Rgba{ 0, tk.rgba(0, 0, 0, 255), tk.rgba(255, 255, 255, 255) }) |own| {
+            const t: Tokens = .{ .text_on_accent = own };
+            try std.testing.expect(contrast(inkOn(&t, bg), bg) >= 4.5);
+        }
+    }
 }
