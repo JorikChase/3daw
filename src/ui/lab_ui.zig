@@ -244,7 +244,7 @@ fn advanceFloat(v: *View, p: *const core.Project) void {
                 return;
             };
             const src = &p.tracks.items[sloc.track].devices.items[sloc.device];
-            const want: *const [core.fx.max_params]f32 = if (v.lab.fl_slot) |sl| (if (src.slots[sl].used) &src.slots[sl].fx else &src.fx) else &src.fx;
+            const want: []const f32 = if (v.lab.fl_slot) |sl| (if (src.slots[sl].used) &src.slots[sl].fx else &src.fx) else &src.fx;
             for (0..core.fx.specs(.specimen).len) |k| if (d.fx[k] != want[k]) {
                 v.edit(.{ .set_fx_param = .{ .device = d.id, .param = @intCast(k), .value = want[k] } }, key);
             };
@@ -791,7 +791,7 @@ pub fn breedParams(fx: *const [core.fx.max_params]f32) [core.fx.max_params]f32 {
     const sb: u32 = @intFromFloat(@round(fx[S.seed_b]));
     const b = G.toDna(&G.Genome.fromSeed(sb));
     var hsh: u64 = 0xcbf29ce484222325;
-    for (fx) |x| hsh = (hsh ^ @as(u32, @bitCast(x))) *% 0x100000001b3;
+    for (fx[0..core.fx.common_params]) |x| hsh = (hsh ^ @as(u32, @bitCast(x))) *% 0x100000001b3;
     const child = G.breed(&a, &b, G.locksOf(fx), fx[S.atonality], hsh);
     const sa: u32 = @intFromFloat(@round(fx[S.seed_a]));
     const base = G.toDna(&G.Genome.fromSeed(sa));

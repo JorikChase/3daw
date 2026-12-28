@@ -1,7 +1,8 @@
 # Native instruments
 
-3DAW ships three instruments of its own: **Sampler**, **Drum Rack** and **Specimen** (the Alien
-Studio synth, D65/D78). Clean-room (D2/D6/D25): feature sets of the classic instruments, our own
+3DAW ships its own instruments: **Sampler**, **Drum Rack**, **Specimen** (the Alien Studio synth,
+D65/D78) and **Synth Station** (D194, a full modular synth on an open-source engine: see
+[synth-station.md](synth-station.md); the rest of this page is about the first three). Clean-room (D2/D6/D25): feature sets of the classic instruments, our own
 DSP, names, layout and look.
 
 Each one is a device kind on the native-FX path (`core.fx` param tables), so it gets automation,

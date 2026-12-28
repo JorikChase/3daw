@@ -26,7 +26,8 @@ pub const max_pads = core.project.max_pads;
 
 // ------------------------------------------------------------------ events
 
-pub const EvKind = enum(u8) { on, off, expr, cc };
+/// bend (-1..1 of the instrument's own range) and pressure are whole-channel (D194).
+pub const EvKind = enum(u8) { on, off, expr, cc, bend, pressure };
 pub const Expr = enum(u8) { tuning, pressure, brightness, pan, other };
 pub const Ev = struct {
     offset: u32,
@@ -41,6 +42,8 @@ pub const Ev = struct {
     expr: Expr = .other,
     /// cc: controller number.
     cc: u8 = 0,
+    /// MIDI channel (MPE).
+    ch: u4 = 0,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -614,6 +617,7 @@ pub const Sampler = struct {
             .on => if (e.value > 0) s.noteOn(p, zones, e, x) else s.noteOff(p, zones, e),
             .off => s.noteOff(p, zones, e),
             .expr => applyExpr(&s.voices, e),
+            .bend, .pressure => {}, // the station's (D194)
             .cc => if (e.cc == 64) {
                 const was = s.sustain;
                 s.sustain = e.value >= 0.5;
@@ -828,6 +832,7 @@ pub const Drums = struct {
             .on => if (e.value > 0) d.trigger(p, pads, zones, e, x) else d.release(pads, e),
             .off => d.release(pads, e),
             .expr => applyExpr(&d.voices, e),
+            .bend, .pressure => {},
             .cc => if (e.cc == 123) for (&d.voices) |*v| if (v.on) {
                 v.gate = false;
                 v.amp.off();
@@ -1162,6 +1167,7 @@ pub const Specimen = struct {
                 .pan => v.pan = e.value * 2 - 1,
                 .other => {},
             },
+            .bend, .pressure => {},
             .cc => if (e.cc == 123) {
                 for (&s.voices) |*v| {
                     v.gate = false;
@@ -1436,7 +1442,7 @@ pub const Fm = struct {
             .on => if (e.value > 0) z.s.noteOn(patch, e.key, e.value, e.note_id) else z.s.noteOff(e.key, e.note_id),
             .off => z.s.noteOff(e.key, e.note_id),
             .cc => if (e.cc == 123) z.s.allOff(),
-            .expr => {},
+            .expr, .bend, .pressure => {},
         }
     }
 };

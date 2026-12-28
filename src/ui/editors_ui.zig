@@ -141,6 +141,11 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             bodyBg(v, e, i, b);
             @import("lab_ui.zig").draw_(v, e, p, b);
         },
+        .synth_station => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            vw.station.drawArea(v, e, p, b);
+        },
         .inspector, .cmdline, .syslog => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);
@@ -945,6 +950,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
             }
         },
         .magic => try @import("magic_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
+        .synth_station => try vw.station.writeTree(v, w, first, filter, area_id, 0),
         .specimen_lab => try @import("lab_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .organism, .orbs => try @import("aero_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }, ed == .organism),
         .tool => {

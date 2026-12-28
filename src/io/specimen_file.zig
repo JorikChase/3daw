@@ -32,7 +32,7 @@ pub const Patch = struct {
     from_prototype: bool = false,
 };
 
-fn writeParams(w: *std.json.Stringify, v: *const [fx.max_params]f32) !void {
+fn writeParams(w: *std.json.Stringify, v: []const f32) !void {
     try w.beginObject();
     for (fx.specs(.specimen), 0..) |sp, i| {
         try w.objectField(sp.name);
@@ -70,8 +70,8 @@ fn num(v: std.json.Value) ?f64 {
     };
 }
 
-fn readParams(o: std.json.ObjectMap, out: *[fx.max_params]f32) void {
-    out.* = fx.defaults(.specimen);
+fn readParams(o: std.json.ObjectMap, out: []f32) void {
+    @memcpy(out, fx.defaults(.specimen)[0..out.len]);
     for (fx.specs(.specimen), 0..) |sp, i| if (o.get(sp.name)) |v| if (num(v)) |x| {
         const f: f32 = @floatCast(x);
         if (std.math.isFinite(f)) out[i] = fx.clampReal(sp, f);
@@ -202,7 +202,7 @@ test "D142 .specimen.json: params and slots round-trip; unknown names are ignore
     d.fx[S.atonality] = 0.42;
     d.fx[S.dna0 + 3] = -0.25;
     d.fx[S.star(1, S.star_range)] = 2.5;
-    d.slots[1] = .{ .used = true, .fx = d.fx };
+    d.slots[1] = .{ .used = true, .fx = d.fx[0..fx.common_params].* };
     d.slots[1].fx[S.seed_a] = 77;
     const text = try toJson(gpa, &d);
     defer gpa.free(text);

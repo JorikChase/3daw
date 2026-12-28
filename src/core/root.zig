@@ -4,6 +4,8 @@ pub const time = @import("time.zig");
 pub const rt = @import("rt.zig");
 pub const project = @import("project.zig");
 pub const fx = project.fx;
+/// D194: the Synth Station's parameters.
+pub const station = project.station;
 pub const genome = @import("genome.zig");
 /// Live-style arrangement edits composed of Commands (docs/live-workflow.md).
 pub const arrange = @import("arrange.zig");
@@ -42,6 +44,8 @@ test {
     _ = rt;
     _ = project;
     _ = fx;
+    _ = station;
+    _ = station.waves;
     _ = project.auto_takes;
     _ = project.session;
     _ = arrange;

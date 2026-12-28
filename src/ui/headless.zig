@@ -65,6 +65,8 @@ test {
     _ = anim;
     _ = aero;
     _ = @import("magic_ui.zig");
+    _ = @import("station_ui.zig"); // D194
+    _ = @import("station_test.zig");
     _ = @import("lab_ui.zig"); // D142 Specimen Lab
     _ = @import("lab_test.zig");
     _ = @import("specimen_proto.zig"); // D158 design study

@@ -64,6 +64,7 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .drums => "Sampler Rack",
         .specimen => "Specimen",
         .fm => "FM Synth",
+        .station => "Synth Station",
         else => "?",
     };
 }
@@ -91,6 +92,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     if (dev.kind == .reverb) return @import("reverb_ui.zig").body(v, L, p, tr, dev, did);
     // ---- D79 analysis devices: their own displays (scope, correlation, spectrum, loudness, width)
     if (core.project.fxKind(dev.kind)) |fk| if (F.isAnalysis(fk)) return @import("analysis_ui.zig").body(v, L, p, tr, dev, did);
+    if (dev.kind == .station) return vw.station.rackBody(v, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
     // hidden state params (Tune's voicing curve) trail the visible ones
     const ss = F.specs(kind)[0..F.panelCount(kind)];

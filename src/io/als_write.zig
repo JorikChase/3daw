@@ -1090,7 +1090,7 @@ const W = struct {
                 try w.deviceEnvelopes(t, d, src);
                 return w.inst(src, vals.items, &.{});
             },
-            .shaper, .tune, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => {
+            .shaper, .tune, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                 const name = switch (d.kind) {
                     .shaper => "3DAW Shaper (not exported)",
                     .tune => "3DAW Tune (not exported)",
@@ -1098,6 +1098,7 @@ const W = struct {
                     .drums => "3DAW Drum Rack (not exported)",
                     .specimen => "3DAW Specimen (not exported)",
                     .fm => "3DAW FM (not exported)",
+                    .station => "3DAW Synth Station (not exported)",
                     else => "3DAW Meter (not exported)", // D79 analysis devices: pass-through
                 };
                 try w.line("\"{s}\": {s} written as a neutral Utility", .{ t.name.slice(), name[0 .. name.len - 15] });

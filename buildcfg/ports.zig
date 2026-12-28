@@ -70,6 +70,7 @@ fn headless(b: *std.Build, t: std.Build.ResolvedTarget, optimize: std.builtin.Op
     engine.addImport("dsp", dsp);
     engine.addImport("io", io);
     engine.addImport("plugins", plugins);
+    engine.addImport("synth", @import("../src/synth/build_part.zig").stub(b, core, t, optimize)); // D194
     engine.addImport("platform", platform);
     // D139: the Link SDK stub (`available = false`) in the cross builds for now
     const link = M.mod(b, "src/link/root.zig", t, optimize);

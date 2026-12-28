@@ -2155,6 +2155,7 @@ pub const App = struct {
             .param_info = app.core.paramInfo(),
             .shape_eval = .{ .call = appcore.Core.shapeEval },
             .shaper_scope = .{ .ctx = &app.core, .read = appcore.Core.shaperScope },
+            .station_live = .{ .ctx = &app.core, .available = appcore.Core.station_available, .read = appcore.Core.stationLive },
         });
         app.win.?.workspaces(wo.presets_dir, wo.prefs_dir);
         app.syncPanels();

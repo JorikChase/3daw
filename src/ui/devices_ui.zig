@@ -43,7 +43,7 @@ pub fn deviceName(d: *const core.Device) []const u8 {
         .eq => "EQ",
         .shaper => "Shaper",
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxui.kindName(d.kind),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxui.kindName(d.kind),
     };
 }
 
@@ -119,6 +119,7 @@ pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
         .drums => 980,
         .specimen => 860,
         .fm => 620,
+        .station => 1180,
     };
 }
 
@@ -133,6 +134,7 @@ pub fn minWidth(d: *const core.Device) f32 {
         .scope, .correlation, .width => 300,
         .spectrum, .loudness => 360,
         .sampler, .drums, .specimen, .fm => 520,
+        .station => 640,
     };
 }
 
@@ -381,7 +383,7 @@ fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) 
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxBody(v, DL, p, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
         }
     }
 }
@@ -427,7 +429,7 @@ pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxBody(v, DL, p, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
         }
     }
     k.finish();

@@ -100,7 +100,11 @@ pub fn params(v: *const View, p: *const core.Project, track: Id, out: []Pick) []
                 };
             },
             else => if (M.fxKind(d.kind)) |fk| {
-                for (core.fx.specs(fk), 0..) |sp, k| if (!sp.hidden) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, sp.name, false);
+                var sb: [96]u8 = undefined;
+                // the station has hundreds: the ones its sound uses now (any other: ⌘-click its knob)
+                if (fk == .station) for (core.station.specs, 0..) |sp, k| {
+                    if (sp.automatable and core.station.inUse(&d.fx, k)) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, core.station.label(&d.fx, k, &sb), false);
+                } else for (core.fx.specs(fk), 0..) |sp, k| if (!sp.hidden) put(out, &n, .{ .owner = d.id, .param = @intCast(k) }, sp.name, false);
             },
         }
     }

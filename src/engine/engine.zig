@@ -441,6 +441,14 @@ pub const Engine = struct {
         return false;
     }
 
+    /// D194: a Synth Station's live output and sources (false: not running).
+    pub fn stationLive(e: *Engine, id: core.Id, out: *[graph.fx.station.scope_len]f32, src: *[2][graph.fx.station.n_src]f32) bool {
+        const b = e.slots.fxs.find(id) orelse return false;
+        if (b.kind != .station) return false;
+        b.st.stn.readLive(out, src);
+        return true;
+    }
+
     /// All live plugin instances (main thread; for `idle`).
     pub fn pluginBoxes(e: *Engine) []const *graph.PluginBox {
         return e.slots.plugins.boxes.items;

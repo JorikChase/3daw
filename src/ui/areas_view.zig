@@ -1766,6 +1766,7 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: T.Mods, cl
         .orb_spec, .orb_act, .orb_pond, .sample_orb => @import("aero_ui.zig").pointerDown(v, target, x, clicks),
         .magic_tool, .magic_map => @import("magic_ui.zig").pointerDown(v, target, x, y, mods),
         .lab => @import("lab_ui.zig").pointerDown(v, target, x, y, mods),
+        .station => |c| vw.station.pointerDown(v, c, x, y, clicks),
         else => return false,
     }
     return true;
