@@ -38,6 +38,7 @@ pub const plugins = graph.plugins;
 pub const automation = @import("automation.zig");
 /// docs/export.md: mixdown, stems, freeze and bounce renders (`export` is a keyword).
 pub const export_ = @import("export.zig");
+pub const heard = @import("heard.zig"); // D192: waveforms after the tools
 pub const midi = graph.midi;
 pub const coremidi = @import("coremidi.zig");
 /// Live MIDI input for this OS (CoreMIDI / ALSA sequencer), docs/ports/README.md.
@@ -55,6 +56,7 @@ test {
     _ = src;
     _ = automation;
     _ = export_;
+    _ = heard;
     _ = @import("export_tests.zig");
     _ = graph.sched;
     _ = midi;

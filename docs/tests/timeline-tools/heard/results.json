@@ -1,0 +1,90 @@
+{
+ "part": "timeline-heard",
+ "date": "2026-12-28",
+ "passed": 7,
+ "total": 7,
+ "checks": [
+  {
+   "step": "volume",
+   "id": "falls_inside_the_block",
+   "pass": true,
+   "detail": "[0.4057623049219688, 0.4033613445378151, 0.40456182472989194, 0.4033613445378151, 0.35414165666266506, 0.25090036014405764, 0.15006002400960383, 0.052821128451380546, 0.4057623049219688, 0.4033613445378151, 0.40456182472989194, 0.4033613445378151, 0.4057623049219688, 0.4033613445378151, 0.40456182472989194, 0.4033613445378151]"
+  },
+  {
+   "step": "volume",
+   "id": "same_outside",
+   "pass": true,
+   "detail": "[0.40540540540540543, 0.4033613445378151, 0.4057623049219688]"
+  },
+  {
+   "step": "edit",
+   "id": "block_off_is_the_original",
+   "pass": true,
+   "detail": "0.4033613445378151"
+  },
+  {
+   "step": "time",
+   "id": "gate_closes_the_last_beat",
+   "pass": true,
+   "detail": "[0.163265306122449, 0.0]"
+  },
+  {
+   "step": "switch",
+   "id": "button_shows_the_original",
+   "pass": true,
+   "detail": "0.4033613445378151"
+  },
+  {
+   "step": "switch",
+   "id": "key_brings_it_back",
+   "pass": true,
+   "detail": "0.052821128451380546"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-no-tools.png",
+  "02-volume-block.png",
+  "03-block-off.png",
+  "04-time-and-gate.png",
+  "05-open-row.png",
+  "06-switched-off.png",
+  "07-switched-on.png",
+  "08-mode-rainbow.png",
+  "09-mode-three_band.png",
+  "10-mode-spectrogram.png",
+  "11-mode-clip_colour.png",
+  "12-look-3die.png",
+  "13-look-studio-light.png",
+  "14-look-alien-studio.png",
+  "15-look-terminal.png"
+ ],
+ "data": {
+  "tone_heights": [
+   0.406,
+   0.403,
+   0.405,
+   0.403,
+   0.354,
+   0.251,
+   0.15,
+   0.053,
+   0.406,
+   0.403,
+   0.405,
+   0.403,
+   0.406,
+   0.403,
+   0.405,
+   0.403
+  ],
+  "wall_seconds": 209.1
+ }
+}

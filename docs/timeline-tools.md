@@ -89,6 +89,16 @@ double-click for automatic. A curve holds 32 points at most.
 `O`, or `Over audio` in the header, also draws the open row's curve over the track's audio, with
 the same points and edits.
 
+### The waveform after the tools
+
+Clips on a track with tools are drawn **as they sound after them**: a volume block visibly pulls
+the wave down, a time curve shows the repeats, a gate shows its gaps. The original stays as a thin
+outline on top, so you see both. It follows an edit within a moment; until the new picture is ready
+the old one stays.
+
+`Waveform after tools` in the open row, or `⌥O`, switches back to the original audio everywhere.
+Clips of a track without tools, frozen tracks and take lanes always show their own audio.
+
 ## How it works
 
 ### Data
@@ -133,6 +143,21 @@ edge does not click. Blocks that touch join without a fade to rest. Tests in
 `src/engine/tests.zig` compare realtime with offline and check that the audio outside blocks is
 untouched. `scripts/usertest_timeline_compat.py` makes a project with every module in an older
 build and checks that the new build renders it sample for sample the same.
+
+### The waveform after the tools
+
+`src/engine/heard.zig` renders a track with the export renderer, with everything but the clips and
+the shaper tools left out, in pieces of 2^19 samples (10.9 s at 48 kHz). The picture is therefore
+the engine's own sound, whatever the tool does. A piece is known by a hash of all it depends on, so
+an edit renders only the pieces it can change, and a piece no tool touches is never rendered.
+
+`src/app/heard_ctl.zig` keeps the pictures and renders the missing ones on one background thread,
+only for what is on screen. `src/ui/window.zig` puts them on the GPU in 4096-slice places that are
+used again; `src/ui/heard_ui.zig` draws them. The outline is the clip's own waveform with a flag in
+the shader.
+
+It leaves out the EQ, compressors, plug-ins and the fader, and the web version draws the original
+audio only (it has no background thread).
 
 ### Interface
 

@@ -534,6 +534,7 @@ fn relinkRow(app: *App, row: *Row, src: []const u8, how: How, b: *Batch) !void {
             return e;
         };
         app.summaries.forget(id);
+        app.heard.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity(); // GPU waveforms by id
     } else audio.deinit(gpa);
     const fp = MS.fingerprintFile(dst) catch MS.Fingerprint{};

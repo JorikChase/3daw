@@ -31,6 +31,20 @@ compares with the real clock, off by 0.0024 to 0.0043 beats where 0.002 is allow
 alternating runs each on a busy Mac, `main` failed once and this branch twice; that is too few to
 say whether the two differ. This work does not change the Link code or that test.
 
+## The waveform after the tools (step 3)
+
+`scripts/usertest_timeline_heard.py` measures the drawn waveform of a steady tone: 7 of 7 checks.
+A volume block closes it from full height to 13 %, bars outside the block keep their height, a
+switched-off block brings the original back, a gate leaves gaps, and the button and `⌥O` switch it.
+Engine tests compare a piece with the same bars of a whole-song render, and check that an edit
+renders only the pieces it can change. Pictures: `heard/shots/`.
+
+| 12 tracks with clips and a volume tool | mean work per frame |
+|---|---|
+| original waveforms | 2.9 ms |
+| waveforms after the tools | 2.8 ms |
+| the same while a curve is edited all the time | 3.2 ms |
+
 ## Frame cost
 
 A rough check, offscreen at 1600 x 1000 with the pointer moving: 30 tracks with 7 tools each. Mean
@@ -74,12 +88,16 @@ Found by looking at them, and fixed:
   and moving a point simply makes it a drawn curve.
 - **A source placed in part of a curve becomes ordinary points** once the selection changes.
 - **`Simplify` allows 2 % difference**, so a sharp zigzag keeps all its points.
+- **The waveform after the tools is on by default**, with the original as a thin outline on top.
+- **It is a real render of the track** through the tools, not an estimate, so time, pitch and noise
+  tools show too. EQ, compressors and plug-ins are left out.
 - **Your own curves belong to you, not to the project** (`curves.zon` in the preferences folder).
 
 ## Not finished
 
-- Steps 3 to 5: the waveform as it sounds after the tools, rows for EQ, compressor and plug-ins,
-  and the handle on the audio.
+- Steps 4 and 5: rows for EQ, compressor and plug-ins, and the handle on the audio.
+- The waveform after the tools is not drawn in the web version, on frozen tracks or on take lanes.
+  A curve driven by an envelope follower on another track is drawn at rest there.
 - An older app in a shared session plays holds, steps and splines as straight or bent lines.
 - A curve holds 32 points, so fast LFO cycles in a long span reach a limit.
 - Saved curves can be used over MCP only through the UI tools; `curve_edit` has the built-in ones.
