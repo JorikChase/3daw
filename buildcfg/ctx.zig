@@ -14,6 +14,8 @@ pub const Ctx = struct {
     sounds: *std.Build.Module = undefined,
     collab: *std.Build.Module = undefined,
     plugins: *std.Build.Module = undefined,
+    /// D194: the Synth Station engine (Surge XT when fetched, else a stub).
+    synth: *std.Build.Module = undefined,
     /// D139: Ableton Link (the SDK when fetched, else a stub with `available = false`).
     link: *std.Build.Module = undefined,
     engine: *std.Build.Module = undefined,

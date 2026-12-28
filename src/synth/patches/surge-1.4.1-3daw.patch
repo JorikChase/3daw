@@ -1,0 +1,504 @@
+diff --git a/src/common/ModulationSource.h b/src/common/ModulationSource.h
+index 1430e21..9116e74 100644
+--- a/src/common/ModulationSource.h
++++ b/src/common/ModulationSource.h
+@@ -652,8 +652,7 @@ class RandomModulationSource : public ModulationSource
+   public:
+     RandomModulationSource(bool bp) : bipolar(bp)
+     {
+-        std::random_device rd;
+-        gen = std::minstd_rand(rd());
++        gen = std::minstd_rand(bp ? 30103 : 47712); // 3DAW: repeatable renders
+         if (bp)
+         {
+             dis = std::uniform_real_distribution<float>(-1.0, 1.0);
+diff --git a/src/common/SurgePatch.cpp b/src/common/SurgePatch.cpp
+index c77b4ff..9f94d99 100644
+--- a/src/common/SurgePatch.cpp
++++ b/src/common/SurgePatch.cpp
+@@ -1506,7 +1506,7 @@ bool SurgePatch::readOscSnapshotsFromBinn(binn *oscmap, OscillatorStorage &osc,
+     // Snapshot writes (snap->BuildWT/reset below) must exclude the copy-on-mutate
+     // SnapshotBundle rebuild. Take wtSnapshotMutex for the whole rebuild and bump the
+     // version once.
+-    std::lock_guard<std::mutex> snapGuard(storage->wtSnapshotMutex);
++    std::lock_guard<tdaw_rt::NoLock> snapGuard(storage->wtSnapshotMutex);
+     bool any = false;
+     for (int slot = 0; slot < n_wt_snapshots; ++slot)
+     {
+@@ -3340,7 +3340,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
+     // Clear all snapshots before potentially restoring from arbitrary_block_storage
+     snapshotsStoredInPatch = false;
+     {
+-        std::lock_guard<std::mutex> snapGuard(storage->wtSnapshotMutex);
++        std::lock_guard<tdaw_rt::NoLock> snapGuard(storage->wtSnapshotMutex);
+         for (int sc = 0; sc < n_scenes; sc++)
+         {
+             for (int osc = 0; osc < n_oscs; osc++)
+@@ -5121,7 +5121,7 @@ void SurgePatch::captureWavetableSnapshot(int scene, int srcOsc, int dstOsc, int
+         // Nested lock, waveTableDataMutex OUTER / wtSnapshotMutex INNER - the one site that must
+         // nest the two. Copy reads the live wt (guarded by waveTableDataMutex) and writes the
+         // snapshot (guarded by wtSnapshotMutex) as a single op, so the regions can't be separated.
+-        std::lock_guard<std::mutex> snapGuard(storage->wtSnapshotMutex);
++        std::lock_guard<tdaw_rt::NoLock> snapGuard(storage->wtSnapshotMutex);
+         if (!snap)
+         {
+             snap = std::make_unique<Wavetable>();
+diff --git a/src/common/SurgeStorage.cpp b/src/common/SurgeStorage.cpp
+index 37bf4b8..4dc6af2 100644
+--- a/src/common/SurgeStorage.cpp
++++ b/src/common/SurgeStorage.cpp
+@@ -1563,7 +1563,7 @@ void SurgeStorage::perform_queued_wtloads()
+                     patch.scene[sc].osc[o].wt.queue_filename[0] ||
+                     patch.scene[sc].osc[o].wt.queue_reslice)
+                 {
+-                    std::lock_guard<std::mutex> lk(waveTableDataMutex);
++                    std::lock_guard<tdaw_rt::NoLock> lk(waveTableDataMutex);
+                     wtGenPublishToken[sc * n_oscs + o]++;
+                     parameterInfoUpdated = true;
+                 }
+@@ -1609,7 +1609,7 @@ void SurgeStorage::perform_queued_wtloads()
+ 
+                     bool ok;
+                     {
+-                        std::lock_guard<std::mutex> lk(waveTableDataMutex);
++                        std::lock_guard<tdaw_rt::NoLock> lk(waveTableDataMutex);
+                         ok = wt.Reslice(wt.reslice_size, wt.reslice_frames, wt.reslice_flags);
+                     }
+ 
+@@ -2632,7 +2632,7 @@ void SurgeStorage::clipboard_paste(
+         getPatch().scene[scene].osc[entry].extraConfig = clipboard_extraconfig[0];
+ 
+         {
+-            std::lock_guard<std::mutex> snapGuard(wtSnapshotMutex);
++            std::lock_guard<tdaw_rt::NoLock> snapGuard(wtSnapshotMutex);
+             for (int s = 0; s < n_wt_snapshots; ++s)
+             {
+                 auto &src = clipboard_wtSnapshots[0][s];
+@@ -2684,7 +2684,7 @@ void SurgeStorage::clipboard_paste(
+             {
+                 // Pasting replaces this osc's live wt so bump wtGenPublishToken and copy under
+                 // waveTableDataMutex so an in-progress WT script skips its stale publish.
+-                std::lock_guard<std::mutex> lk(waveTableDataMutex);
++                std::lock_guard<tdaw_rt::NoLock> lk(waveTableDataMutex);
+                 wtGenPublishToken[scene * n_oscs + i]++;
+                 getPatch().scene[scene].osc[i].wt.Copy(&clipboard_wt[i]);
+             }
+@@ -2696,7 +2696,7 @@ void SurgeStorage::clipboard_paste(
+                 clipboard_wavetable_script_nframes[i];
+ 
+             {
+-                std::lock_guard<std::mutex> snapGuard(wtSnapshotMutex);
++                std::lock_guard<tdaw_rt::NoLock> snapGuard(wtSnapshotMutex);
+                 for (int s = 0; s < n_wt_snapshots; ++s)
+                 {
+                     auto &src = clipboard_wtSnapshots[i][s];
+@@ -2815,7 +2815,7 @@ void SurgeStorage::clipboard_paste(
+                 {
+                     // Pasting replaces this osc's live wt so bump wtGenPublishToken and copy under
+                     // waveTableDataMutex so an in-progress WT script skips its stale publish.
+-                    std::lock_guard<std::mutex> lk(waveTableDataMutex);
++                    std::lock_guard<tdaw_rt::NoLock> lk(waveTableDataMutex);
+                     wtGenPublishToken[scene * n_oscs + entry]++;
+                     getPatch().scene[scene].osc[entry].wt.Copy(&clipboard_wt[0]);
+                 }
+@@ -3918,11 +3918,11 @@ void SurgeStorage::reportError(const std::string &msg, const std::string &title,
+ {
+     if (reportToStdout)
+     {
+-        std::cout << "Surge Error [" << title << "]\n" << msg << std::endl;
++        std::cerr << "Surge Error [" << title << "]\n" << msg << std::endl;
+     }
+     if (errorListeners.empty())
+     {
+-        std::lock_guard<std::mutex> g(preListenerErrorMutex);
++        std::lock_guard<tdaw_rt::NoLock> g(preListenerErrorMutex);
+         preListenerErrors.emplace_back(msg, title, errorType);
+     }
+ 
+diff --git a/src/common/SurgeStorage.h b/src/common/SurgeStorage.h
+index bf46a11..d22eb54 100644
+--- a/src/common/SurgeStorage.h
++++ b/src/common/SurgeStorage.h
+@@ -23,6 +23,7 @@
+ #ifndef SURGE_SRC_COMMON_SURGESTORAGE_H
+ #define SURGE_SRC_COMMON_SURGESTORAGE_H
+ #include "globals.h"
++#include "tdaw_rt.h" // 3DAW: realtime patch
+ #include "Parameter.h"
+ #include "ModulationSource.h"
+ #include "Wavetable.h"
+@@ -1569,6 +1570,7 @@ class alignas(16) SurgeStorage
+         {
+             auto r = SurgeStorageConfig();
+             r.suppliedDataPath = s;
++            r.createUserDirectory = s != skipPatchLoadDataPathSentinel; // 3DAW: no user folder
+             return r;
+         }
+     };
+@@ -1598,12 +1600,12 @@ class alignas(16) SurgeStorage
+     std::unordered_set<ErrorListener *> errorListeners;
+     // this mutex is ONLY locked in the error path and when registering a listener
+     // (from the UI thread)
+-    std::mutex preListenerErrorMutex;
++    tdaw_rt::NoLock preListenerErrorMutex;
+     std::vector<std::tuple<std::string, std::string, ErrorType>> preListenerErrors;
+     void addErrorListener(ErrorListener *l)
+     {
+         errorListeners.insert(l);
+-        std::lock_guard<std::mutex> g(preListenerErrorMutex);
++        std::lock_guard<tdaw_rt::NoLock> g(preListenerErrorMutex);
+         for (auto p : preListenerErrors)
+             l->onSurgeError(std::get<0>(p), std::get<1>(p), std::get<2>(p));
+         preListenerErrors.clear();
+@@ -1820,13 +1822,13 @@ class alignas(16) SurgeStorage
+     void loadMidiMappingByName(std::string name);
+     void storeMidiMappingToName(std::string name);
+ 
+-    std::mutex waveTableDataMutex;
++    tdaw_rt::NoLock waveTableDataMutex;
+ 
+     // Guards oscdata.wtSnapshots mutations + wtSnapshotsVersion bumps against the
+     // copy-on-mutate SnapshotBundle rebuild. Distinct from waveTableDataMutex; the two are
+     // never held nested except captureWavetableSnapshot (waveTableDataMutex outer,
+     // wtSnapshotMutex inner).
+-    std::mutex wtSnapshotMutex;
++    tdaw_rt::NoLock wtSnapshotMutex;
+ 
+     // Per-(scene,osc) token guarding against a mid-generate wt swap. Only ever read or written
+     // under waveTableDataMutex: bumped whenever an oscillator's wt is replaced outside the
+@@ -1838,7 +1840,7 @@ class alignas(16) SurgeStorage
+     // waveTableDataMutex so ~SurgeStorage destructs (and joins) it before them.
+     std::unique_ptr<Surge::WavetableScript::WtGenService> wtGenService;
+ 
+-    std::recursive_mutex modRoutingMutex;
++    tdaw_rt::NoLock modRoutingMutex;
+     Wavetable WindowWT;
+ 
+     // hardclip
+@@ -2160,7 +2162,7 @@ class alignas(16) SurgeStorage
+     struct RNGGen
+     {
+         RNGGen()
+-            : g(std::chrono::system_clock::now().time_since_epoch().count()), d(0, RAND_MAX),
++            : g(1), d(0, RAND_MAX),
+               pm1(-1.f, 1.f), z1(0.f, 1.f), u32(0, 0xFFFFFFFF)
+         {
+         }
+diff --git a/src/common/SurgeSynthesizer.cpp b/src/common/SurgeSynthesizer.cpp
+index fc14d5d..0704312 100644
+--- a/src/common/SurgeSynthesizer.cpp
++++ b/src/common/SurgeSynthesizer.cpp
+@@ -309,7 +309,7 @@ SurgeSynthesizer::~SurgeSynthesizer()
+          * This should "never" happen due to cleanup at end of
+          * loadPatchInBackgroundThread
+          */
+-        std::lock_guard<std::mutex> mg(patchLoadSpawnMutex);
++        std::lock_guard<tdaw_rt::NoLock> mg(patchLoadSpawnMutex);
+         if (patchLoadThread)
+             patchLoadThread->join();
+     }
+@@ -549,7 +549,7 @@ void SurgeSynthesizer::playNoteByFrequency(float freq, char velocity, int32_t id
+ 
+ void SurgeSynthesizer::softkillVoice(int s)
+ {
+-    list<SurgeVoice *>::iterator iter, max_playing, max_released;
++    VoiceList::iterator iter, max_playing, max_released;
+     int max_age = -1, max_age_release = -1;
+     iter = voices[s].begin();
+ 
+@@ -584,7 +584,7 @@ void SurgeSynthesizer::softkillVoice(int s)
+ // only allow 'margin' number of voices to be softkilled simultaneously
+ void SurgeSynthesizer::enforcePolyphonyLimit(int s, int margin)
+ {
+-    list<SurgeVoice *>::iterator iter;
++    VoiceList::iterator iter;
+ 
+     int paddedPoly = std::min((storage.getPatch().polylimit.val.i + margin), MAX_VOICES - 1);
+     if (voices[s].size() > paddedPoly)
+@@ -883,7 +883,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
+     case pm_mono_fp:
+     case pm_latch:
+     {
+-        list<SurgeVoice *>::const_iterator iter;
++        VoiceList::const_iterator iter;
+         bool glide = false;
+ 
+         int primode = storage.getPatch().scene[scene].monoVoicePriorityMode;
+@@ -1082,7 +1082,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
+ 
+         if (createVoice)
+         {
+-            list<SurgeVoice *>::const_iterator iter;
++            VoiceList::const_iterator iter;
+             SurgeVoice *recycleThis{nullptr};
+             float aegStart{0.}, fegStart{0.};
+             for (iter = voices[scene].begin(); iter != voices[scene].end(); iter++)
+@@ -1177,7 +1177,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
+ 
+ void SurgeSynthesizer::releaseScene(int s)
+ {
+-    list<SurgeVoice *>::const_iterator iter;
++    VoiceList::const_iterator iter;
+     for (iter = voices[s].begin(); iter != voices[s].end(); iter++)
+     {
+         freeVoice(*iter);
+@@ -1343,7 +1343,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
+                                                 int32_t host_noteid)
+ {
+     channelState[channel].keyState[key].keystate = 0;
+-    list<SurgeVoice *>::const_iterator iter;
++    VoiceList::const_iterator iter;
+     for (int s = 0; s < n_scenes; s++)
+     {
+         bool do_switch = false;
+@@ -2625,7 +2625,7 @@ void SurgeSynthesizer::purgeHoldbufferByScenemode(int channel)
+ 
+ void SurgeSynthesizer::purgeHoldbuffer(int scene)
+ {
+-    std::list<HoldBufferItem> retainBuffer;
++    HoldList retainBuffer;
+ 
+     for (const auto &hp : holdbuffer[scene])
+     {
+@@ -2733,7 +2733,7 @@ void SurgeSynthesizer::stopSound()
+ 
+     for (int s = 0; s < n_scenes; s++)
+     {
+-        list<SurgeVoice *>::const_iterator iter;
++        VoiceList::const_iterator iter;
+         for (iter = voices[s].begin(); iter != voices[s].end(); iter++)
+         {
+             freeVoice(*iter);
+@@ -3159,7 +3159,7 @@ bool SurgeSynthesizer::setParameter01(long index, float value, bool external, bo
+ 
+                 // loadFx copies fxsync onto the live patch under this lock, and we are about to
+                 // rewrite it from the UI thread, so take it too. See #6619.
+-                std::lock_guard<std::mutex> g(fxSpawnMutex);
++                std::lock_guard<tdaw_rt::NoLock> g(fxSpawnMutex);
+ 
+                 fxsync[cge].type.val.i = p->val.i;
+ 
+@@ -3271,7 +3271,7 @@ void SurgeSynthesizer::switch_toggled()
+ {
+     for (int s = 0; s < n_scenes; s++)
+     {
+-        list<SurgeVoice *>::iterator iter;
++        VoiceList::iterator iter;
+         for (iter = voices[s].begin(); iter != voices[s].end(); iter++)
+         {
+             SurgeVoice *v = *iter;
+@@ -3297,7 +3297,7 @@ bool SurgeSynthesizer::loadFx(bool initp, bool force_reload_all)
+ 
+             if (fx[s])
+             {
+-                std::lock_guard<std::mutex> g(fxSpawnMutex);
++                std::lock_guard<tdaw_rt::NoLock> g(fxSpawnMutex);
+                 storage.getPatch().fx[s].user_data = fxsync[s].user_data;
+                 fxsync[s].user_data.clear();
+                 storage.getPatch().isDirty = true;
+@@ -3313,7 +3313,7 @@ bool SurgeSynthesizer::loadFx(bool initp, bool force_reload_all)
+             storage.getPatch().isDirty = true;
+             fx_reload[s] = false;
+ 
+-            std::lock_guard<std::mutex> g(fxSpawnMutex);
++            std::lock_guard<tdaw_rt::NoLock> g(fxSpawnMutex);
+ 
+             // unpublish before the delete, not after: an effect can hand its own members over
+             // as user data, and readers dereference it off the live parameter. See #6619
+@@ -3482,7 +3482,7 @@ bool SurgeSynthesizer::loadFx(bool initp, bool force_reload_all)
+                           std::begin(storage.getPatch().fx[s].p));
+             if (fx[s])
+             {
+-                std::lock_guard<std::mutex> g(fxSpawnMutex);
++                std::lock_guard<tdaw_rt::NoLock> g(fxSpawnMutex);
+                 fx[s]->suspend();
+                 fx[s]->init();
+             }
+@@ -4545,7 +4545,7 @@ void loadPatchInBackgroundThread(SurgeSynthesizer *sy)
+     bool had_patchid_file = false;
+ 
+     SurgeSynthesizer *synth = (SurgeSynthesizer *)sy;
+-    std::lock_guard<std::mutex> mg(synth->patchLoadSpawnMutex);
++    std::lock_guard<tdaw_rt::NoLock> mg(synth->patchLoadSpawnMutex);
+     if (synth->patchid_queue >= 0)
+     {
+         patchid = synth->patchid_queue;
+@@ -4616,7 +4616,7 @@ void SurgeSynthesizer::processAudioThreadOpsWhenAudioEngineUnavailable(bool dang
+     {
+         processEnqueuedPatchIfNeeded();
+ 
+-        auto lg = std::lock_guard<std::mutex>(patchLoadSpawnMutex);
++        auto lg = std::lock_guard<tdaw_rt::NoLock>(patchLoadSpawnMutex);
+ 
+         const bool retriggerArmed =
+             (patchid_queue >= 0 || has_patchid_file) && beginPatchChangeNoteRetrigger();
+@@ -4697,7 +4697,7 @@ void SurgeSynthesizer::resetStateFromTimeData()
+ void SurgeSynthesizer::enqueueFXOff(int whichFX)
+ {
+     // this can come from the UI thread. I don't think we need the spawn mutex but we might
+-    std::lock_guard<std::mutex> lg(fxSpawnMutex);
++    std::lock_guard<tdaw_rt::NoLock> lg(fxSpawnMutex);
+     fxsync[whichFX].type.val.i = fxt_off;
+     fxsync[whichFX].user_data.clear();
+     load_fx_needed = true;
+@@ -4975,7 +4975,7 @@ void SurgeSynthesizer::process()
+ 
+         if (masterfade < 0.0001f)
+         {
+-            std::lock_guard<std::mutex> mg(patchLoadSpawnMutex);
++            std::lock_guard<tdaw_rt::NoLock> mg(patchLoadSpawnMutex);
+             // spawn patch-loading thread
+             // halt first, so that stopSound() knows this is a patch change and can spare
+             // the keyboard state for the retrigger on the far side of the load
+@@ -5081,7 +5081,7 @@ void SurgeSynthesizer::process()
+         }
+     }
+ 
+-    list<SurgeVoice *>::iterator iter;
++    VoiceList::iterator iter;
+ 
+     for (int sc = 0; sc < n_scenes; sc++)
+     {
+@@ -5720,7 +5720,7 @@ void SurgeSynthesizer::reorderFx(int source, int target, FXReorderMode m)
+         return;
+     }
+ 
+-    std::lock_guard<std::recursive_mutex> lockModulation(storage.modRoutingMutex);
++    std::lock_guard<tdaw_rt::NoLock> lockModulation(storage.modRoutingMutex);
+ 
+     FxStorage so{storage.getPatch().fx[source]};
+     FxStorage to{storage.getPatch().fx[target]};
+diff --git a/src/common/SurgeSynthesizer.h b/src/common/SurgeSynthesizer.h
+index f8e70ef..759114c 100644
+--- a/src/common/SurgeSynthesizer.h
++++ b/src/common/SurgeSynthesizer.h
+@@ -170,8 +170,8 @@ class alignas(16) SurgeSynthesizer
+      * FX Lifecycle events happen on the audio thread but is read in the openOrRecreateEditor
+      * so if you swpan or init the fx[s] object lock this mutex
+      */
+-    std::mutex fxSpawnMutex;
+-    std::mutex patchLoadSpawnMutex;
++    tdaw_rt::NoLock fxSpawnMutex;
++    tdaw_rt::NoLock patchLoadSpawnMutex;
+     enum FXReorderMode
+     {
+         NONE,
+@@ -494,7 +494,7 @@ class alignas(16) SurgeSynthesizer
+ 
+   public:
+     std::atomic<bool> rawLoadEnqueued{false}, rawLoadNeedsUIDawExtraState{false};
+-    std::mutex rawLoadQueueMutex;
++    tdaw_rt::NoLock rawLoadQueueMutex;
+     std::unique_ptr<char[]> enqueuedLoadData{nullptr}; // if this is set I need to free it
+     int enqueuedLoadSize{0};
+     void enqueuePatchForLoad(const void *data, int size); // safe from any thread
+@@ -590,7 +590,8 @@ class alignas(16) SurgeSynthesizer
+     bool approachingAllSoundOff{false};
+     // TODO: FIX SCENE ASSUMPTION (for halfbandA/B - use std::array)
+     sst::filters::HalfRate::HalfRateFilter halfbandA, halfbandB, halfbandIN;
+-    std::list<SurgeVoice *> voices[n_scenes];
++    using VoiceList = std::list<SurgeVoice *, tdaw_rt::Alloc<SurgeVoice *>>;
++    VoiceList voices[n_scenes];
+     std::unique_ptr<Effect> fx[n_fx_slots];
+     std::atomic<bool> halt_engine;
+     MidiChannelState channelState[16];
+@@ -651,7 +652,8 @@ class alignas(16) SurgeSynthesizer
+         int originalKey;
+         int32_t host_noteid;
+     };
+-    std::list<HoldBufferItem> holdbuffer[n_scenes];
++    using HoldList = std::list<HoldBufferItem, tdaw_rt::Alloc<HoldBufferItem>>;
++    HoldList holdbuffer[n_scenes];
+     void purgeHoldbuffer(int scene);
+     void purgeHoldbufferByScenemode(int channel);
+     bool isSustainPedalDown(int channel) const;
+diff --git a/src/common/SurgeSynthesizerIO.cpp b/src/common/SurgeSynthesizerIO.cpp
+index dce69c6..a432d34 100644
+--- a/src/common/SurgeSynthesizerIO.cpp
++++ b/src/common/SurgeSynthesizerIO.cpp
+@@ -421,12 +421,12 @@ void SurgeSynthesizer::enqueuePatchForLoad(const void *data, int size)
+     {
+         // If we are forcing values on, we don't want to do any enqueued loads
+         // or want to wait for them to complete
+-        std::lock_guard<std::mutex> mg(patchLoadSpawnMutex);
++        std::lock_guard<tdaw_rt::NoLock> mg(patchLoadSpawnMutex);
+         has_patchid_file = false;
+         patchid_queue = -1;
+     }
+     {
+-        std::lock_guard<std::mutex> g(rawLoadQueueMutex);
++        std::lock_guard<tdaw_rt::NoLock> g(rawLoadQueueMutex);
+ 
+         enqueuedLoadData.reset(new char[size]);
+         memcpy(enqueuedLoadData.get(), data, size);
+@@ -444,11 +444,11 @@ void SurgeSynthesizer::processEnqueuedPatchIfNeeded()
+         {
+             // If we are forcing values on, we don't want to do any enqueued loads
+             // or want to wait for them to complete
+-            std::lock_guard<std::mutex> mg(patchLoadSpawnMutex);
++            std::lock_guard<tdaw_rt::NoLock> mg(patchLoadSpawnMutex);
+             has_patchid_file = false;
+             patchid_queue = -1;
+         }
+-        std::lock_guard<std::mutex> g(rawLoadQueueMutex);
++        std::lock_guard<tdaw_rt::NoLock> g(rawLoadQueueMutex);
+         rawLoadEnqueued = false;
+         const bool retriggerArmed = beginPatchChangeNoteRetrigger();
+ 
+diff --git a/src/common/dsp/WavetableScriptEvaluator.cpp b/src/common/dsp/WavetableScriptEvaluator.cpp
+index 7ca605f..19e7e61 100644
+--- a/src/common/dsp/WavetableScriptEvaluator.cpp
++++ b/src/common/dsp/WavetableScriptEvaluator.cpp
+@@ -705,7 +705,7 @@ bool LuaWTEvaluator::loadWtscriptMetadata(const fs::path &filename, SurgeStorage
+ {
+ #if HAS_LUA
+     {
+-        std::lock_guard<std::mutex> g(storage->wtSnapshotMutex);
++        std::lock_guard<tdaw_rt::NoLock> g(storage->wtSnapshotMutex);
+         for (auto &snap : oscdata->wtSnapshots)
+         {
+             snap.reset();
+@@ -788,7 +788,7 @@ std::shared_ptr<SnapshotBundle> SnapshotBundle::build(const OscillatorStorage &o
+ std::shared_ptr<const SnapshotBundle> SnapshotBundle::current(SurgeStorage *storage,
+                                                               OscillatorStorage &osc)
+ {
+-    std::lock_guard<std::mutex> g(storage->wtSnapshotMutex);
++    std::lock_guard<tdaw_rt::NoLock> g(storage->wtSnapshotMutex);
+     if (!osc.wtSnapshotBundle || osc.wtSnapshotBundle->version != osc.wtSnapshotsVersion)
+     {
+         auto bundle = build(osc);
+diff --git a/src/common/dsp/WtGenService.cpp b/src/common/dsp/WtGenService.cpp
+index d01d26c..cfbd30c 100644
+--- a/src/common/dsp/WtGenService.cpp
++++ b/src/common/dsp/WtGenService.cpp
+@@ -44,7 +44,7 @@ WtGenJobRequest makeLiveGenerateRequest(SurgeStorage *storage, int scene, int os
+     // Capture the publish token under waveTableDataMutex. The worker re-checks the token under the
+     // same lock before publishing.
+     {
+-        std::lock_guard<std::mutex> g(storage->waveTableDataMutex);
++        std::lock_guard<tdaw_rt::NoLock> g(storage->waveTableDataMutex);
+         req.publishToken = storage->wtGenPublishToken[scene * n_oscs + osc];
+     }
+ 
+@@ -217,7 +217,7 @@ void WtGenService::runThread()
+                     // buffers cross here; current_id/queue_type/display name are poller-owned.
+                     // Re-check the publish token inside the lock: if the osc was replaced since
+                     // submit, skip.
+-                    std::lock_guard<std::mutex> g(storage->waveTableDataMutex);
++                    std::lock_guard<tdaw_rt::NoLock> g(storage->waveTableDataMutex);
+                     if (storage->wtGenPublishToken[idx] == req.publishToken)
+                     {
+                         req.generateTarget->wt.BuildWT(gen.samples.get(), gen.header,
+diff --git a/src/common/dsp/oscillators/AliasOscillator.h b/src/common/dsp/oscillators/AliasOscillator.h
+index c266874..7bdcc8f 100644
+--- a/src/common/dsp/oscillators/AliasOscillator.h
++++ b/src/common/dsp/oscillators/AliasOscillator.h
+@@ -116,7 +116,7 @@ class AliasOscillator : public Oscillator
+ 
+         uint8_t x, y, z, a;
+         uint8_t stepCount;
+-        UInt8RNG() : x(21), y(229), z(181), a(rand() & 0xFF), stepCount(0) {}
++        UInt8RNG() : x(21), y(229), z(181), a(0x5D), stepCount(0) {}
+ 
+         inline uint8_t step()
+         {

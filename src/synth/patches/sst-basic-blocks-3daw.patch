@@ -1,0 +1,13 @@
+diff --git a/include/sst/basic-blocks/dsp/RNG.h b/include/sst/basic-blocks/dsp/RNG.h
+index 289b7ec..43dcd34 100644
+--- a/include/sst/basic-blocks/dsp/RNG.h
++++ b/include/sst/basic-blocks/dsp/RNG.h
+@@ -35,7 +35,7 @@ namespace sst::basic_blocks::dsp
+ struct RNG
+ {
+     RNG()
+-        : g(std::chrono::system_clock::now().time_since_epoch().count()), dg(525600 + 8675309),
++        : g(1), dg(525600 + 8675309),
+           pm1(-1.f, 1.f), z1(0.f, 1.f), gauss(0.f, .33333f), u32(0, 0xFFFFFFFF), b(.5), tern(-1, 1)
+     {
+     }
