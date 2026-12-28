@@ -15,6 +15,7 @@ const sounds = @import("sounds");
 const log = @import("log.zig");
 const ticket_png = @import("ticket_png.zig");
 const app_mod = @import("app.zig");
+const dropouts = @import("dropouts.zig");
 const App = app_mod.App;
 const Io = std.Io;
 const dt = ui.view.devtools;
@@ -54,7 +55,7 @@ pub const State = struct {
     log_off: u64 = 0,
     log_started: bool = false,
     next_log_ns: i96 = 0,
-    xruns: u64 = 0,
+    drops: dropouts.Watch = .{},
     send: ?*Send = null,
     next_retry_ns: i96 = 0,
     // config
@@ -566,8 +567,12 @@ pub fn poll(app: *App) void {
         tailLog(app);
         // audio dropouts into the log (the engine only counts them)
         const x = app.engine.snapshot().xruns;
-        if (x > s.xruns) log.line("warning", "audio: {d} dropout(s) (xruns), {d} since start", .{ x - s.xruns, x });
-        s.xruns = x;
+        const blocks = app.engine.takeBlocks();
+        const new = s.drops.update(x, now, app.engine.deviceBuffer() orelse 0);
+        var wb: [160]u8 = undefined;
+        // the device may report a late block after the next poll: look at the last two spans
+        if (new > 0) log.line("warning", "audio: {d} dropout(s) (xruns), {d} since start{s}", .{ new, x, dropouts.why(&wb, s.drops.prev, blocks) });
+        s.drops.prev = blocks;
     }
 }
 

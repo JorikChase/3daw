@@ -1772,6 +1772,103 @@ fn zcHz(x: []const f32, sr: f64) f64 {
     return sr * @as(f64, @floatFromInt(count)) / (last - first.?);
 }
 
+test "many stretched clips on one bar: got ready over many blocks, the output stays the same" {
+    // docs/perf/2026-12-dropouts.md: 12 clips starting together cost 108 FFT frames in one block
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const ch = try gpa.alloc([]f32, 1);
+    ch[0] = try gpa.alloc(f32, 96_000);
+    var rng = std.Random.DefaultPrng.init(1);
+    for (ch[0]) |*v| v.* = 0.1 * (rng.random().float(f32) - 0.5);
+    _ = try store.put(1, 48_000, ch);
+    _ = try p.addMedia(gpa, "media/0001-x.wav", 48_000, 1, 96_000);
+    for (0..12) |_| {
+        const t = (try p.apply(gpa, .{ .add_track = .{ .name = Name.from("T") } })).created;
+        const c = (try p.apply(gpa, .{ .add_clip = .{ .track = t, .media = 1, .start = q(4), .length = q(2) } })).created;
+        _ = try p.apply(gpa, .{ .set_clip_warp = .{ .clip = c, .on = true, .mode = .complex_pro } });
+    }
+    p.tempo_bpm = 126; // other than the clips' own: they stretch
+    const from: usize = @intFromFloat(@round(core.time.tickToSample(q(4), 126, 48_000)));
+    const block = 128;
+    const lead = from / block * block;
+    const len = 120 * block;
+    var out: [3][]f32 = undefined;
+    var worst: [3]u64 = @splat(0);
+    // 0: from the song's start; 1: Play right before the clips (nothing could be got ready);
+    // 2: as 0, on worker threads
+    for (0..3) |i| {
+        const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .workers = if (i == 2) 2 else 0, .par_deadline_fallback = false });
+        defer e.destroy();
+        try e.publish(&p, &store);
+        var l: [block]f32 = undefined;
+        var r: [block]f32 = undefined;
+        if (i == 1) {
+            e.processCycle(&.{}, &l, &r); // takes the graph (and moves the playhead to its tempo)
+            e.rt.renderer.pos = @intCast(lead);
+        }
+        try e.transport(.play);
+        if (i != 1) for (0..lead / block) |_| e.processCycle(&.{}, &l, &r);
+        out[i] = try gpa.alloc(f32, len);
+        var before: u64 = 0;
+        for (e.rt.renderer.pv) |*v| before += v.frames;
+        for (0..len / block) |b| {
+            e.processCycle(&.{}, out[i][b * block ..][0..block], &r);
+            var now: u64 = 0;
+            for (e.rt.renderer.pv) |*v| now += v.frames;
+            worst[i] = @max(worst[i], now - before);
+            before = now;
+        }
+    }
+    defer for (out) |o| gpa.free(o);
+    try testing.expect(dsp.meter.peak(out[0]) > 0.05);
+    try testing.expectEqualSlices(f32, out[1], out[0]);
+    try testing.expectEqualSlices(f32, out[0], out[2]);
+    std.debug.print("[stretch start] FFT frames in the worst block: {d} got ready, {d} not, {d} on workers\n", .{ worst[0], worst[1], worst[2] });
+    try testing.expect(worst[1] >= 60); // what a block had to do without
+    try testing.expect(worst[0] <= 26); // two per clip at most, and what is got ready
+    try testing.expect(worst[2] <= 26);
+}
+
+test "song audio ahead of the playhead is locked in memory, and let go once played" {
+    if (!engine.keep_mod.supported) return error.SkipZigTest;
+    const x = try gpa.alloc(f32, 48_000 * 20);
+    @memset(x, 0.1);
+    var s = try oneTrack(x);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000, .keep = true });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    const k = e.keep.?;
+    const Wait = struct { // the helper thread looks every 100 ms
+        fn bytes(kk: anytype, lo: u64, hi: u64) !void {
+            for (0..100) |_| {
+                const b = kk.stats().bytes;
+                if (b >= lo and b <= hi) return;
+                try testing.io.sleep(.fromMilliseconds(50), .awake);
+            }
+            std.debug.print("locked: {d} bytes, want {d}..{d}\n", .{ kk.stats().bytes, lo, hi });
+            return error.TestUnexpectedResult;
+        }
+    };
+    const sec = 48_000 * 4;
+    try Wait.bytes(k, 6 * sec, 9 * sec); // 6 s ahead, in pieces of 4 s
+    try testing.expectEqual(@as(u64, 0), k.stats().failed);
+    var l: [4096]f32 = undefined;
+    var r: [4096]f32 = undefined;
+    try e.transport(.play);
+    while (e.rt.playhead_sample.load(.acquire) < 48_000 * 17) e.processCycle(&.{}, &l, &r);
+    try Wait.bytes(k, 3 * sec, 5 * sec); // the last piece
+    // a changed fader is no new plan
+    const plans = k.stats().plans;
+    _ = try s.p.apply(gpa, .{ .set_track_gain = .{ .track = s.track, .db = -6 } });
+    try e.publish(&s.p, &s.store);
+    try testing.io.sleep(.fromMilliseconds(250), .awake);
+    try testing.expectEqual(plans, k.stats().plans);
+}
+
 test "warped clips: stretch follows markers and tempo, pitch independent, realtime == offline" {
     const n0 = 96_000; // 2 s of 440 Hz at 48 kHz
     const x = try gpa.alloc(f32, n0);

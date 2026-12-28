@@ -256,6 +256,8 @@ pub const Renderer = struct {
     pv: []dsp.stretch.Pv = &.{},
     hq: []HqVoice = &.{},
     seg_no: u64 = 0,
+    /// `primeVoices`: FFT frames it may still do (below 0: borrowed from later blocks).
+    credit: f64 = 0,
     pv_overflow: u32 = 0,
     // ---- D75 Session view: the session clock (samples played; launches are scheduled on it)
     // and where started / stopped clips are reported (capture to the arrangement)
@@ -305,6 +307,7 @@ pub const Renderer = struct {
         @memset(std.mem.sliceAsBytes(&r.taps), 0);
         dsp.stretch.ensure();
         r.seg_no = 0;
+        r.credit = 0;
         r.pv_overflow = 0;
         r.clock = 0;
         r.sess_out = null;
@@ -643,6 +646,8 @@ pub const Renderer = struct {
             @memset(b[0][0..n], 0);
             @memset(b[1][0..n], 0);
         }
+        r.claimVoices(g, n);
+        defer r.primeVoices(g, n);
         if (r.par) |pp| if (pp.segment(r, g, out_l, out_r)) {
             r.meterMain(out_l, out_r);
             return;
@@ -1208,14 +1213,14 @@ pub const Renderer = struct {
         const wl = w.wbuf[0][0 .. o1 - o0];
         const wr = w.wbuf[1][0 .. o1 - o0];
         if (wp.algo == .pv) {
-            const v = r.voiceFor(c.warp_key) orelse {
-                r.pv_overflow += 1;
+            const v = r.voiceFor(c.warp_key, a) orelse {
+                _ = @atomicRmw(u32, &r.pv_overflow, .Add, 1, .monotonic); // tracks run in parallel
                 return;
             };
             v.render(wp, c.warp_key, a, wl, wr);
         } else if (wp.algo == .hq) {
-            const v = r.hqFor(c.warp_key) orelse {
-                r.pv_overflow += 1;
+            const v = r.hqFor(c.warp_key, a) orelse {
+                _ = @atomicRmw(u32, &r.pv_overflow, .Add, 1, .monotonic); // tracks run in parallel
                 return;
             };
             v.h.render(wp, c.warp_key, a, wl, wr);
@@ -1230,38 +1235,133 @@ pub const Renderer = struct {
         }
     }
 
-    /// The voice already rendering `key`, else the least recently used voice not used in this
-    /// segment (reset on its first render). Deterministic: depends only on the render sequence.
-    fn voiceFor(r: *Renderer, key: u64) ?*dsp.stretch.Pv {
-        var best: ?*dsp.stretch.Pv = null;
-        for (r.pv) |*v| {
+    /// A voice for `key` from timeline sample `t`: the one claimed for it in this segment, the one
+    /// that can go on from `t` (it played up to there, or `primeVoices` got it ready), another one
+    /// with this key, else the least recently used one not used in this segment (it starts over on
+    /// its first render). Deterministic: depends only on the render sequence.
+    fn claim(r: *Renderer, pool: anytype, key: u64, t: i64) ?*std.meta.Child(@TypeOf(pool)) {
+        const V = std.meta.Child(@TypeOf(pool));
+        var same: ?*V = null;
+        var lru: ?*V = null;
+        for (pool) |*v| {
             if (v.key == key) {
-                v.used = r.seg_no;
-                return v;
+                if (v.used == r.seg_no) return v;
+                if (expects(v) == t) {
+                    v.used = r.seg_no;
+                    return v;
+                }
+                same = v;
             }
-            if (v.used < r.seg_no and (best == null or v.used < best.?.used)) best = v;
+            if (v.used < r.seg_no and (lru == null or v.used < lru.?.used)) lru = v;
         }
-        const v = best orelse return null;
-        v.key = 0;
+        const v = same orelse lru orelse return null;
+        if (v.key != key) startOver(v, key);
         v.used = r.seg_no;
         return v;
     }
+    fn expects(v: anytype) i64 {
+        return if (@TypeOf(v.*) == HqVoice) v.h.expects() else v.expect;
+    }
+    fn startOver(v: anytype, key: u64) void {
+        v.key = key;
+        if (@TypeOf(v.*) == HqVoice) v.h.forget() else v.expect = std.math.minInt(i64);
+    }
+    fn voiceFor(r: *Renderer, key: u64, t: i64) ?*dsp.stretch.Pv {
+        return r.claim(r.pv, key, t);
+    }
+    fn hqFor(r: *Renderer, key: u64, t: i64) ?*HqVoice {
+        return r.claim(r.hq, key, t);
+    }
 
-    /// `voiceFor` for the Complex Pro HQ pool. A newly claimed voice forgets its bands' clip so
-    /// they reset on their first render (as `Pv` does with key 0).
-    fn hqFor(r: *Renderer, key: u64) ?*HqVoice {
-        var best: ?*HqVoice = null;
-        for (r.hq) |*v| {
-            if (v.key == key) {
-                v.used = r.seg_no;
+    /// Before the tracks of a segment run (perhaps in parallel): every stretched arrangement clip in
+    /// it gets its voice, in track order. The tracks then only look theirs up, so they need not
+    /// wait for each other. Session clips claim while they render (sched.zig keeps those in order).
+    fn claimVoices(r: *Renderer, g: *const Graph, n: usize) void {
+        if (!r.playing) return;
+        const end = r.pos + @as(i64, @intCast(n));
+        for (0..g.tracks.len) |i| {
+            const t = &g.tracks[if (g.order.len > 0) g.order[i] else i];
+            if (t.frozen != null or r.onSession(t)) continue;
+            for (t.clips) |*c| if (c.start < end and c.end > r.pos) if (c.warp) |w| {
+                const from = @max(c.start, r.pos);
+                if (w.algo == .pv) _ = r.voiceFor(c.warp_key, from);
+                if (w.algo == .hq) _ = r.hqFor(c.warp_key, from);
+            };
+        }
+    }
+    fn onSession(r: *const Renderer, t: *const graph.Track) bool {
+        const st = &r.states[t.slot];
+        return st.owner == t.id and st.sess.override;
+    }
+
+    /// Song seconds ahead that stretched clips are got ready.
+    const prime_ahead: f64 = 2;
+
+    /// A stretched clip needs up to nine FFT frames before its first sample (Complex Pro HQ far
+    /// more). Many clips often start on the same bar: all of it in one block took 6 ms at a budget
+    /// of 2.7. So the coming clips are got ready a few frames per block: clips that start soon,
+    /// those at the start of the loop, a session clip's next pass and launch, and, while stopped,
+    /// the ones under the playhead. The output is the same to the bit (docs/perf/2026-12-dropouts.md).
+    fn primeVoices(r: *Renderer, g: *const Graph, n: usize) void {
+        if (!g.stretched) return;
+        r.credit = @min(r.credit, 0) + @as(f64, @floatFromInt(n)) / 128;
+        const next = r.pos + if (r.playing) @as(i64, @intCast(n)) else 0;
+        var loop: ?[2]i64 = null;
+        if (!r.record_lock and r.loop.on and r.loop.end > r.loop.start) {
+            const l = [2]i64{ g.tickToSample(r.loop.start), g.tickToSample(r.loop.end) };
+            if (r.pos < l[1]) loop = l;
+        }
+        for ([_]f64{ prime_ahead / 4, prime_ahead }) |s| { // the nearest first
+            const reach: i64 = @intFromFloat(s * r.sample_rate);
+            for (g.tracks) |*t| {
+                if (t.frozen != null) continue;
+                if (r.onSession(t)) {
+                    r.primeSession(t, reach);
+                    continue;
+                }
+                for (t.clips) |*c| {
+                    if (c.warp == null) continue;
+                    if (r.credit <= 0) return;
+                    const before = if (loop) |l| c.start < l[1] else true;
+                    if (c.start >= next and c.start < next + reach and before) r.primeClip(c, c.start);
+                    if (!r.playing and c.start < r.pos and c.end > r.pos) r.primeClip(c, r.pos);
+                    if (loop) |l| if (l[1] - next < reach) {
+                        const at = @max(c.start, l[0]);
+                        if (at < c.end and at < l[1] and at - l[0] < reach - (l[1] - next)) r.primeClip(c, at);
+                    };
+                }
+            }
+        }
+    }
+    fn primeSession(r: *Renderer, t: *const graph.Track, reach: i64) void {
+        const ss = &r.states[t.slot].sess;
+        if (sessClip(t, ss.clip)) |c| if (c.launch.loop and c.len - ss.lpos < reach) if (c.audio) |*a| r.primeClip(a, @max(a.start, 0));
+        if (ss.q_at >= 0 and ss.q_at - r.clock < reach) if (sessClip(t, ss.q_clip)) |c| if (c.audio) |*a| r.primeClip(a, @max(a.start, 0));
+    }
+    fn primeClip(r: *Renderer, c: *const graph.Clip, at: i64) void {
+        const w = c.warp orelse return;
+        if (w.algo == .pv) if (r.idleVoice(r.pv, c.warp_key, at)) |v| {
+            _ = v.prime(w, c.warp_key, at, &r.credit);
+        };
+        if (w.algo == .hq) if (r.idleVoice(r.hq, c.warp_key, at)) |v| {
+            _ = v.h.prime(w, c.warp_key, at, &r.credit);
+        };
+    }
+    /// The voice being got ready for `key` at `at`, else one that has been idle for a while; null:
+    /// all busy, the clip then starts as it would without. It stays the first a clip that plays
+    /// now may take, and a clip can have two: one playing, one for the next loop pass.
+    fn idleVoice(r: *Renderer, pool: anytype, key: u64, at: i64) ?*std.meta.Child(@TypeOf(pool)) {
+        var idle: ?*std.meta.Child(@TypeOf(pool)) = null;
+        for (pool) |*v| {
+            if (v.key == key and expects(v) == at) {
+                v.used = @max(v.used, r.seg_no -| 1);
                 return v;
             }
-            if (v.used < r.seg_no and (best == null or v.used < best.?.used)) best = v;
+            if (v.used + 16 < r.seg_no and (idle == null or v.used < idle.?.used)) idle = v;
         }
-        const v = best orelse return null;
-        v.key = key;
-        v.used = r.seg_no;
-        v.h.forget();
+        const v = idle orelse return null;
+        startOver(v, key);
+        v.used = r.seg_no -| 1;
         return v;
     }
 

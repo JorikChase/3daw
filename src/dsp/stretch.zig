@@ -634,11 +634,37 @@ pub fn PvOf(comptime cap: usize) type {
             }
         }
 
+        /// Get ready to render clip `s` from timeline sample `t0`: `render` then finds the frames
+        /// its first sample needs, with exactly the output it would have had. At most as many
+        /// frames as `credit` allows (1 = one frame of 4096), so the work spreads over many blocks.
+        /// True when nothing is left to do.
+        pub fn prime(v: *Self, s: *const Source, key: u64, t0: i64, credit: *f64) bool {
+            if (key != v.key or t0 != v.expect) {
+                v.key = key;
+                v.reset(s, t0);
+                v.expect = t0;
+            }
+            const u = pEff(s) * @as(f64, @floatFromInt(t0 - s.origin));
+            const need: i64 = @as(i64, @intFromFloat(@floor(u))) + k_half + 2;
+            while (v.k_next * @as(i64, @intCast(v.hs)) - @as(i64, @intCast(v.n / 2)) <= need) {
+                if (credit.* <= 0) return false;
+                v.frameNext(s);
+                credit.* -= @as(f64, @floatFromInt(v.n)) / 4096;
+            }
+            return true;
+        }
+
         /// Synthesize frames until y is final up to u-index `need` (exclusive of later frames).
         fn produce(v: *Self, s: *const Source, need: i64) void {
             const hs: i64 = @intCast(v.hs);
             const n2: i64 = @intCast(v.n / 2);
-            while (v.k_next * hs - n2 <= need) {
+            while (v.k_next * hs - n2 <= need) v.frameNext(s);
+        }
+
+        fn frameNext(v: *Self, s: *const Source) void {
+            const hs: i64 = @intCast(v.hs);
+            const n2: i64 = @intCast(v.n / 2);
+            {
                 // keep the frame's span inside y: drop what is behind the read window
                 const end = v.k_next * hs + n2;
                 if (end - v.y_base > y_len) {
@@ -1099,6 +1125,21 @@ pub const Hq = struct {
             },
         }
         return o;
+    }
+
+    /// `Pv.prime` for every band in use.
+    pub fn prime(h: *Hq, s: *const Source, key: u64, t0: i64, credit: *f64) bool {
+        if (!h.lo.prime(&part(s, .lo), key, t0, credit)) return false;
+        if (!h.hi.prime(&part(s, .hi), key, t0, credit)) return false;
+        if (multi(s.hq)) {
+            if (!h.sub.prime(&part(s, .sub), key, t0, credit)) return false;
+            if (!h.low.prime(&part(s, .low), key, t0, credit)) return false;
+        }
+        return !s.hq.hpss or h.perc.prime(&part(s, .perc), key, t0, credit);
+    }
+    /// The timeline sample it can go on from without starting over.
+    pub fn expects(h: *const Hq) i64 {
+        return h.lo.expect;
     }
 
     /// Render timeline samples [t0, t0 + l.len) of clip `s` (needs `s.harm`/`s.perc`).

@@ -700,6 +700,8 @@ pub const Graph = struct {
     /// Warped clips whose markers run at the media's own speed with no pitch change: played on
     /// the plain path (bit-exact, no stretcher cost).
     warp_natural: u32 = 0,
+    /// Some clip runs through a stretch voice (`Renderer.primeVoices` has something to do).
+    stretched: bool = false,
     /// M4: processing order (indices into `tracks`): children before their groups, every
     /// non-return before the returns. Empty = `tracks` in order.
     order: []const u16 = &.{},
@@ -1127,7 +1129,9 @@ fn compileAudioClip(g: *Graph, gpa: std.mem.Allocator, a: std.mem.Allocator, p: 
         if (try compileWarp(gpa, a, p, t, &c, b, start, sample_rate, &slots.onsets)) |w| {
             warp = w.src; // null: natural speed, no pitch → the plain (bit-exact) path
             warp_key = w.key;
-            if (w.src == null) g.warp_natural += 1;
+            if (w.src) |x| {
+                if (x.algo == .pv or x.algo == .hq) g.stretched = true;
+            } else g.warp_natural += 1;
         } else g.warp_fallbacks += 1;
     }
     const env = try compileEnv(gpa, a, p, &c, b, start, sample_rate, g.env_keys);

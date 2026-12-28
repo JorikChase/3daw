@@ -72,7 +72,9 @@ Filter by:
 - **search**, case-insensitive.
 
 Audio dropouts, which the engine only counted before, are now written to the log as warnings
-(`audio: N dropout(s) (xruns)`).
+(`audio: N dropout(s) (xruns), M since start; slowest block took A ms of B ms`). The last part
+tells a block that took too long from one that macOS started late
+([dropouts](perf/2026-12-dropouts.md)).
 
 ## Share → ticket
 

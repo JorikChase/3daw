@@ -270,6 +270,8 @@ pub const Target = union(enum) {
     ll: u32,
     /// D119 recovery dialog buttons.
     recovery_ctl: T.RecoveryAnswer,
+    /// Offer of a larger audio buffer after dropouts (dropout_ui.zig).
+    dropout: @import("dropout_ui.zig").Ctl,
     /// D120 missing media dialog controls (missing_ui.Op) for one media (0 = the whole dialog).
     missing_ctl: struct { op: u8, media: core.MediaId = 0 },
     /// D120: an audio clip whose file is missing ("Offline" label; MCP tree).
@@ -2301,6 +2303,7 @@ pub const View = struct {
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
             .ll => @import("layout_look_ui.zig").pointerDown(v, target, x, y),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
+            .dropout => |c| @import("dropout_ui.zig").pointerDown(v, c),
             .missing_ctl => @import("missing_ui.zig").pointerDown(v, target),
             .peer, .chat_button, .chat_tab, .chat_send, .chat_field, .notes_field, .notes_save, .link_chip, .follow_chip => collab_ui.pointerDown(v, target),
             .midi_clip, .midi_clip_l, .midi_clip_r, .add_midi_track, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .piano_grid, .piano_keys, .piano_note, .piano_note_r, .piano_vel, .piano_vel_lane, .pr_fold, .pr_act, .pr_curve_pt, .pr_cc_pt => piano.pointerDown(v, L, p, target, x, y, mods, clicks),
@@ -2861,6 +2864,7 @@ pub const View = struct {
         palette.emit(v, &e, L);
         help_ui.emit(v, &e); // ⌘? shortcuts, over everything
         presence.emitDialog(v, &e, L);
+        @import("dropout_ui.zig").emit(v, &e, L); // the audio keeps dropping out
         @import("audio_prefs_ui.zig").emit(v, &e, L); // R25 Settings ▸ Audio panel
         @import("render_ui.zig").emit(v, &e, L); // D111 ⌘R render dialog
         @import("layout_look_ui.zig").emit(v, &e, L); // D191 Layout & Look

@@ -23,6 +23,7 @@ const is_wasm = @import("builtin").cpu.arch.isWasm();
 const is_mac = @import("builtin").os.tag == .macos;
 const platform = @import("platform");
 const par_mod = @import("par.zig");
+pub const keep_mod = @import("keep.zig");
 pub const io_setup = @import("io_setup.zig");
 /// D139: Ableton Link on the audio thread (owned by the app, `Engine.setLink`).
 pub const LinkSync = link_sync.LinkSync;
@@ -98,6 +99,8 @@ pub const Config = struct {
     /// Parallel render: the deadline-aware fallback to single thread (par.zig). Off only in tests
     /// that assert how much ran in parallel.
     par_deadline_fallback: bool = true,
+    /// Keep the audio ahead of the playhead in physical memory (keep.zig). null = with a device.
+    keep: ?bool = null,
 };
 
 pub const TrackMeter = struct { id: core.Id, peak: [2]f32, sess: SessMeter = .{} };
@@ -121,7 +124,10 @@ pub const Status = struct {
     master_peak: [2]f32 = .{ 0, 0 },
     /// D174: RMS since the previous snapshot (linear; 0 when no audio was processed).
     master_rms: [2]f32 = .{ 0, 0 },
+    /// Dropouts since start. A device reports one twice (overload, then a jump in its clock).
     xruns: u64 = 0,
+    /// Song audio locked in memory now (bytes), and locks the system refused.
+    kept: keep_mod.Stats = .{},
     rec_dropped_frames: u64 = 0,
     rec_errors: u64 = 0,
     graph_swaps: u64 = 0,
@@ -150,6 +156,9 @@ pub const Status = struct {
         return null;
     }
 };
+
+/// `Engine.takeBlocks`.
+pub const Blocks = struct { worst_ms: f64 = 0, gap_ms: f64 = 0, over: u64 = 0, budget_ms: f64 = 0 };
 
 const MeterMsg = struct {
     n: u16 = 0,
@@ -240,6 +249,16 @@ const Rt = struct {
     rec_dropped: core.rt.Atomic(u64) = .init(0),
     overloads: core.rt.Atomic(u64) = .init(0),
     discontinuities: core.rt.Atomic(u64) = .init(0),
+    /// The slowest block and the longest wait for the next one since `takeBlocks` (host units),
+    /// and blocks that took longer than they play.
+    block_max: core.rt.Atomic(u64) = .init(0),
+    gap_max: core.rt.Atomic(u64) = .init(0),
+    blocks_over: core.rt.Atomic(u64) = .init(0),
+    block_frames: core.rt.Atomic(u64) = .init(0),
+    block_end: u64 = 0,
+    /// The loop in samples (-1: none), for keep.zig.
+    loop_a: core.rt.Atomic(i64) = .init(-1),
+    loop_b: core.rt.Atomic(i64) = .init(-1),
     callbacks: core.rt.Atomic(u64) = .init(0),
     // Settings ▸ Audio (control thread writes, audio thread reads)
     in_mask: core.rt.Atomic(u32) = .init(0xffff_ffff),
@@ -317,6 +336,7 @@ pub const Engine = struct {
     midi_recorder: graph.midi.Recorder = .{},
     /// Parallel render pool (par.zig), owned here; the renderer points at it while it renders.
     par: ?*par_mod.Par = null,
+    keep: ?*keep_mod.Keep = null,
 
     pub fn create(gpa: std.mem.Allocator, cfg: Config) !*Engine {
         const sr: f64 = cfg.sample_rate orelse switch (cfg.device) {
@@ -361,6 +381,11 @@ pub const Engine = struct {
         errdefer gpa.destroy(e.recorder);
         e.recorder.* = .{ .gpa = gpa, .io = cfg.io, .ring = e.rec_ring };
         if (!is_wasm) e.rec_thread = try std.Thread.spawn(.{}, record.Recorder.threadMain, .{e.recorder});
+        if (keep_mod.supported and (cfg.keep orelse (cfg.device != .none))) {
+            e.keepFixed(true);
+            e.keep = keep_mod.Keep.create(gpa, sr, std.mem.sliceAsBytes(renderer.hq), e.rt, keepWhere) catch null;
+            if (e.keep == null) e.keepFixed(false);
+        }
         if (cfg.device == .none) if (cfg.workers) |w| if (w > 0) try e.setWorkers(w);
         return e;
     }
@@ -368,6 +393,10 @@ pub const Engine = struct {
     pub fn destroy(e: *Engine) void {
         e.stop();
         e.setWorkers(0) catch {};
+        if (e.keep) |k| {
+            k.destroy();
+            e.keepFixed(false);
+        }
         e.recorder.running.store(false, .release);
         if (!is_wasm) if (e.rec_thread) |t| t.join();
         e.recorder.deinit();
@@ -402,6 +431,7 @@ pub const Engine = struct {
         g.seq = e.publish_seq;
         e.published_latency = g.latency;
         const armed = g.anyArmed();
+        if (e.keep) |k| if (keep_mod.plan(e.gpa, g)) |p| k.set(p) else |_| {}; // no memory: as before
         if (e.rt.slot.publish(g)) |stale| stale.destroy(e.gpa);
         e.collect();
         if (armed != e.published_armed) {
@@ -506,6 +536,26 @@ pub const Engine = struct {
         if (!e.rt.cmds.push(cmd)) return error.QueueFull;
     }
 
+    /// What the blocks since the last call looked like: tells a slow render apart from a block
+    /// that the system started late. Control thread (one reader: the dropout log).
+    pub fn takeBlocks(e: *Engine) Blocks {
+        const ms = 1000 / (e.rt.renderer.host_per_sample * e.sample_rate);
+        return .{
+            .worst_ms = @as(f64, @floatFromInt(e.rt.block_max.swap(0, .monotonic))) * ms,
+            .gap_ms = @as(f64, @floatFromInt(e.rt.gap_max.swap(0, .monotonic))) * ms,
+            .over = e.rt.blocks_over.swap(0, .monotonic),
+            .budget_ms = @as(f64, @floatFromInt(e.rt.block_frames.load(.monotonic))) / e.sample_rate * 1000,
+        };
+    }
+
+    /// Lock (or let go of) the buffers every block uses.
+    fn keepFixed(e: *Engine, on: bool) void {
+        const r = e.rt.renderer;
+        for ([_][]const u8{ std.mem.asBytes(r), std.mem.sliceAsBytes(r.pv), std.mem.asBytes(e.rt) }) |m| {
+            if (on) _ = keep_mod.lock(m) else keep_mod.unlock(m);
+        }
+    }
+
     /// The playhead (ticks) without taking a snapshot: `snapshot` drains the input peaks and
     /// meter messages, so a caller that only wants the position must not take them from the UI.
     pub fn playheadTick(e: *const Engine) core.Tick {
@@ -522,7 +572,8 @@ pub const Engine = struct {
             .running = e.device != null,
             .sample_rate = e.sample_rate,
             .revision = e.rt.revision.load(.acquire),
-            .xruns = e.rt.overloads.load(.monotonic) + e.rt.discontinuities.load(.monotonic),
+            .xruns = @max(e.rt.overloads.load(.monotonic), e.rt.discontinuities.load(.monotonic)),
+            .kept = if (e.keep) |k| k.stats() else .{},
             .rec_dropped_frames = e.rt.rec_dropped.load(.monotonic),
             .rec_errors = e.recorder.errors.load(.monotonic),
             .graph_swaps = e.rt.slot.swaps.load(.monotonic),
@@ -699,6 +750,7 @@ pub const Engine = struct {
         d.out_latency += buf;
         if (d.has_input) d.in_latency += buf;
         e.rt.expected_out_time = -1;
+        e.rt.block_end = 0;
         try ca.check(ca.AudioDeviceCreateIOProcID(d.dev, ioProc, e.rt, &d.proc_id), "CreateIOProcID");
         errdefer _ = ca.AudioDeviceDestroyIOProcID(d.dev, d.proc_id);
         const over = ca.AudioObjectPropertyAddress{ .mSelector = ca.prop.processor_overload, .mScope = ca.scope_global };
@@ -1246,6 +1298,9 @@ fn cycleChunk(rt: *Rt, inputs: []const []const f32, out_l: []f32, out_r: []f32) 
         rt.sess_state[i][2].store(m.queued, .monotonic);
         rt.sess_state[i][3].store(flags, .release);
     }
+    const lp = r.loop.on and r.loop.end > r.loop.start;
+    rt.loop_b.store(if (lp) g.tickToSample(r.loop.end) else -1, .monotonic);
+    rt.loop_a.store(if (lp) g.tickToSample(r.loop.start) else -1, .monotonic);
     rt.playhead_sample.store(r.pos, .release);
     rt.playhead_tick.store(g.sampleToTick(r.pos), .release);
     rt.playing.store(r.playing, .release);
@@ -1445,6 +1500,24 @@ fn flushRecEnds(rt: *Rt) void {
     }
 }
 
+/// keep.zig: where the song is. A loop read half changed is right again one round later.
+fn keepWhere(ctx: *anyopaque) keep_mod.Where {
+    const rt: *Rt = @ptrCast(@alignCast(ctx));
+    const a = rt.loop_a.load(.monotonic);
+    const b = rt.loop_b.load(.monotonic);
+    return .{ .pos = rt.playhead_sample.load(.acquire), .loop = if (a >= 0 and b > a) .{ a, b } else null };
+}
+
+/// One device block of `n` frames ran from host time `t0` to `t1`.
+fn noteBlock(rt: *Rt, t0: u64, t1: u64, n: usize) void {
+    const took = t1 -| t0;
+    _ = rt.block_max.fetchMax(took, .monotonic);
+    if (rt.block_end != 0) _ = rt.gap_max.fetchMax(t0 -| rt.block_end, .monotonic);
+    rt.block_end = t1;
+    rt.block_frames.store(n, .monotonic);
+    if (@as(f64, @floatFromInt(took)) > @as(f64, @floatFromInt(n)) * rt.renderer.host_per_sample) _ = rt.blocks_over.fetchAdd(1, .monotonic);
+}
+
 /// Settings ▸ Audio CPU usage simulator: stay busy until `cpu_sim`% of the buffer has passed
 /// since the IOProc was called (Live's way of testing headroom before a gig).
 fn cpuSim(rt: *Rt, frames: usize, t0: u64) void {
@@ -1521,6 +1594,7 @@ fn ioProc(
         }
     }
     cpuSim(rt, n, now);
+    noteBlock(rt, now, ca.mach_absolute_time(), n);
     _ = rt.callbacks.fetchAdd(1, .monotonic);
     return 0;
 }

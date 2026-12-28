@@ -7,8 +7,8 @@
 //!               bus or outputs into it (the single-thread loop only ever saw earlier ones)
 //!   key tap     the tracks writing or reading sidechain tap k, chained in order (a reader before
 //!               the writer reads the previous segment's key, as in the single-thread loop)
-//!   pv voices   tracks with phase-vocoder warped clips, chained in order (the voice pool's LRU
-//!               depends on the order of claims)
+//!   pv voices   tracks with stretched session clips, chained in order (they claim voices while they
+//!               render; arrangement clips have theirs before: `Renderer.claimVoices`)
 //!   MIDI record armed MIDI tracks, chained in order (one producer at a time on the SPSC ring, in
 //!               the single-thread order)
 //!   plugins     tracks hosting plugins, chained in order (instances may share a sandbox channel)
@@ -53,8 +53,7 @@ pub const Sched = struct {
 };
 
 fn usesPv(t: *const graph.Track) bool {
-    for (t.clips) |c| if (c.warp) |w| if (w.algo == .pv) return true;
-    for (t.session) |sc| if (sc.audio) |au| if (au.warp) |w| if (w.algo == .pv) return true;
+    for (t.session) |sc| if (sc.audio) |au| if (au.warp) |w| if (w.algo == .pv or w.algo == .hq) return true;
     return false;
 }
 
