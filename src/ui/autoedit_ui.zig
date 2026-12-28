@@ -44,8 +44,8 @@ pub const State = struct {
     picker_x: f32 = 0,
     picker_y: f32 = 0,
     picker_scroll: f32 = 0,
-    /// D192: the choice gets a tool row (rows_auto.zig), else a lane in the "A" view.
-    picker_rows: bool = false,
+    /// What the choice gets: a lane in the "A" view, D192 a tool row, or the handle on the audio.
+    picker_for: PickFor = .lane,
     /// Draw stroke / group move scratch (per drag).
     stroke: std.ArrayList(AT.NewAutoPoint) = .empty,
     group: std.ArrayList(AT.AutoEdit) = .empty,
@@ -59,6 +59,16 @@ pub const State = struct {
 };
 
 // ------------------------------------------------------------------ parameter picker
+
+pub const PickFor = enum { lane, row, grip };
+
+pub fn openFor(v: *View, what: PickFor, track: Id, x: f32, y: f32) void {
+    v.ae.picker = track;
+    v.ae.picker_for = what;
+    v.ae.picker_scroll = 0;
+    v.ae.picker_x = x;
+    v.ae.picker_y = y;
+}
 
 pub const Pick = struct { addr: M.ParamAddr, label: [48]u8 = undefined, len: u8 = 0, header: bool = false };
 
@@ -126,7 +136,11 @@ pub const row_h: f32 = 18;
 pub const picker_w: f32 = 220;
 
 fn pickList(v: *const View, p: *const core.Project, track: Id, out: []Pick) []Pick {
-    return if (v.ae.picker_rows) vw.rows.autos.picks(v, p, track, out) else params(v, p, track, out);
+    return switch (v.ae.picker_for) {
+        .lane => params(v, p, track, out),
+        .row => vw.rows.autos.picks(v, p, track, out),
+        .grip => vw.rows.grips.picks(v, p, track, out),
+    };
 }
 
 /// The wheel over the open picker.
@@ -161,7 +175,7 @@ pub fn emitPicker(v: *View, e: *draw.Emitter, p: *const core.Project) void {
             e.text(.micro, it.label[0..it.len], ir.x + 6, ir.y + 12.5, t.text_dim, ir);
             continue;
         }
-        const has = prm.laneFor(p, it.addr) != null;
+        const has = v.ae.picker_for != .grip and prm.laneFor(p, it.addr) != null;
         if (has) e.rect(.{ .x = ir.x + 6, .y = ir.y + 6, .w = 6, .h = 6 }, t.accent, 3, ir);
         e.text(.xs_medium, it.label[0..it.len], ir.x + 18, ir.y + 13, t.text_primary, ir);
         v.node(.{ .ae_pick = @intCast(k) }, ir, r);
@@ -292,8 +306,8 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const track = v.ae.picker orelse return true;
             var buf: [256]Pick = undefined;
             const list = pickList(v, p, track, &buf);
-            if (v.ae.picker_rows) {
-                if (k < list.len and !list[k].header) vw.rows.autos.addRow(v, p, list[k].addr);
+            if (v.ae.picker_for != .lane) {
+                if (k < list.len and !list[k].header) if (v.ae.picker_for == .row) vw.rows.autos.addRow(v, p, list[k].addr) else vw.rows.grips.choose(v, list[k].addr);
             } else if (k < list.len and !list[k].header and prm.laneFor(p, list[k].addr) == null)
                 v.edit(.{ .add_auto_lane = .{ .track = track, .addr = list[k].addr } }, 0);
             v.ae.picker = null;
@@ -304,7 +318,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             switch (k) {
                 0 => {
                     v.ae.picker = if (v.ae.picker != null and v.ae.picker.? == track) null else track;
-                    v.ae.picker_rows = false;
+                    v.ae.picker_for = .lane;
                     v.ae.picker_scroll = 0;
                     v.ae.picker_x = x;
                     v.ae.picker_y = y + 12;

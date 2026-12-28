@@ -26,6 +26,8 @@ pub const cbar = @import("rows_curve.zig");
 const curves = P.curves;
 /// Step 4: rows of any other parameter.
 pub const autos = @import("rows_auto.zig");
+/// Step 5: the handle on a selected range of audio.
+pub const grips = @import("rows_grip.zig");
 const prm = @import("params_ui.zig");
 
 const View = vw.View;
@@ -48,9 +50,9 @@ pub const stack_h: f32 = 13;
 const strip_h: f32 = 13;
 pub const max_rows = 64;
 
-pub const Part = enum(u8) { name, on, fold, plus, value, amount, loop, add, split, copy, whole, over, heard, strip, body, block, block_body, stretch_l, stretch_r, trim_l, trim_r, point, bar, tool, tan_l, tan_r, scale_l, scale_r, scale_t, scale_b };
+pub const Part = enum(u8) { name, on, fold, plus, value, amount, loop, add, split, copy, whole, over, heard, strip, body, block, block_body, stretch_l, stretch_r, trim_l, trim_r, point, bar, tool, tan_l, tan_r, scale_l, scale_r, scale_t, scale_b, grip, grip_menu };
 
-/// `lane`: the tool (shaper lane or device id; the track's id for `.fold`).
+/// `lane`: the tool (shaper lane or device id; the track's id for `.fold`, `.plus`, `.grip`).
 pub const Hit = struct { part: Part, idx: u8 = 0, over: bool = false, lane: Id, block: Id = none };
 
 pub const State = struct {
@@ -66,6 +68,7 @@ pub const State = struct {
     autos: autos.Set = .empty,
     pins: autos.Set = .empty,
     touched: autos.Touched = .{},
+    grip: grips.State = .{},
     /// As `want_lane`, for automation lanes.
     want_auto: ?Id = null,
     /// A lane of the open row.
@@ -120,6 +123,7 @@ pub const State = struct {
         s.hidden.clearRetainingCapacity();
         s.pins.clearRetainingCapacity();
         s.touched = .{};
+        s.grip = .{};
         s.want_auto = null;
         s.open = none;
         s.sel = none;
@@ -166,6 +170,7 @@ pub const Drag = union(enum) {
     /// A box over the curve: `x0`, `y0` in window points; `add` keeps what was selected.
     box: struct { lane: Id, block: Id, over: bool, x0: f32, y0: f32, moved: bool = false },
     param: struct { id: u8, raw: f32, lx: f32, w: f32, key: u64 },
+    grip: struct { y0: f32, ly: f32 },
 };
 
 // ------------------------------------------------------------------ the rows of a track
@@ -330,6 +335,7 @@ pub fn sync(v: *View, p: *const core.Project) void {
         s.quiet = null;
     };
     if (s.pt == null) s.typing = false;
+    grips.step(v, p);
 }
 
 fn topBlock(p: *const core.Project) Id {
@@ -343,7 +349,7 @@ fn topBlock(p: *const core.Project) Id {
 /// One tool's place in the song: `origin` = tick 0 of its blocks, [lo, hi) = where it can act.
 pub const LaneView = struct { id: Id, track: usize, origin: Tick = 0, lo: Tick = 0, hi: Tick = far, on: bool, shape: Shape, auto: ?P.ParamAddr = null };
 
-fn laneView(p: *const core.Project, id: Id) ?LaneView {
+pub fn laneView(p: *const core.Project, id: Id) ?LaneView {
     if (p.findDevice(id)) |l| {
         const d = &p.tracks.items[l.track].devices.items[l.device];
         if (d.kind != .shaper) return null;
@@ -412,7 +418,7 @@ pub const Cur = struct {
     }
 };
 
-fn blockCur(v: *const View, lv: *const LaneView, b_in: *const Block) Cur {
+pub fn blockCur(v: *const View, lv: *const LaneView, b_in: *const Block) Cur {
     var b = b_in.*;
     for (v.requests.items) |r| if (r == .edit) switch (r.edit.cmd) {
         .set_block_shape => |a| if (a.block == b.id) {
@@ -611,7 +617,7 @@ fn rowColor(t: *const tk.Tokens, p: *const core.Project, r: Row) tk.Rgba {
     return if (r.auto) |a| autos.color(t, p, a) else shaper.moduleColor(t, r.kind);
 }
 
-fn rowName(v: *const View, p: *const core.Project, tr: *const core.Track, r: Row, buf: []u8) []const u8 {
+pub fn rowName(v: *const View, p: *const core.Project, tr: *const core.Track, r: Row, buf: []u8) []const u8 {
     const nm = P.moduleName(r.kind);
     if (r.auto) |a| return autos.name(v, p, a, buf);
     return (switch (r.src) {
@@ -1205,6 +1211,10 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         }
         return true;
     }
+    if (h.part == .grip or h.part == .grip_menu) {
+        if (!v.right_down) grips.pointerDown(v, p, h.part, x, y);
+        return true;
+    }
     if (h.part == .plus) {
         autos.openPicker(v, h.lane, x, y + 10);
         return true;
@@ -1219,7 +1229,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
     }
     const tr = &p.tracks.items[lv.track];
     switch (h.part) {
-        .fold, .plus => unreachable,
+        .fold, .plus, .grip, .grip_menu => unreachable,
         .bar => {},
         .tool => cbar.pointerDown(v, L, p, h, x, mods, clicks),
         .tan_l, .tan_r => {
@@ -1450,6 +1460,7 @@ fn newBlock(v: *View, p: *const core.Project, lv: *const LaneView, start: Tick, 
 
 pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, mods: T.Mods) void {
     switch (v.drag.row) {
+        .grip => |*d| grips.drag(v, d, y, mods),
         .point => |*d| {
             const c = curOf(v, p, d.lane, d.block) orelse return;
             const k = fine(mods);
@@ -1599,6 +1610,7 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, mods: T.Mo
             v.rows.span = null;
         },
         .box => |d| if (!d.moved) clearPts(v),
+        .grip => grips.release(v),
         else => {},
     }
 }
@@ -1751,6 +1763,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
         } else return false;
         return true;
     }
+    if (!s.focus and mods.alt and !mods.cmd and !mods.ctrl and (key == .up or key == .down) and grips.nudge(v, p, key == .up, mods.shift)) return true;
     if (!s.focus or s.open == none or s.all_hidden) return false;
     const plain = !mods.cmd and !mods.alt and !mods.ctrl;
     if (plain and cbar.keyDown(v, p, key, mods)) return true;
@@ -1904,7 +1917,8 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 
 pub fn kind(h: Hit) @import("states_ui.zig").Kind {
     return switch (h.part) {
-        .name, .on, .fold, .plus, .loop, .add, .split, .copy, .whole, .over, .heard => .button,
+        .grip => .grab,
+        .name, .on, .fold, .plus, .grip_menu, .loop, .add, .split, .copy, .whole, .over, .heard => .button,
         .tool => if (cbar.isSlider(h.idx) or h.idx >= cbar.id_param) .value else .button,
         .value, .amount => .value,
         .block, .point, .tan_l, .tan_r, .scale_t, .scale_b => .grab,
@@ -1916,6 +1930,7 @@ pub fn kind(h: Hit) @import("states_ui.zig").Kind {
 pub fn dragCursor(v: *const View) T.Cursor {
     return switch (v.drag.row) {
         .point, .group, .tan => .closed_hand,
+        .grip => .resize_ns,
         .scale => |d| if (d.edge == .scale_l or d.edge == .scale_r) .resize_ew else .resize_ns,
         .box => .arrow,
         .amount, .param => .pointing_hand,
@@ -1929,6 +1944,8 @@ pub fn dragCursor(v: *const View) T.Cursor {
 pub fn treeId(v: *const View, h: Hit, buf: []u8) []const u8 {
     const p = v.project orelse return "";
     const F = std.fmt.bufPrint;
+    if (h.part == .grip) return F(buf, "arrangement.track.{d}.handle", .{h.lane}) catch "";
+    if (h.part == .grip_menu) return F(buf, "arrangement.track.{d}.handle.tool", .{h.lane}) catch "";
     if (h.part == .plus) return F(buf, "arrangement.track.{d}.rows.add", .{h.lane}) catch "";
     if (h.part == .fold) return F(buf, "arrangement.track.{d}.rows", .{h.lane}) catch "";
     const lv = laneView(p, h.lane) orelse return "";
@@ -1947,6 +1964,7 @@ pub fn treeId(v: *const View, h: Hit, buf: []u8) []const u8 {
 /// Everything drawn, from the frame's own hit nodes, plus each row's and block's data.
 pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, L: Layout, p: *const core.Project, tr: *const core.Track, i: usize, tid: []const u8) !void {
     if (v.rows.all_hidden) return;
+    try grips.writeTree(v, w, first, filter, p, tr, tid);
     var buf: [max_rows]Row = undefined;
     const rs = rowsOf(v, tr, &buf);
     if (rs.len == 0) return;
@@ -1997,8 +2015,7 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
                     const parts = [_]struct { Part, []const u8, Rect, []const u8 }{
                         .{ .value, "Value (click to type)", H.value, "textfield" },  .{ .add, "Add a block", H.add, "button" },               .{ .split, "Split the block", H.split, "button" },
                         .{ .copy, "Copy the block after itself", H.copy, "button" }, .{ .loop, "Loop length", H.loop, "button" },             .{ .whole, if (lv.auto == null) "Repeat through the whole song" else "Remove this row (its blocks first)", H.whole, "button" },
-                        .{ .amount, "Amount", H.amount, "slider" },                  .{ .over, "Show over the audio (O)", H.over, "toggle" },
-                        .{ .heard, "Draw the audio as it sounds after the tools (\u{2325}O)", H.heard, "toggle" },
+                        .{ .amount, "Amount", H.amount, "slider" },                  .{ .over, "Show over the audio (O)", H.over, "toggle" }, .{ .heard, "Draw the audio as it sounds after the tools (\u{2325}O)", H.heard, "toggle" },
                     };
                     for (parts) |q| {
                         const n = v.findNode(.{ .row = .{ .part = q[0], .lane = lv.id } });

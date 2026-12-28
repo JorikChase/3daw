@@ -2821,6 +2821,7 @@ pub const View = struct {
             seldrag.emit(v, &e, L, p); // where dragged material lands (⌥: a copy)
             drop_ui.emit(v, &e, L, p); // D188: where a dragged browser sample lands
             trackorg.emit(v, &e, L, p, true); // D121 drop line / group outline
+            rows.grips.emit(v, &e, L, p); // D192 the handle on the selected audio
             arrsel.emitRename(v, &e, L, p);
             edit_ui.emitGainLines(v, &e, L, p); // R20/A54 clip gain line
             autoedit.emitBox(v, &e, L);

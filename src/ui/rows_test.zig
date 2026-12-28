@@ -708,3 +708,110 @@ test "D192 step 4: automation with breakpoints gets no row until it is opened or
     try testing.expect(prm.parse(&f.v, &f.p, addr, "loud") == null);
     try testing.expectApproxEqAbs(prm.fromReal(.pan, -0.5), prm.parse(&f.v, &f.p, .{ .owner = f.track, .param = P.params.track_pan }, "25L").?, 0.01);
 }
+
+test "D192 step 5: the handle on a selected range writes one block per drag in the matching row, one undo step each" {
+    const grips = rows.grips;
+    var f = try F.init();
+    defer f.deinit();
+    const gpa = f.gpa;
+    const media = f.p.media.items[0].id;
+    _ = try f.p.apply(gpa, .{ .add_clip = .{ .track = f.track, .media = media, .start = 0, .length = 8 * bar } });
+    try f.frame();
+    try testing.expect(f.v.findNode(.{ .row = .{ .part = .grip, .lane = f.track } }) == null);
+    const sel = struct {
+        fn set(g: *F, a: core.Tick, b: core.Tick) !void {
+            g.v.arr.on = true;
+            g.v.arr.from_clip = false;
+            g.v.arr.t0 = a;
+            g.v.arr.t1 = b;
+            g.v.arr.tr_anchor = g.track;
+            g.v.arr.tr_end = g.track;
+            try g.frame();
+        }
+    }.set;
+    try sel(&f, bar, 3 * bar);
+    const h: rows.Hit = .{ .part = .grip, .lane = f.track };
+
+    // a press without a drag writes nothing
+    try f.click(h, .{}, 1);
+    try testing.expectEqual(@as(usize, 0), f.tr().lanes.items.len);
+
+    // volume by default: the tool, its block and the value in one undo step
+    var r = try f.hit(h);
+    try f.drag(r.x + 20, r.y + 8, r.x + 20, r.y + 8 + 65, .{});
+    for (0..4) |_| try f.frame();
+    try testing.expectEqual(@as(usize, 1), f.tr().lanes.items.len);
+    try testing.expectEqual(@as(usize, 1), f.tr().blocks.items.len);
+    const b = f.block(0);
+    try testing.expectEqual(@as(core.Tick, bar), b.start);
+    try testing.expectEqual(@as(core.Tick, 2 * bar), b.length);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), b.shape.points[0].y, 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), b.shape.points[1].y, 0.02);
+    try testing.expect(f.v.rows.grip.job == null);
+    try testing.expect(f.v.arr.on); // the range is still selected
+    var vb: [112]u8 = undefined;
+    try testing.expectEqualStrings("-6.0 dB", grips.valueText(&f.v, &f.p, grips.span(&f.v, &f.p).?, &vb));
+
+    // the same range again changes that block; its own undo step
+    r = try f.hit(h);
+    try f.drag(r.x + 20, r.y + 8, r.x + 20, r.y + 8 - 26, .{});
+    for (0..4) |_| try f.frame();
+    try testing.expectEqual(@as(usize, 1), f.tr().blocks.items.len);
+    try testing.expectApproxEqAbs(@as(f32, 0.7), f.block(0).shape.points[0].y, 0.02);
+    _ = try f.h.undo(gpa, &f.p);
+    try f.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.5), f.block(0).shape.points[0].y, 0.02);
+    _ = try f.h.undo(gpa, &f.p);
+    try f.frame();
+    try testing.expectEqual(@as(usize, 0), f.tr().lanes.items.len);
+    try testing.expectEqual(@as(usize, 0), f.tr().blocks.items.len);
+
+    // everything in one frame (a fast flick) still lands
+    r = try f.hit(h);
+    try f.v.inject(.{ .pointer_down = .{ .x = r.x + 20, .y = r.y + 8 } });
+    try f.v.inject(.{ .pointer_move = .{ .x = r.x + 20, .y = r.y + 34 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = r.x + 20, .y = r.y + 34 } });
+    for (0..6) |_| try f.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.8), f.block(0).shape.points[0].y, 0.02);
+
+    // pitch from the menu: whole semitones; time: repeats up, slower down
+    try f.click(.{ .part = .grip_menu, .lane = f.track }, .{}, 1);
+    var buf: [256]@import("autoedit_ui.zig").Pick = undefined;
+    const at = for (grips.picks(&f.v, &f.p, f.track, &buf), 0..) |it, k| {
+        if (std.mem.eql(u8, it.label[0..it.len], "Pitch")) break k;
+    } else return error.NoPitch;
+    const n = f.v.findNode(.{ .ae_pick = @intCast(at) }) orelse return error.NotDrawn;
+    try f.down(n.rect.x + 30, n.rect.y + 5, .{}, 1);
+    r = try f.hit(h);
+    try f.drag(r.x + 20, r.y + 8, r.x + 20, r.y + 8 - 32, .{});
+    for (0..4) |_| try f.frame();
+    const s = grips.span(&f.v, &f.p).?;
+    try testing.expectEqualStrings("+6 st", grips.valueText(&f.v, &f.p, s, &vb));
+    f.v.rows.grip.tool = .{ .kind = .time };
+    f.v.rows.focus = false;
+    try f.key(.up, .{ .alt = true });
+    for (0..4) |_| try f.frame();
+    try testing.expectEqualStrings("Repeat 2 x", grips.valueText(&f.v, &f.p, s, &vb));
+    try f.key(.up, .{ .alt = true });
+    for (0..4) |_| try f.frame();
+    try testing.expectEqualStrings("Repeat 3 x", grips.valueText(&f.v, &f.p, s, &vb));
+    for (0..3) |_| {
+        try f.key(.down, .{ .alt = true });
+        for (0..4) |_| try f.frame();
+    }
+    try testing.expectEqualStrings("Speed 86 %", grips.valueText(&f.v, &f.p, s, &vb));
+    for (0..repeats_n) |i| try testing.expect(grips.timeShape(@as(f64, @floatFromInt(i)) / (repeats_n - 1)).shape.valid());
+
+    // a parameter's row: the block starts at the present value and moves from there
+    const lane = (try f.p.apply(gpa, .{ .add_auto_lane = .{ .track = f.track, .addr = .{ .owner = f.track, .param = P.params.track_pan } } })).created;
+    f.v.rows.grip.tool = .{ .lane = lane };
+    try f.frame();
+    r = try f.hit(h);
+    try f.drag(r.x + 20, r.y + 8, r.x + 20, r.y + 8 - 26, .{});
+    for (0..4) |_| try f.frame();
+    const pan = for (f.tr().blocks.items) |x| {
+        if (x.lane == lane) break x;
+    } else return error.NoBlock;
+    try testing.expectApproxEqAbs(@as(f32, 0.7), pan.shape.points[0].y, 0.02);
+}
+const repeats_n = rows.grips.repeats.len;

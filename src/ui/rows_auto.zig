@@ -159,11 +159,7 @@ pub fn picks(v: *const View, p: *const core.Project, track: Id, out: []ae.Pick) 
 }
 
 pub fn openPicker(v: *View, track: Id, x: f32, y: f32) void {
-    v.ae.picker = track;
-    v.ae.picker_rows = true;
-    v.ae.picker_scroll = 0;
-    v.ae.picker_x = x;
-    v.ae.picker_y = y;
+    ae.openFor(v, .row, track, x, y);
 }
 
 /// The picker for the selected track, beside its header.
