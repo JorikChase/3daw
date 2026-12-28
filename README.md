@@ -42,6 +42,7 @@ Status: **early access, macOS** (2026-12-11). Packaged releases update themselve
 sh src/ui/fetch-deps.sh               # Dawn (WebGPU) + fonts
 sh src/plugins/fetch-deps.sh          # JUCE (VST3 / AU hosting)
 sh src/link/fetch-deps.sh             # Ableton Link SDK (optional: without it, no Link)
+sh src/synth/fetch-deps.sh            # Synth Station engine, ~1 GB (optional: without it, that device is silent)
 zig build -Doptimize=ReleaseFast      # zig-out/bin/3daw
 zig build app -Doptimize=ReleaseFast  # zig-out/3DAW.app
 zig build test --summary all          # the full suite
