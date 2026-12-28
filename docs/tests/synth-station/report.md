@@ -40,7 +40,7 @@ preset, and check that each patch edit is one undo step.
 
 ## Tests
 
-Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1187 of 1208 tests passed,
+Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202 of 1223 tests passed,
 21 skipped, none failed.
 
 - Built from a clean copy without the engine's source: 3DAW compiles, the device is silent and
