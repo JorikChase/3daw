@@ -106,8 +106,19 @@ the Live headers; the clip gain line was drawn over the docked Main track; "Min:
 
 ## Tests
 
-Full suite with main merged in: 118/118 steps, 1197 passed, 21 skipped. On a first run under heavy
-load one Link timing test failed (it compares against the real clock); it passed on the rerun.
+Full suite with main merged in, run three times to the end:
+
+| Run | Result |
+|---|---|
+| 1 | 1196 passed, 21 skipped, 1 failed |
+| 2 | 1197 passed, 21 skipped, 0 failed |
+| 3, after the last preset change | 1196 passed, 21 skipped, 1 failed |
+
+Both failures are the same test, "link engine: alone, Play starts at once and the transport is the
+session's beat" (`src/engine/link_tests.zig:95`), which compares the transport with the real Link
+clock. This branch changes nothing in `src/engine` or `src/link`, and the engine tests run on their
+own passed 7 times out of 7. So it looks like timing while the whole suite runs in parallel, but
+that cause is not proven, and the test was not changed.
 
 ## Not finished
 
