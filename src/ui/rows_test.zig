@@ -550,3 +550,51 @@ test "D192 heard: tools' tracks show the sound after them with the original as a
     try testing.expect(f.v.rows.heard);
     try testing.expect(Count.of(&f.v) > 0);
 }
+
+test "D192 settings: the tool's settings and a block's own, one undo step each" {
+    var f = try F.init();
+    defer f.deinit();
+    const s = try f.placed(.drive);
+    const cb = @import("rows_curve.zig");
+    const two = (try f.p.apply(f.gpa, .{ .add_block = .{ .lane = s.lane, .start = 6 * bar, .length = bar } })).created;
+    try f.click(.{ .part = .name, .lane = s.lane }, .{}, 1);
+    try f.click(.{ .part = .block, .lane = s.lane, .block = two }, .{}, 1);
+    const tool = struct {
+        fn of(lane: core.Id, b: core.Id, id: u8) rows.Hit {
+            return .{ .part = .tool, .idx = id, .lane = lane, .block = b };
+        }
+    }.of;
+    try f.click(tool(s.lane, two, cb.id_sets), .{}, 1);
+    const own = struct {
+        fn of(p: *const core.Project, id: core.Id) core.blocks.Block {
+            return core.blocks.get(p, id).?.*;
+        }
+    }.of;
+    const lane_p = struct {
+        fn of(p: *const core.Project, id: core.Id) [4]f32 {
+            const l = p.findLane(id).?;
+            return p.tracks.items[l.track].lanes.items[l.lane].shape.p;
+        }
+    }.of;
+    // the tool's own: every block follows
+    var r = try f.hit(tool(s.lane, two, cb.id_param));
+    try f.drag(r.x + r.w / 2, r.y + 8, r.x + r.w / 2 + 20, r.y + 8, .{});
+    try testing.expect(lane_p(&f.p, s.lane)[0] > 18);
+    try testing.expect(!own(&f.p, two).own);
+    // its own: starts as it sounds, then changes alone
+    const was = lane_p(&f.p, s.lane);
+    try f.click(tool(s.lane, two, cb.id_own), .{}, 1);
+    try testing.expect(own(&f.p, two).own);
+    try testing.expectEqual(was, own(&f.p, two).shape.p);
+    r = try f.hit(tool(s.lane, two, cb.id_param));
+    try f.drag(r.x + r.w / 2, r.y + 8, r.x + r.w / 2 - 30, r.y + 8, .{});
+    try testing.expect(own(&f.p, two).shape.p[0] < was[0]);
+    try testing.expect(try f.h.undo(f.gpa, &f.p)); // the whole drag
+    try testing.expectEqual(was, own(&f.p, two).shape.p);
+    try testing.expect(own(&f.p, two).own);
+    try testing.expectEqual(was, lane_p(&f.p, s.lane));
+    try f.click(tool(s.lane, two, cb.id_param + 1), .{}, 1); // the next kind
+    try testing.expectEqual(@as(f32, 1), own(&f.p, two).shape.p[1]);
+    try f.click(tool(s.lane, two, cb.id_own), .{}, 1);
+    try testing.expect(!own(&f.p, two).own);
+}

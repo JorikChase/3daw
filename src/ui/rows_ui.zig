@@ -73,6 +73,8 @@ pub const State = struct {
     span: ?[2]f32 = null,
     live: ?cbar.LiveSpan = null,
     tray: bool = false,
+    /// The tool's settings, under the bar.
+    sets: bool = false,
     cat: u8 = 0,
     page: u8 = 0,
     /// The bar's item under the keys (P).
@@ -132,7 +134,7 @@ pub fn clearPts(v: *View) void {
 }
 
 fn openHeight(v: *const View) f32 {
-    return open_h + cbar.bar_h + (if (v.rows.tray) cbar.tray_h else 0);
+    return open_h + cbar.bar_h + (if (v.rows.tray) cbar.tray_h else 0) + (if (v.rows.sets) cbar.sets_h else 0);
 }
 
 pub const Mode = enum { move, stretch_l, stretch_r, trim_l, trim_r };
@@ -352,6 +354,8 @@ pub const Cur = struct {
     /// Depth and params as heard.
     depth: f64,
     p: [P.module_params]f32,
+    /// The block has its own `p`.
+    own: bool = false,
 
     fn posAt(c: *const Cur, t: f64) f64 {
         const x = (t - c.org) / c.w;
@@ -367,6 +371,7 @@ fn blockCur(v: *const View, lv: *const LaneView, b_in: *const Block) Cur {
     for (v.requests.items) |r| if (r == .edit) switch (r.edit.cmd) {
         .set_block_shape => |a| if (a.block == b.id) {
             b.shape = a.shape;
+            if (a.own) |x| b.own = x;
         },
         else => {},
     };
@@ -387,6 +392,7 @@ fn blockCur(v: *const View, lv: *const LaneView, b_in: *const Block) Cur {
         .shape = b.shape,
         .depth = @as(f64, b.shape.depth) * ls.depth,
         .p = if (b.own) b.shape.p else ls.p,
+        .own = b.own,
     };
 }
 
@@ -1817,7 +1823,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 pub fn kind(h: Hit) @import("states_ui.zig").Kind {
     return switch (h.part) {
         .name, .on, .fold, .loop, .add, .split, .copy, .whole, .over, .heard => .button,
-        .tool => if (cbar.isSlider(h.idx)) .value else .button,
+        .tool => if (cbar.isSlider(h.idx) or h.idx >= cbar.id_param) .value else .button,
         .value, .amount => .value,
         .block, .point, .tan_l, .tan_r, .scale_t, .scale_b => .grab,
         .scale_l, .scale_r, .stretch_l, .stretch_r, .trim_l, .trim_r => .resize_ew,
