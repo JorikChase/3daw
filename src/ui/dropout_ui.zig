@@ -3,7 +3,7 @@
 //! (`Status.audio.offer_buffer`, app/dropouts.zig) and takes it away again.
 const std = @import("std");
 const draw = @import("draw.zig");
-const fglass = @import("float_glass.zig");
+const tk = @import("tokens.zig");
 const vw = @import("view.zig");
 const wg = @import("layout/widgets.zig");
 
@@ -16,6 +16,13 @@ pub fn pointerDown(v: *vw.View, c: Ctl) void {
         .use => .{ .buffer = n },
         .no => .buffer_offer_no,
     } });
+}
+
+const Fill = struct { edge: tk.Rgba, fill: tk.Rgba };
+fn drawCard(ctx: ?*const anyopaque, e: *draw.Emitter, r: draw.Rect, clip: draw.Rect) void {
+    const c: *const Fill = @ptrCast(@alignCast(ctx));
+    e.rect(r, tk.withAlpha(c.edge, 255), 8, clip);
+    e.rect(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = r.h - 2 }, tk.withAlpha(c.fill, 255), 7, clip);
 }
 
 pub fn emit(v: *vw.View, e: *draw.Emitter, L: vw.Layout) void {
@@ -40,8 +47,8 @@ pub fn emit(v: *vw.View, e: *draw.Emitter, L: vw.Layout) void {
             .hv = 92,
             .clip = true,
             .floating = .{ .to_root = true, .parent_anchor = .{ 1, 0 }, .self_anchor = .{ 1, 0 }, .offset = .{ -12, 64 }, .z = 28, .capture = true },
-            .custom = fglass.drawKit,
-            .custom_ctx = k.keep(fglass.Kit, fglass.kit(v, t.surface_raised, 8)),
+            .custom = drawCard, // solid, not glass: it lies over live controls
+            .custom_ctx = k.keep(Fill, .{ .edge = t.line_divider, .fill = t.surface_raised }),
         });
         defer k.end();
         line(k, k.fmt("The audio dropped out {d} times.", .{a.offer_count}), .sm, t.text_primary);
