@@ -69,8 +69,9 @@ MCP; a drawn gate on the volume moves the level. The engine's output is compared
 
 ## Tests
 
-Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202 of 1223 tests passed,
-21 skipped, none failed.
+Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1252 of 1273 tests passed,
+21 skipped, none failed. The run before it had one failure, the Link test "alone, Play starts at once",
+which needs to be the only one on the network; another session was running tests at the time.
 
 - Built from a clean copy without the engine's source: 3DAW compiles, the device is silent and
   says so. The web build compiles.
