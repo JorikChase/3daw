@@ -194,7 +194,7 @@ fn locate(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32) void {
         for (p.tracks.items, 0..) |*tr, i| {
             if (mixer.hidden(v, p, i)) continue;
             const r = v.trackRow(L, i);
-            const h = r.h + @import("automation_ui.zig").extraHeight(v, tr);
+            const h = r.h + @import("rows_ui.zig").extraHeight(v, i) + @import("automation_ui.zig").extraHeight(v, tr);
             const clip = lh.headerClip(v, L, i);
             if (r.y + h < clip.y or r.y > clip.y + clip.h) continue;
             const x0 = @min(L.headers.x, L.lanes.x);

@@ -199,7 +199,7 @@ pub fn trackAtY(v: *const View, L: Layout, p: *const core.Project, y: f32) ?usiz
         if (@import("mixer_ui.zig").hidden(v, p, i)) continue;
         const r = v.trackRow(L, i);
         _ = off;
-        if (y >= r.y and y < r.y + r.h + @import("automation_ui.zig").extraHeight(v, &p.tracks.items[i])) return i;
+        if (y >= r.y and y < r.y + r.h + @import("rows_ui.zig").extraHeight(v, i) + @import("automation_ui.zig").extraHeight(v, &p.tracks.items[i])) return i;
     }
     return null;
 }

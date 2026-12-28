@@ -295,3 +295,18 @@ test "D192 rows: every look and small tracks draw inside the instance budget" {
         try testing.expect(f.v.n_instances < f.v.instances.len / 2);
     };
 }
+
+test "D192 rows: tools on the docked Main track: the pointer over their rows is on Main" {
+    var f = try F.init();
+    defer f.deinit();
+    const main = try P.ensureMain(&f.p, f.gpa);
+    f.v.lh.on = true; // the Arrange + Session layout docks Returns and Main
+    const lane = (try f.p.apply(f.gpa, .{ .add_shaper_lane = .{ .track = main } })).created;
+    try f.frame();
+    try f.frame();
+    const r = try f.hit(.{ .part = .name, .lane = lane });
+    const at = f.v.trackAtY(f.v.layout(), &f.p, r.y + r.h / 2) orelse return error.NoTrack;
+    try testing.expectEqual(main, f.p.tracks.items[at].id);
+    try f.down(r.x + r.w / 2, r.y + r.h / 2, .{}, 1);
+    try testing.expectEqual(lane, f.v.rows.open);
+}
