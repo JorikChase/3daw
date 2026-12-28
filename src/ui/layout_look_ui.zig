@@ -53,10 +53,16 @@ pub const State = struct {
     /// A panel pressed in the map: dragged onto another it swaps their views.
     drag: u16 = nil,
     drag_from: [2]f32 = .{ 0, 0 },
+    /// The Panels part shows the panel's colours (else its look) to pick from.
+    colours: bool = false,
+    /// A layout card is hovered: the workspace that was on (it comes back when the pointer leaves).
+    ws_from: ?usize = null,
+    /// The card just clicked or undone: it previews again only after the pointer left it.
+    hold: ?u32 = null,
 };
 
 /// What a click does (`Target.ll` = op << 16 | value).
-pub const Op = enum(u8) { tab, ws, ws_save, ws_rename, ws_reset, default_setup, look, glass_app, menus, lab_look, panel, view, more, place, glass, size, split, remove, panel_look, panel_pal, done };
+pub const Op = enum(u8) { tab, ws, ws_save, ws_rename, ws_reset, default_setup, look, glass_app, menus, lab_look, panel, view, more, place, glass, size, split, remove, panel_look, panel_pal, seg, pal, undo, redo, own_new, own_pick, own_save, own_cancel, own_delete, done };
 
 pub fn code(op: Op, val: u16) u32 {
     return @as(u32, @intFromEnum(op)) << 16 | val;
@@ -91,6 +97,8 @@ pub fn open(v: *View, tab: ?Tab) void {
 }
 
 pub fn close(v: *View) void {
+    endPreview(v);
+    v.plook.draft = null;
     if (v.dialog == .layout_look) v.dialog = .none;
     v.ll.drag = nil;
 }
@@ -150,6 +158,7 @@ pub fn key(v: *View, k: T.Key, m: T.Mods) void {
     const st = &v.ll;
     v.focus_visible = true;
     if (isChord(k, m) or k == .escape) return close(v);
+    if (k == .z and m.cmd) return run(v, code(if (m.shift) .redo else .undo, 0));
     const n = count(v, st.tab);
     switch (k) {
         .tab => {
@@ -276,6 +285,7 @@ pub fn swapViews(v: *View, a: u16, b: u16) void {
     const ea = t.nodes[a].editor;
     const eb = t.nodes[b].editor;
     if (fixedView(ea) or fixedView(eb)) return av.say(v, "The {s} stays where it is", .{if (fixedView(ea)) ea.label() else eb.label()});
+    plooks.mark(v);
     _ = av.apply(v, a, .{ .set_editor = eb }) catch |e| return av.say(v, "Panel: {s}", .{@errorName(e)});
     _ = av.apply(v, b, .{ .set_editor = ea }) catch |e| return av.say(v, "Panel: {s}", .{@errorName(e)});
     // D196: a view keeps its look and glass when it moves
@@ -297,6 +307,15 @@ fn fixedView(e: at.Editor) bool {
 pub fn run(v: *View, c: u32) void {
     const st = &v.ll;
     const val = valOf(c);
+    endPreview(v);
+    st.hold = switch (v.hover) { // a resting pointer does not preview over a choice made by keys
+        .ll => |x| x,
+        else => c,
+    };
+    switch (opOf(c)) { // everything that changes the layout or a look can be taken back
+        .ws, .ws_reset, .default_setup, .look, .glass_app, .view, .place, .glass, .size, .split, .remove, .panel_look, .panel_pal, .pal, .own_save => plooks.mark(v),
+        else => {},
+    }
     switch (opOf(c)) {
         .tab => setTab(st, @enumFromInt(@min(val, 2))),
         .ws => {
@@ -319,7 +338,30 @@ pub fn run(v: *View, c: u32) void {
             av.resetAll(v);
             st.sel = defaultPanel(v);
         },
-        .look => if (val < sm.themes.len) v.req(.{ .set_look = .{ .id = sm.themes[val].id } }),
+        .look => if (val < sm.themes.len) { // a look comes in its own colours
+            if (std.mem.eql(u8, plooks.appTok(v).look.id.slice(), sm.themes[val].id)) plooks.setAppPalette(v, "");
+            v.req(.{ .set_look = .{ .id = sm.themes[val].id } });
+        },
+        .pal => plooks.setAppPalette(v, palId(v, val)),
+        .seg => st.colours = val == 1,
+        .undo, .redo => if (!plooks.step(v, opOf(c) == .undo)) av.say(v, "Nothing to {s} here", .{if (opOf(c) == .undo) "undo" else "redo"}) else {
+            if (!validArea(v, st.sel)) st.sel = defaultPanel(v);
+        },
+        .own_new => {
+            const t = plooks.appTok(v);
+            v.plook.draft = .{ .id = .from(plooks.draft_id), .label = .from("New colours"), .bg = t.surface_panel | 0xff000000, .main = t.accent | 0xff000000, .second = t.modulation | 0xff000000 };
+            v.plook.gen +%= 1;
+        },
+        .own_pick => if (v.plook.draft) |*d| {
+            setRole(d, val);
+            v.plook.gen +%= 1;
+        },
+        .own_save => if (v.plook.draft) |d| {
+            v.plook.draft = null;
+            if (plooks.addOwn(v, "", d.bg, d.main, d.second)) |id| plooks.setAppPalette(v, id) else av.say(v, "{d} own palettes is the most: delete one first", .{plooks.max_own});
+        },
+        .own_cancel => v.plook.draft = null,
+        .own_delete => plooks.deleteOwn(v, v.plook.pal.slice()),
         .glass_app => cm.setGlass(v, val == 1),
         .menus => cm.setStyle(v, if (val == 1) .radial else .list),
         .lab_look => {
@@ -362,10 +404,166 @@ pub fn run(v: *View, c: u32) void {
             st.sel = defaultPanel(v);
         },
         // D196: 0 = same as the app (the look's own colours), else 1 + index into the looks
-        .panel_look => if (validArea(v, st.sel)) plooks.set(v, st.sel, if (val == 0) "" else sm.themes[@min(val, sm.themes.len) - 1].id, null),
-        .panel_pal => if (validArea(v, st.sel)) plooks.set(v, st.sel, null, if (val == 0) "" else sm.themes[@min(val, sm.themes.len) - 1].id),
+        .panel_look => if (validArea(v, st.sel)) plooks.set(v, st.sel, if (val == 0) "" else sm.themes[@min(val, sm.themes.len) - 1].id, ""),
+        .panel_pal => if (validArea(v, st.sel)) plooks.set(v, st.sel, null, palId(v, val)),
         .done => close(v),
     }
+}
+
+// ------------------------------------------------------------------ live preview
+
+/// Palette `val` of the lists: 0 = the look's own, then the looks, then the user's.
+pub fn palId(v: *const View, val: u16) []const u8 {
+    if (val == 0) return "";
+    if (val <= sm.themes.len) return sm.themes[val - 1].id;
+    const k = val - 1 - sm.themes.len;
+    return if (k < v.plook.n_own) v.plook.own[k].id.slice() else "";
+}
+
+const Name = at.Name;
+
+/// Each frame: the card under the pointer (or the keyboard cursor) shows in the app behind the
+/// sheet; leaving it brings back what was set.
+pub fn tick(v: *View) void {
+    if (v.ll.ws_from) |k| if (k >= v.ws.list.items.len) {
+        v.ll.ws_from = null;
+    };
+    if (!shown(v)) {
+        if (v.ll.ws_from != null or v.plook.pv != .none) endPreview(v);
+        return;
+    }
+    const st = &v.ll;
+    var c: ?u32 = switch (v.hover) {
+        .ll => |x| x,
+        else => null,
+    };
+    if (st.hold != c) st.hold = null;
+    if (st.hold != null) c = null;
+    if (v.focus_visible and st.tab == .looks and v.plook.draft == null) if (st.cursor) |k| {
+        c = code(.look, k);
+    };
+    const op: Op = if (c) |x| opOf(x) else .done;
+    const val: u16 = if (c) |x| valOf(x) else 0;
+    // layouts
+    if (op == .ws) {
+        var eb: [64]av.Entry = undefined;
+        const es = av.entries(v, &eb);
+        if (val < es.len) if (es[val].open) |k| {
+            if (st.ws_from == null and k != v.ws.active) st.ws_from = v.ws.active;
+            if (k != v.ws.active) av.switchTo(v, k);
+        };
+    } else if (st.ws_from) |k| {
+        st.ws_from = null;
+        av.switchTo(v, k);
+    }
+    // looks and colours
+    const app_id = Name.from(plooks.appTok(v).look.id.slice());
+    const none: Name = .{};
+    const p: plooks.Preview = switch (op) {
+        .look => .{ .app = .{ .look = .from(sm.themes[@min(val, sm.themes.len - 1)].id), .pal = none } },
+        .pal => .{ .app = .{ .look = app_id, .pal = .from(palId(v, val)) } },
+        .panel_look => .{ .area = .{ .i = st.sel, .look = if (val == 0) none else .from(sm.themes[@min(val, sm.themes.len) - 1].id), .pal = none } },
+        .panel_pal => if (validArea(v, st.sel)) .{ .area = .{ .i = st.sel, .look = av.tree(v).nodes[st.sel].look, .pal = .from(palId(v, val)) } } else .none,
+        else => if (v.plook.draft) |d| blk: {
+            if (op != .own_pick) break :blk .{ .app = .{ .look = app_id, .pal = .from(plooks.draft_id) } };
+            var h = d;
+            setRole(&h, val);
+            if (v.plook.hover == null or !std.meta.eql(h.bg, v.plook.hover.?.bg) or h.main != v.plook.hover.?.main or h.second != v.plook.hover.?.second) {
+                plooks.endPreview(v);
+                v.plook.hover = h;
+                v.plook.gen +%= 1;
+            }
+            break :blk .{ .app = .{ .look = app_id, .pal = .from(plooks.hover_id) } };
+        } else .none,
+    };
+    if (v.plook.gen != v.plook.cache_gen) plooks.endPreview(v); // edited colours: show them again
+    plooks.preview(v, p);
+}
+
+pub fn endPreview(v: *View) void {
+    plooks.endPreview(v);
+    if (v.ll.ws_from) |k| {
+        v.ll.ws_from = null;
+        av.switchTo(v, k);
+    }
+}
+
+// ------------------------------------------------------------------ your own colours
+
+/// The strips of the colour editor: hues, then greys (`cells` per role; role << 8 | cell).
+const hues = 24;
+const shades = 7;
+const greys = 6;
+pub const own_cells = hues + shades + greys;
+
+/// HSL of a colour (h 0–360, s, l 0–1).
+fn hslOf(c: tk.Rgba) [3]f32 {
+    const r = @as(f32, @floatFromInt(c & 0xff)) / 255;
+    const g = @as(f32, @floatFromInt(c >> 8 & 0xff)) / 255;
+    const b = @as(f32, @floatFromInt(c >> 16 & 0xff)) / 255;
+    const mx = @max(r, @max(g, b));
+    const mn = @min(r, @min(g, b));
+    const l = (mx + mn) / 2;
+    const d = mx - mn;
+    if (d < 0.004) return .{ 0, 0, l };
+    const s = if (l > 0.5) d / (2 - mx - mn) else d / (mx + mn);
+    const h = if (mx == r) @mod((g - b) / d, 6) else if (mx == g) (b - r) / d + 2 else (r - g) / d + 4;
+    return .{ h * 60, s, l };
+}
+
+/// Colour of cell `k` for a role now at `c`: a hue keeps the lightness, a shade keeps the hue.
+fn cellColor(bg: bool, c: tk.Rgba, k: usize) tk.Rgba {
+    const theme = @import("theme.zig");
+    const x = hslOf(c);
+    if (k < hues) return theme.colorAt(@as(f32, @floatFromInt(k)) * 360 / hues, if (bg) @max(0.18, @min(x[1], 0.6)) else @max(0.65, x[1]), if (bg) (if (x[2] > 0.5) std.math.clamp(x[2], 0.8, 0.94) else std.math.clamp(x[2], 0.12, 0.3)) else std.math.clamp(x[2], 0.4, 0.7));
+    if (k < hues + shades) {
+        const q = @as(f32, @floatFromInt(k - hues)) / (shades - 1);
+        return theme.colorAt(x[0], if (x[1] < 0.05) 0 else @max(x[1], 0.12), 0.07 + 0.86 * q);
+    }
+    return theme.colorAt(0, 0, 0.05 + 0.9 * @as(f32, @floatFromInt(k - hues - shades)) / (greys - 1));
+}
+
+fn roleOf(o: *plooks.Own, role: usize) *tk.Rgba {
+    return switch (role) {
+        0 => &o.bg,
+        1 => &o.main,
+        else => &o.second,
+    };
+}
+
+fn setRole(o: *plooks.Own, val: u16) void {
+    const p = roleOf(o, val >> 8);
+    p.* = cellColor(val >> 8 == 0, p.*, val & 0xff);
+}
+
+fn ownEditor(v: *View, inner: f32) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    var d = v.plook.draft.?;
+    const names = [_][]const u8{ "Background", "Main", "Second" };
+    const cw = @floor((inner - 90 - 34 - 24) / own_cells);
+    k.box(.{ .id = "ll.own", .role = "group", .name = "Your own colours", .w = .grow, .dir = .column, .gap = 5 });
+    for (names, 0..) |n, r| {
+        const c = roleOf(&d, r).*;
+        k.box(.{ .w = .grow, .h = .fixed, .hv = 20, .cross = .center });
+        k.box(.{ .w = .fixed, .wv = 82 });
+        k.text(n, .{ .face = .xs_medium, .color = t.text_secondary });
+        k.end();
+        k.leaf(.{ .w = .fixed, .wv = 28, .h = .fixed, .hv = 18, .custom = drawFill, .custom_ctx = k.keep(Fill, .{ .color = c, .radius = 3 }) });
+        k.leaf(.{ .w = .fixed, .wv = 6 });
+        for (0..own_cells) |i| {
+            if (i == hues or i == hues + shades) k.leaf(.{ .w = .fixed, .wv = 8 });
+            k.leaf(.{ .id = k.fmt("ll.own.{d}", .{r}), .idx = @intCast(i), .tag = .{ .ll = code(.own_pick, @intCast(r << 8 | i)) }, .role = "button", .name = k.fmt("{s} {s}", .{ n, if (i < hues) "hue" else if (i < hues + shades) "shade" else "grey" }), .actions = "[\"click\"]", .w = .fixed, .wv = cw, .h = .fixed, .hv = 18, .custom = drawFill, .custom_ctx = k.keep(Fill, .{ .color = cellColor(r == 0, c, i), .radius = 0 }) });
+        }
+        k.end();
+    }
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 6, .cross = .center });
+    k.text("The app shows them now. Text and signal colours are kept readable for you.", .{ .face = .micro, .color = t.text_dim });
+    k.leaf(.{ .w = .grow });
+    chip(v, "ll.own_cancel", null, .own_cancel, 0, "Cancel", false, 0);
+    chip(v, "ll.own_save", null, .own_save, 0, "Save colours", true, 0);
+    k.end();
+    k.end();
 }
 
 // ------------------------------------------------------------------ look swatches
@@ -570,6 +768,7 @@ fn layoutsPart(v: *View, inner: f32, card_w: f32, one_row: bool) void {
     const cols: usize = if (one_row) es.len + 1 else @max(1, @as(usize, @intFromFloat((inner + gap) / (card_w + gap))));
     if (st.tab == .layouts) st.cols = @intCast(cols);
     const th_h = card_w * 0.62;
+    const on_ws = st.ws_from orelse v.ws.active; // not the one being previewed
     var i: usize = 0;
     k.box(.{ .w = .grow, .dir = .column, .gap = gap, .clip = one_row });
     while (i < es.len + 1) {
@@ -590,11 +789,12 @@ fn layoutsPart(v: *View, inner: f32, card_w: f32, one_row: bool) void {
                 continue;
             }
             const e = es[i];
+            const active = e.open != null and e.open.? == on_ws;
             const th: Thumb = if (e.open) |o| thumbOf(t, &v.ws.list.items[o].tree, if (o == v.ws.active) v else null) else .{ .t = t, .known = false };
-            k.box(.{ .id = "ll.ws", .idx = @intCast(i), .tag = .{ .ll = code(.ws, @intCast(i)) }, .role = "button", .name = e.label, .states = k.fmt(",\"checked\":{},\"yours\":{}", .{ e.active, e.user }), .actions = "[\"click\"]", .dir = .column, .gap = 4, .w = .fixed, .wv = card_w, .pad = .all(3), .radius = 5, .bg = if (e.active) tk.withAlpha(t.accent, 28) else null, .border = cardBorder(v, e.active, cursor), .border_w = 2 });
+            k.box(.{ .id = "ll.ws", .idx = @intCast(i), .tag = .{ .ll = code(.ws, @intCast(i)) }, .role = "button", .name = e.label, .states = k.fmt(",\"checked\":{},\"yours\":{}", .{ active, e.user }), .actions = "[\"click\"]", .dir = .column, .gap = 4, .w = .fixed, .wv = card_w, .pad = .all(3), .radius = 5, .bg = if (active) tk.withAlpha(t.accent, 28) else null, .border = cardBorder(v, active, cursor), .border_w = 2 });
             k.leaf(.{ .w = .grow, .h = .fixed, .hv = th_h, .custom = drawThumb, .custom_ctx = k.keep(Thumb, th) });
             k.box(.{ .w = .grow, .gap = 4, .clip = true });
-            k.text(e.label, .{ .face = .micro, .color = if (e.active) t.text_primary else t.text_secondary });
+            k.text(e.label, .{ .face = .micro, .color = if (active) t.text_primary else t.text_secondary });
             if (e.user) k.text("yours", .{ .face = .micro, .color = t.accent });
             k.end();
             k.end();
@@ -635,6 +835,62 @@ fn looksPart(v: *View, inner: f32, card_w: f32, max_rows: usize) void {
         }
         k.end();
     }
+    k.end();
+}
+
+/// One labelled picture to click.
+fn tile(v: *View, id: []const u8, idx: u32, c: u32, name: []const u8, extra: []const u8, sw: Swatch, colours: bool, on: bool, cursor: bool, w: f32, h: f32, label: bool) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    k.box(.{ .id = id, .idx = idx, .tag = .{ .ll = c }, .role = "button", .name = name, .states = k.fmt(",\"checked\":{},\"look\":\"{s}\"", .{ on, extra }), .actions = "[\"click\"]", .dir = .column, .gap = 2, .w = .fixed, .wv = w, .pad = .all(2), .radius = 4, .border = cardBorder(v, on, cursor), .border_w = if (on) 2 else 1 });
+    k.leaf(.{ .w = .grow, .h = .fixed, .hv = h, .custom = if (colours) drawColours else drawSwatch, .custom_ctx = k.keep(SwatchCtx, .{ .s = sw }) });
+    if (label) {
+        k.box(.{ .w = .grow, .clip = true });
+        k.text(name, .{ .face = .micro, .color = if (on) t.text_primary else t.text_secondary });
+        k.end();
+    }
+    k.end();
+}
+
+/// Every palette as tiles: the looks' colours, then the user's own.
+fn colourTiles(v: *View, id: []const u8, op: Op, cur: []const u8, w: f32, cw: f32, h: f32, label: bool) void {
+    const k = &v.lk;
+    const gap: f32 = 4;
+    const per: usize = @max(1, @as(usize, @intFromFloat((w + gap) / (cw + gap))));
+    const total = sm.themes.len + v.plook.n_own;
+    var i: usize = 0;
+    while (i < total) {
+        k.box(.{ .w = .grow, .gap = gap });
+        var c: usize = 0;
+        while (c < per and i < total) : ({
+            c += 1;
+            i += 1;
+        }) {
+            const val: u16 = @intCast(i + 1);
+            const pid = palId(v, val);
+            const mine = i >= sm.themes.len;
+            const sw = if (!mine) swatches[i] else if (plooks.tokens(v, "studio-dark", pid)) |x| swatchOf(x) else swatches[0];
+            tile(v, id, val, code(op, val), if (mine) k.fmt("{s}", .{plooks.ownLabel(v, pid).?}) else sm.themes[i].label, pid, sw, true, std.mem.eql(u8, cur, pid), false, cw, h, label);
+        }
+        k.end();
+    }
+}
+
+/// D196: the app's colours, apart from its look; and your own.
+fn coloursPart(v: *View, inner: f32) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    const cur = v.plook.pal.slice();
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .cross = .center, .gap = 8 });
+    k.text("Colours", .{ .face = .xs_medium, .color = t.text_primary });
+    chip(v, "ll.pal", 0, .pal, 0, "The look's own", cur.len == 0, 0);
+    k.leaf(.{ .w = .grow });
+    if (cur.len > 0 and plooks.ownLabel(v, cur) != null and v.plook.draft == null) chip(v, "ll.own_delete", null, .own_delete, 0, "Delete these colours", false, 0);
+    if (v.plook.draft == null) chip(v, "ll.own_new", null, .own_new, 0, "Make your own…", false, 0);
+    k.end();
+    if (v.plook.draft != null) return ownEditor(v, inner);
+    k.box(.{ .w = .grow, .dir = .column, .gap = 3 });
+    colourTiles(v, "ll.pal", .pal, cur, inner, 78, 14, true);
     k.end();
 }
 
@@ -724,10 +980,10 @@ fn mapPart(v: *View, mw: f32, mh: f32) void {
             .border = if (target) t.focus_ring else if (on) t.accent else null,
             .border_w = 2,
             .custom = drawCell,
-            .custom_ctx = k.keep(MapCell, .{ .t = t, .e = ed, .float = fl != null }),
+            .custom_ctx = k.keep(MapCell, .{ .t = plooks.of(v, i), .e = ed, .float = fl != null }),
             .floating = .{ .offset = .{ x + 1, y + 1 }, .z = if (fl != null) 23 else 22 },
         });
-        if (w > 40 and h > 12) k.text(if (detached) k.fmt("{s} (window)", .{ed.label()}) else ed.label(), .{ .face = .micro, .color = if (on) t.text_primary else t.text_secondary });
+        if (w > 40 and h > 12) k.text(if (detached) k.fmt("{s} (window)", .{ed.label()}) else ed.label(), .{ .face = .micro, .color = plooks.of(v, i).text_primary });
         k.end();
     }
     k.end();
@@ -794,17 +1050,12 @@ fn inspector(v: *View, w: f32) void {
         k.text("glass shows when the panel floats", .{ .face = .micro, .color = t.text_dim });
         k.end();
     }
-    row(k, t, "Look");
     if (nd.editor == .specimen_lab) {
+        row(k, t, "Specimen");
+        labLooksRow(v, @min(66, (w - 90) / 4), true);
         k.end();
-        labLooksRow(v, @min(96, (w - 24) / 4), true);
-        row(k, t, "Frame");
     }
-    lookGrid(v, "ll.panel_look", .panel_look, nd.look.slice(), "Same as app", v.tok.look.id.slice(), w - 64);
-    k.end();
-    row(k, t, "Colours");
-    lookGrid(v, "ll.panel_pal", .panel_pal, nd.palette.slice(), "The look's own", if (nd.look.len > 0) nd.look.slice() else v.tok.look.id.slice(), w - 64);
-    k.end();
+    panelLook(v, nd, w);
     row(k, t, "Panel");
     chip(v, "ll.split", 0, .split, 0, "Split right", false, 0);
     chip(v, "ll.split", 1, .split, 1, "Split below", false, 0);
@@ -818,34 +1069,35 @@ pub fn lookIndex(id: []const u8) ?usize {
     return null;
 }
 
-/// D196: "same as the app" and every look as a small picture, with the picked one's name.
-fn lookGrid(v: *View, id: []const u8, op: Op, cur: []const u8, same: []const u8, same_id: []const u8, w: f32) void {
+/// D196: the panel's look, or its colours: "same as the app" and every one as a labelled picture.
+fn panelLook(v: *View, nd: *const at.Node, w: f32) void {
     const k = &v.lk;
     const t = &v.tok;
-    const cw: f32 = 30;
-    const gap: f32 = 4;
-    const per: usize = @max(1, @as(usize, @intFromFloat((w + gap) / (cw + gap))));
-    k.box(.{ .w = .grow, .dir = .column, .gap = gap });
-    const ci: ?usize = if (cur.len == 0) null else lookIndex(cur);
-    k.box(.{ .w = .grow, .h = .fixed, .hv = 20, .gap = 8, .cross = .center });
-    chip(v, id, 0, op, 0, same, cur.len == 0, 0);
-    if (cur.len > 0) k.text(if (ci) |i| sm.themes[i].label else k.fmt("{s}", .{cur}), .{ .face = .xs_medium, .color = t.text_primary });
+    const st = &v.ll;
+    const small = v.h < 760;
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 6, .cross = .center });
+    chip(v, "ll.seg", 0, .seg, 0, "Look", !st.colours, 56);
+    chip(v, "ll.seg", 1, .seg, 1, "Colours", st.colours, 64);
+    k.leaf(.{ .w = .fixed, .wv = 8 });
+    const cur = if (st.colours) nd.palette.slice() else nd.look.slice();
+    chip(v, if (st.colours) "ll.panel_pal" else "ll.panel_look", 0, if (st.colours) .panel_pal else .panel_look, 0, if (st.colours) "The look's own" else "Same as app", cur.len == 0, 0);
+    if (cur.len > 0) k.text(if (lookIndex(cur)) |i| sm.themes[i].label else k.fmt("{s}", .{plooks.ownLabel(v, cur) orelse cur}), .{ .face = .xs_medium, .color = t.text_primary });
     k.end();
-    _ = same_id;
-    var i: usize = 0;
-    while (i < sm.themes.len) {
-        k.box(.{ .w = .grow, .gap = gap });
-        var c: usize = 0;
-        while (c < per and i < sm.themes.len) : ({
-            c += 1;
-            i += 1;
-        }) {
-            const on = ci != null and ci.? == i;
-            k.box(.{ .id = id, .idx = @intCast(i + 1), .tag = .{ .ll = code(op, @intCast(i + 1)) }, .role = "button", .name = sm.themes[i].label, .states = k.fmt(",\"checked\":{},\"look\":\"{s}\"", .{ on, sm.themes[i].id }), .actions = "[\"click\"]", .w = .fixed, .wv = cw, .pad = .all(2), .radius = 4, .border = if (on) t.accent else null });
-            k.leaf(.{ .w = .grow, .h = .fixed, .hv = 18, .custom = if (op == .panel_look) drawSwatch else drawColours, .custom_ctx = k.keep(SwatchCtx, .{ .s = swatches[i] }) });
+    const per: f32 = if (small) 6 else 4;
+    const cw = @floor((w - 4 * (per - 1)) / per);
+    const h: f32 = if (small) 12 else 24;
+    k.box(.{ .w = .grow, .dir = .column, .gap = 3 });
+    if (st.colours) colourTiles(v, "ll.panel_pal", .panel_pal, cur, w, cw, if (small) 12 else 16, true) else {
+        var i: usize = 0;
+        while (i < sm.themes.len) {
+            k.box(.{ .w = .grow, .gap = 4 });
+            var c: usize = 0;
+            while (c < @as(usize, @intFromFloat(per)) and i < sm.themes.len) : ({
+                c += 1;
+                i += 1;
+            }) tile(v, "ll.panel_look", @intCast(i + 1), code(.panel_look, @intCast(i + 1)), sm.themes[i].label, sm.themes[i].id, swatches[i], false, std.mem.eql(u8, cur, sm.themes[i].id), false, cw, h, true);
             k.end();
         }
-        k.end();
     }
     k.end();
 }
@@ -892,6 +1144,8 @@ fn footer(v: *View) void {
         chip(v, "ll.ws_rename", null, .ws_rename, 0, "Rename…", false, 0);
         chip(v, "ll.ws_reset", null, .ws_reset, 0, "Reset layout", false, 0);
     }
+    if (v.plook.undo.items.len > 0) chip(v, "ll.undo", null, .undo, 0, "Undo  \u{2318}Z", false, 0);
+    if (v.plook.redo.items.len > 0) chip(v, "ll.redo", null, .redo, 0, "Redo", false, 0);
     chip(v, "ll.default_setup", null, .default_setup, 0, "Default setup", false, 0);
     k.leaf(.{ .w = .grow });
     k.text(k.fmt("{s} \u{00b7} {s}", .{ w.label.slice(), if (sm.currentLook(v)) |c| sm.themes[c].label else v.tok.look.name.slice() }), .{ .face = .micro, .color = t.text_dim });
@@ -919,7 +1173,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
             .tag = .dialog,
             .role = "dialog",
             .name = "Layout & Look",
-            .states = k.fmt(",\"tab\":\"{t}\",\"variant\":\"{t}\",\"workspace\":\"{s}\",\"look\":\"{s}\",\"panel\":\"{s}\"", .{ st.tab, st.variant, av.cur(v).id.slice(), v.tok.look.id.slice(), if (validArea(v, st.sel)) @tagName(av.tree(v).nodes[st.sel].editor) else "" }),
+            .states = k.fmt(",\"tab\":\"{t}\",\"variant\":\"{t}\",\"workspace\":\"{s}\",\"look\":\"{s}\",\"panel\":\"{s}\"", .{ st.tab, st.variant, av.cur(v).id.slice(), plooks.appTok(v).look.id.slice(), if (validArea(v, st.sel)) @tagName(av.tree(v).nodes[st.sel].editor) else "" }),
             .dir = .column,
             .pad = .{ .l = 18, .r = 18, .t = 12, .b = 14 },
             .gap = 8,
@@ -942,20 +1196,18 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         switch (st.variant) {
             .tabs => switch (st.tab) {
                 .layouts => {
-                    heading(k, t, "Pick a layout", "each card shows its panels; yours are marked");
+                    heading(k, t, "Pick a layout", "point at one to see it, click to keep it; yours are marked");
                     layoutsPart(v, inner, 150, false);
                 },
                 .looks => {
-                    heading(k, t, "Pick a look", "colours, shapes and type for the whole app");
-                    looksPart(v, inner, 116, 99);
-                    heading(k, t, "Feel", "");
+                    heading(k, t, "Pick a look", "point at one to see it, click to keep it");
+                    looksPart(v, inner, if (L.h < 760) 78 else 94, 99);
+                    coloursPart(v, inner);
                     feelRow(v);
-                    heading(k, t, "Specimen panel", "its own looks (sound design)");
-                    labLooksRow(v, 96, labHere(v));
                 },
                 .panels => {
                     heading(k, t, "Set up each panel", "");
-                    panelsPart(v, inner, @min(360, avail_h - 120));
+                    panelsPart(v, inner, @min(400, avail_h - 120));
                 },
             },
             .sheet => {
@@ -986,12 +1238,12 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     }
 }
 
-/// The sheet: D187 Clear glass at the edge, then a near-solid field (the cards are pictures and
+/// The sheet: D187 Clear glass at the edge only, then a solid field (the cards are pictures and
 /// must not sit on busy clips; text backings alone are not enough for thumbnails).
 fn drawSheet(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const fglass.Kit = @ptrCast(@alignCast(ctx));
     fglass.drawKit(ctx, e, r, clip);
-    if (c.glass) e.rect(.{ .x = r.x + 3, .y = r.y + 3, .w = r.w - 6, .h = r.h - 6 }, tk.withAlpha(c.solid, 238), @max(0, c.radius - 2), clip);
+    if (c.glass) e.rect(.{ .x = r.x + 2, .y = r.y + 2, .w = r.w - 4, .h = r.h - 4 }, c.solid | 0xff000000, @max(0, c.radius - 1), clip);
 }
 
 fn labHere(v: *const View) bool {

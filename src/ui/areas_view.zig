@@ -903,6 +903,10 @@ pub fn prefsKey(v: *const View) u64 {
     h.update(std.mem.asBytes(&v.ctx.style));
     h.update(std.mem.asBytes(&v.lab.pref));
     h.update(std.mem.asBytes(&v.lab.pref_jalt));
+    h.update(plooks.appTok(v).look.id.slice());
+    h.update(v.plook.pal.slice());
+    h.update(std.mem.asBytes(&v.glass_off));
+    for (v.plook.owns()) |*o| h.update(o.id.slice());
     return h.final();
 }
 
@@ -926,7 +930,11 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
     const lab = @import("lab_ui.zig");
-    try wsp.write(out, wsp.Prefs{ .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene" });
+    // the app's look (under a workspace that brings its own: the one to go back to), D196
+    const app_look: []const u8 = if (v.aero.restore_set) v.aero.restore.slice() else plooks.appTok(v).look.id.slice();
+    const owns = try a.alloc(wsp.OwnPalette, v.plook.n_own);
+    for (v.plook.owns(), owns) |*o, *x| x.* = .{ .id = o.id.slice(), .label = o.label.slice(), .bg = plooks.toRgb(o.bg), .main = plooks.toRgb(o.main), .second = plooks.toRgb(o.second) };
+    try wsp.write(out, wsp.Prefs{ .app_look = app_look, .app_palette = if (v.aero.restore_set) "" else v.plook.pal.slice(), .palettes = owns, .active = cur(v).id.slice(), .workspaces = list, .menu_style = @tagName(v.ctx.pref), .glass = if (v.glass_off) "off" else "on", .default_rev = wsp.default_rev, .specimen_look = lab.prefName(v), .specimen_journey = if (v.lab.pref_jalt == 2) "counter" else "scene" });
 }
 
 /// Restore tabs from a prefs document (replaces the open tabs). False if it did not parse.
@@ -959,6 +967,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
         v.ctx.style = st;
     }
     v.glass_off = std.mem.eql(u8, prefs.glass, "off"); // D187
+    plooks.restore(v, prefs.palettes, prefs.app_look, prefs.app_palette); // D196
     for (v.ws.list.items, 0..) |w, k| if (w.id.eql(prefs.active)) {
         v.ws.active = k;
     };
@@ -1011,6 +1020,10 @@ pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void 
 /// Write the prefs file when something changed (at most once a second unless `force`).
 pub fn autosave(v: *View, force: bool) void {
     @import("live_browser_ui.zig").autosave(v, force);
+    if (v.ll.ws_from != null) { // a hovered layout is not a choice yet
+        if (!force) return;
+        @import("layout_look_ui.zig").endPreview(v);
+    }
     const path = v.ws.prefs_path orelse return;
     const key = prefsKey(v);
     if (key == v.ws.saved_key) return;
@@ -2246,6 +2259,7 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
         vw.ctx_menu.setStyle(v, st);
         return w.print("{{\"ok\":true,\"style\":\"{s}\"}}", .{@tagName(st)});
     }
+    if (std.mem.eql(u8, op, "app_palette")) return plooks.mcp(v, c.name, c.dir, c.other, w); // D196
     const i = areaArg(v, c.area) orelse return error.NotFound;
     const t = tree(v);
     if (std.mem.eql(u8, op, "panel_look")) { // D196: "app" / "look" = same as the app / the look's own
@@ -2255,6 +2269,7 @@ pub fn mcp(v: *View, c: Call, w: *std.Io.Writer) !void {
         const l1 = lk orelse n.look.slice();
         const p1 = pal orelse n.palette.slice();
         if (l1.len + p1.len > 0 and v.plook.loader != null and plooks.tokens(v, if (l1.len > 0) l1 else v.tok.look.id.slice(), p1) == null) return error.ThemeNotFound;
+        plooks.mark(v);
         plooks.set(v, i, lk, pal);
         return w.print("{{\"ok\":true,\"area\":\"{s}\",\"look\":\"{s}\",\"palette\":\"{s}\"}}", .{ n.name.slice(), n.look.slice(), n.palette.slice() });
     }

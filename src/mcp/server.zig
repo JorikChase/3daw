@@ -1088,6 +1088,16 @@ const hand_tools = [_]Hand{
             return .{ .area = .{ .op = "glass", .name = a.mode } };
         }
     }.f),
+    hand("ui_palette", "Palette", "D196: the app's colours apart from its look. `palette` = a theme id or an own palette's id, or \"look\" = the look's own; `colors` makes and uses a new own palette (background, main, second; contrast is fixed automatically). Without arguments: what is set and the own palettes.", struct {
+        palette: []const u8 = "",
+        colors: []const u8 = "",
+        label: []const u8 = "",
+        pub const docs = .{ .palette = "Theme id, own palette id, or \"look\".", .colors = "\"#rrggbb,#rrggbb,#rrggbb\": background, main, second.", .label = "Name for the new palette." };
+    }, .{}, struct {
+        fn f(a: anytype) Request {
+            return .{ .area = .{ .op = "app_palette", .name = a.palette, .dir = a.colors, .other = a.label } };
+        }
+    }.f),
     hand("ui_panel_look", "Panel look", "D196: give one panel its own look and / or palette (theme ids, see ui_theme_list); saved with the layout. Also: right-click the panel ▸ Customize, or the Layout & Look sheet's Panels part.", struct {
         area: []const u8,
         look: []const u8 = "",

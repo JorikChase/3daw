@@ -281,7 +281,7 @@ pub fn layoutArea(v: *const View) u16 {
 
 /// The look the view shows, as an index into `themes` (null: a look not in the list).
 pub fn currentLook(v: *const View) ?usize {
-    for (themes, 0..) |t, k| if (std.mem.eql(u8, t.id, v.tok.look.id.slice())) return k;
+    for (themes, 0..) |t, k| if (std.mem.eql(u8, t.id, vw.plooks.appTok(v).look.id.slice())) return k;
     return null;
 }
 

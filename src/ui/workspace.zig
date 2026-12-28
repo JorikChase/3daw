@@ -116,6 +116,9 @@ pub const Workspace = struct {
     view: ?ViewSizes = null,
 };
 
+/// A palette from three chosen colours (0xRRGGBB); the rest is derived (theme.paletteFrom).
+pub const OwnPalette = struct { id: []const u8, label: []const u8 = "", bg: u32, main: u32, second: u32 };
+
 /// Prefs file: every open workspace tab and the active one.
 pub const Prefs = struct {
     schema: []const u8 = "3daw.workspaces/1",
@@ -129,6 +132,10 @@ pub const Prefs = struct {
     specimen_journey: []const u8 = "",
     /// D187: "off" = floating panels are solid; anything else = Clear glass.
     glass: []const u8 = "",
+    /// D196: the app's look and colours, and the palettes the user made.
+    app_look: []const u8 = "",
+    app_palette: []const u8 = "",
+    palettes: []const OwnPalette = &.{},
     /// The newest default rule that wrote this file. Files from before D122 (0) whose active
     /// workspace is the old default (3DAW Default) move to Arrange + Session once; files from
     /// before D172 that saved "radial" (the old default style) open as a list once.
