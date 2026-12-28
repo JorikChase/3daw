@@ -13,6 +13,11 @@ pub const station = @import("station.zig");
 pub const auto_takes = @import("auto_takes.zig");
 pub const session = @import("session.zig");
 pub const render_cmd = @import("render_cmd.zig");
+/// D192: tools as rows of blocks on the timeline.
+pub const blocks = @import("blocks.zig");
+pub const Block = blocks.Block;
+/// D198: segment types, sources (LFO, envelope, random) and edits of curves.
+pub const curves = @import("curves.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -210,8 +215,9 @@ pub const ShapeTarget = enum { volume, pan, filter_cutoff, time, width, drive, c
 pub const ShapeRate = enum { bars_4, bars_2, bar_1, half, quarter, eighth, sixteenth, thirtysecond, eighth_triplet, sixteenth_triplet, eighth_dotted, sixteenth_dotted, free };
 
 /// One breakpoint. x = position in the cycle 0..1, y = value 0..1, bend = curve of the
-/// segment that ends at this point (-1..1, 0 = straight).
-pub const ShapePoint = struct { x: f32 = 0, y: f32 = 1, bend: f32 = 0 };
+/// segment that ends at this point (-1..1, 0 = straight). D198: `seg` = type of that segment,
+/// `tan` = slope of the smooth curve here (-1..1 = -90..90 degrees in a square cycle, 2 = automatic).
+pub const ShapePoint = struct { x: f32 = 0, y: f32 = 1, bend: f32 = 0, seg: curves.Seg = .curve, tan: f32 = curves.auto_tan };
 
 pub const max_shape_points = 32;
 
@@ -231,6 +237,11 @@ pub const Shape = struct {
     /// shaper lane / module, an LFO modulator (its own drawn curve, on its own clock) or an
     /// automation lane (its value 0..1 over the timeline). See `set_shape_input`.
     input: Id = none,
+    /// D198: where `points` came from. LFO, envelope and random keep their settings here
+    /// (`curves.params`) and always write their points too.
+    src: curves.Source = .drawn,
+    wave: curves.Wave = .sine,
+    sp: [4]f32 = @splat(0),
 
     /// The resting shape of a module kind: flat at the value that leaves the audio unchanged,
     /// module params at their defaults (D62).
@@ -240,9 +251,10 @@ pub const Shape = struct {
         if (s.n < 2 or s.n > max_shape_points) return false;
         if (!(s.depth >= 0 and s.depth <= 1 and s.phase >= 0 and s.phase < 1 and s.free_hz > 0 and s.free_hz <= 200)) return false;
         for (moduleSpecs(s.target), 0..) |sp, i| if (!(s.p[i] >= sp.min and s.p[i] <= sp.max)) return false;
+        for (s.sp) |x| if (!std.math.isFinite(x)) return false;
         var prev: f32 = -1;
         for (s.points[0..s.n]) |p| {
-            if (!(p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1 and p.bend >= -1 and p.bend <= 1)) return false;
+            if (!(p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1 and p.bend >= -1 and p.bend <= 1 and p.tan >= -1 and p.tan <= 2)) return false;
             if (p.x < prev) return false; // x must not go backwards
             prev = p.x;
         }
@@ -664,6 +676,8 @@ pub const Track = struct {
     clips: std.ArrayList(Clip) = .empty,
     devices: std.ArrayList(Device) = .empty,
     lanes: std.ArrayList(Lane) = .empty,
+    /// D192: placed blocks of this track's lanes, modules and automation lanes (`Block.lane`).
+    blocks: std.ArrayList(Block) = .empty,
     auto_lanes: std.ArrayList(AutoLane) = .empty,
     auto_points: std.ArrayList(AutoPoint) = .empty,
     modulators: std.ArrayList(Modulator) = .empty,
@@ -711,6 +725,7 @@ pub const Track = struct {
         t.clips.deinit(gpa);
         t.devices.deinit(gpa);
         t.lanes.deinit(gpa);
+        t.blocks.deinit(gpa);
         t.auto_lanes.deinit(gpa);
         t.auto_points.deinit(gpa);
         t.modulators.deinit(gpa);
@@ -732,6 +747,7 @@ pub const Track = struct {
         n.clips = .empty;
         n.devices = .empty;
         n.lanes = .empty;
+        n.blocks = .empty;
         n.auto_lanes = .empty;
         n.auto_points = .empty;
         n.modulators = .empty;
@@ -749,6 +765,7 @@ pub const Track = struct {
         n.clips = try t.clips.clone(gpa);
         n.devices = try t.devices.clone(gpa);
         n.lanes = try t.lanes.clone(gpa);
+        n.blocks = try t.blocks.clone(gpa);
         n.auto_lanes = try t.auto_lanes.clone(gpa);
         n.auto_points = try t.auto_points.clone(gpa);
         n.modulators = try t.modulators.clone(gpa);
@@ -977,6 +994,18 @@ pub const Command = union(enum) {
     add_transient: link_cmd.AddTransient,
     move_transient: link_cmd.MoveTransient,
     remove_transient: link_cmd.RemoveTransient,
+    // ---- D192 tool blocks (blocks.zig)
+    add_block: blocks.cmd.AddBlock,
+    set_block: blocks.cmd.SetBlock,
+    set_block_shape: blocks.cmd.SetBlockShape,
+    set_block_on: blocks.cmd.SetBlockOn,
+    split_block: blocks.cmd.SplitBlock,
+    duplicate_block: blocks.cmd.DuplicateBlock,
+    remove_block: blocks.cmd.RemoveBlock,
+    loop_blocks: blocks.cmd.LoopBlocks,
+    blocks_range: blocks.cmd.BlocksRange,
+    // ---- D198 curves (curves.zig)
+    edit_curve: curves.cmd.EditCurve,
     // ---- Native instruments (inst_cmd)
     add_zone: inst_cmd.AddZone,
     edit_zone: inst_cmd.EditZone,
@@ -1535,6 +1564,8 @@ pub const Project = struct {
                     c.loop.start += d;
                     c.loop.end += d;
                 }
+                // D192: a left trim keeps pinned blocks on their audio
+                if (a.offset != c.offset) blocks.shiftPinned(&p.tracks.items[loc.track], a.clip, a.start - c.start);
                 c.start = a.start;
                 c.length = a.length;
                 c.offset = a.offset;
@@ -1635,7 +1666,9 @@ pub const Project = struct {
                 if (!sh.valid()) return error.BadValue;
                 if (sh.input != none and (sh.input == a.target or !p.isCurveInput(sh.input))) return error.BadValue;
                 const dst = try p.shapeOf(a.target);
+                curves.settle(&sh);
                 dst.* = sh;
+                blocks.retarget(p, a.target, sh.target);
             },
             .add_shaper_lane => |a| {
                 const ti = p.trackIndex(a.track) orelse return error.NotFound;
@@ -1785,7 +1818,10 @@ pub const Project = struct {
             .set_modulator_shape => |a| {
                 const loc = p.findModulator(a.modulator) orelse return error.NotFound;
                 if (!a.shape.valid()) return error.BadValue;
-                p.tracks.items[loc.track].modulators.items[loc.index].shape = a.shape;
+                const dst = &p.tracks.items[loc.track].modulators.items[loc.index].shape;
+                var sh = a.shape;
+                curves.settle(&sh);
+                dst.* = sh;
             },
             .set_macro_value => |a| {
                 const loc = p.findModulator(a.modulator) orelse return error.NotFound;
@@ -1927,6 +1963,8 @@ pub const Project = struct {
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points, .add_transient, .move_transient, .remove_transient => out = try applyLinks(p, gpa, cmd),
+            .add_block, .set_block, .set_block_shape, .set_block_on, .split_block, .duplicate_block, .remove_block, .loop_blocks, .blocks_range => out = try blocks.apply(p, gpa, cmd),
+            .edit_curve => |a| try curves.applyEdit(p, a),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -1936,6 +1974,7 @@ pub const Project = struct {
                 },
             },
         }
+        try blocks.normalize(p, gpa); // D192: blocks live with their lane
         try normalizeLinks(p, gpa); // Linked clips + playlists: GC, fan-out, content homes
         p.revision += 1;
         return out;
@@ -3795,6 +3834,7 @@ pub const CurvePreset = struct {
 
     pub fn applyTo(c: *const CurvePreset, s: *Shape) void {
         s.rate = c.rate;
+        s.src = .drawn;
         s.n = @intCast(c.pts.len);
         for (c.pts, 0..) |pt, i| s.points[i] = pt;
     }
@@ -4819,6 +4859,12 @@ fn newClipLike(p: *Project, gpa: std.mem.Allocator, c: Clip, ti: usize, linked: 
         try copyContent(p, gpa, contentKey(c.link, c.id), n.id, ti);
     }
     try p.tracks.items[ti].clips.append(gpa, n);
+    // D192: the copy keeps the clip's pinned tools and blocks (a piece: on their audio)
+    try blocks.copyPinned(p, gpa, c.id, n.id, ti);
+    if (p.findClip(c.id)) |l| {
+        const o = p.tracks.items[l.track].clips.items[l.clip];
+        if (o.offset != n.offset) blocks.shiftPinned(&p.tracks.items[ti], n.id, n.start - o.start);
+    }
     return n.id;
 }
 
@@ -4882,6 +4928,7 @@ fn clearRange(p: *Project, gpa: std.mem.Allocator, ti: usize, lane: Id, s: Tick,
             const off = try clipFrameAt(p, gpa, &c, e - c.start);
             const cc = &p.tracks.items[ti].clips.items[i];
             cc.offset = off;
+            blocks.shiftPinned(&p.tracks.items[ti], c.id, e - c.start);
             cc.start = e;
             cc.length = ce - e;
             cc.fade_in = @min(cc.fade_in, cc.length);

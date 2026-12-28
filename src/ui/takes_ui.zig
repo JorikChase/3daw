@@ -43,7 +43,7 @@ pub fn anyShown(p: *const core.Project) bool {
 pub fn laneRect(v: *const View, L: Layout, p: *const core.Project, i: usize, k: usize) Rect {
     const row = v.trackRow(L, i);
     const tr = &p.tracks.items[i];
-    const y = row.y + row.h + automation.extraHeight(v, tr) + lane_h * @as(f32, @floatFromInt(k));
+    const y = row.y + row.h + vw.rows.extraHeight(v, i) + automation.extraHeight(v, tr) + lane_h * @as(f32, @floatFromInt(k));
     return .{ .x = L.arr.x, .y = y, .w = L.arr.w, .h = lane_h };
 }
 

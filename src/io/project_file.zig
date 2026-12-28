@@ -27,6 +27,8 @@
 //! the default curve.
 //! Version 9 (native instruments, docs/instruments.md) adds per-track `zones` and `pads` and the
 //! sampler / drums / specimen device kinds; older files load with none.
+//! Version 11 (D192) adds per-track `blocks` (placed pieces of a tool's curve); older files load with
+//! none, so their lanes loop as before. An older build keeps them unread and plays the lane at rest.
 //! `Track.transients` (clip view transient edits) is optional: older files load with none.
 //! `Track.freeze` (docs/export.md) is optional, so older files load unfrozen and older readers
 //! ignore it.
@@ -44,7 +46,7 @@ const media = @import("media.zig");
 const Io = std.Io;
 
 pub const format_name = "3daw-project";
-pub const format_version: u32 = 10;
+pub const format_version: u32 = 11;
 /// The oldest `format_version` that can read what this build writes (R32). Raise it only for a
 /// change older readers would get wrong even with everything unknown kept (SPEC §9).
 pub const min_reader_version: u32 = 10;
@@ -80,6 +82,8 @@ const ClipJ = struct {
     // Live clip loop (absent in older files: off)
     loop: P.ClipLoop = .{},
 };
+/// A point; the segment type and tangent only when set (D198), so older files stay as they were.
+const PointJ = struct { x: f32 = 0, y: f32 = 1, bend: f32 = 0, seg: ?P.curves.Seg = null, tan: ?f32 = null };
 /// `Shape` with only its `n` used points (the in-memory array is fixed at 32).
 const ShapeJ = struct {
     target: P.ShapeTarget = .volume,
@@ -87,14 +91,21 @@ const ShapeJ = struct {
     free_hz: f32 = 1,
     depth: f32 = 1,
     phase: f32 = 0,
-    points: []const P.ShapePoint = &.{},
+    points: []const PointJ = &.{},
     /// D62 module params (real units of `P.moduleSpecs(target)`).
     p: [P.module_params]f32 = @splat(0),
     /// D63 curve input (lane, LFO or automation lane id; 0 = own curve).
     input: core.Id = P.none,
+    /// D198 source and its settings; absent = drawn keyframes.
+    src: ?P.curves.Source = null,
+    wave: ?P.curves.Wave = null,
+    sp: ?[4]f32 = null,
 
-    fn of(s: *const P.Shape) ShapeJ {
-        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = s.points[0..s.n], .p = s.p, .input = s.input };
+    fn of(a: std.mem.Allocator, s: *const P.Shape) !ShapeJ {
+        const pts = try a.alloc(PointJ, s.n);
+        for (pts, s.points[0..s.n]) |*o, q| o.* = .{ .x = q.x, .y = q.y, .bend = q.bend, .seg = if (q.seg == .curve) null else q.seg, .tan = if (q.tan == P.curves.auto_tan) null else q.tan };
+        const src = s.src != .drawn;
+        return .{ .target = s.target, .rate = s.rate, .free_hz = s.free_hz, .depth = s.depth, .phase = s.phase, .points = pts, .p = s.p, .input = s.input, .src = if (src) s.src else null, .wave = if (src) s.wave else null, .sp = if (src) s.sp else null };
     }
 
     /// Back to a core Shape; a malformed shape (bad point count or values) falls back to the
@@ -104,8 +115,11 @@ const ShapeJ = struct {
         P.fillModuleDefaults(&s);
         if (j.points.len >= 2 and j.points.len <= P.max_shape_points) {
             s.n = @intCast(j.points.len);
-            @memcpy(s.points[0..j.points.len], j.points);
+            for (j.points, 0..) |q, i| s.points[i] = .{ .x = q.x, .y = q.y, .bend = q.bend, .seg = q.seg orelse .curve, .tan = q.tan orelse P.curves.auto_tan };
         }
+        s.src = j.src orelse .drawn;
+        s.wave = j.wave orelse .sine;
+        s.sp = j.sp orelse @splat(0);
         if (!s.valid()) return P.Shape.forTarget(j.target);
         return s;
     }
@@ -146,6 +160,8 @@ const ModJ = struct {
     source: core.Id = P.none,
 };
 const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{}, host: core.Id = P.none };
+/// D192 placed tool blocks (version 11; `core.Block` with only the used curve points).
+const BlockJ = struct { id: core.Id, lane: core.Id, start: core.Tick, length: core.Tick, loop: core.Tick = 0, offset: core.Tick = 0, on: bool = true, own: bool = false, shape: ShapeJ = .{} };
 const TrackJ = struct {
     id: core.Id,
     name: []const u8 = "",
@@ -161,6 +177,8 @@ const TrackJ = struct {
     clips: []const ClipJ = &.{},
     devices: []const DeviceJ = &.{},
     lanes: []const LaneJ = &.{},
+    // D192 (absent in older files: none, every lane loops as before)
+    blocks: []const BlockJ = &.{},
     auto_lanes: []const P.AutoLane = &.{},
     auto_points: []const P.AutoPoint = &.{},
     modulators: []const ModJ = &.{},
@@ -239,7 +257,7 @@ const FileJ = struct {
 const LocatorJ = struct { id: core.Id, tick: core.Tick, name: []const u8 = "" };
 
 /// One device as stored in a project (each kind saves only its own payload).
-fn deviceJ(d: *const core.Device) DeviceJ {
+fn deviceJ(a: std.mem.Allocator, d: *const core.Device) !DeviceJ {
     return .{
         .id = d.id,
         .kind = d.kind,
@@ -247,7 +265,7 @@ fn deviceJ(d: *const core.Device) DeviceJ {
         .instrument = d.instrument,
         .eq = if (d.kind == .eq) &d.eq else &.{},
         .eq_cfg = if (d.kind == .eq) d.eq_cfg else null,
-        .shape = if (d.kind == .shaper) ShapeJ.of(&d.shape) else null,
+        .shape = if (d.kind == .shaper) try ShapeJ.of(a, &d.shape) else null,
         .shape_on = d.shape_on,
         .plugin = if (d.kind == .plugin) .{ .format = d.plugin.format, .uid = d.plugin.uid.slice(), .name = d.plugin.name.slice(), .state_path = d.plugin.state_path.slice(), .sandbox = d.plugin.sandbox, .origin = d.plugin.origin.slice() } else null,
         .fx = if (P.deviceSpecs(d)) |ss| d.fx[0..ss.len] else &.{},
@@ -307,8 +325,8 @@ pub fn deviceToJson(gpa: std.mem.Allocator, d: *const core.Device, modules: []co
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const ls = try arena_state.allocator().alloc(LaneJ, modules.len);
-    for (modules, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
-    const f: DeviceFileJ = .{ .device = deviceJ(d), .modules = ls };
+    for (modules, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = try ShapeJ.of(arena_state.allocator(), &l.shape), .host = l.host };
+    const f: DeviceFileJ = .{ .device = try deviceJ(arena_state.allocator(), d), .modules = ls };
     return std.json.Stringify.valueAlloc(gpa, f, .{ .emit_null_optional_fields = false });
 }
 
@@ -375,12 +393,16 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
         const cs = try a.alloc(ClipJ, t.clips.items.len);
         for (t.clips.items, cs) |*c, *oc| oc.* = .{ .id = c.id, .name = c.name.slice(), .color = c.color, .media = c.media, .start = c.start, .length = c.length, .offset = c.offset, .gain_db = c.gain_db, .view_mode = c.view_mode, .fade_in = c.fade_in, .fade_out = c.fade_out, .fade_shape = c.fade_shape, .declick = c.declick, .warp = c.warp, .link = c.link, .lane = c.lane, .launch = c.launch, .loop = c.loop };
         const ds = try a.alloc(DeviceJ, t.devices.items.len);
-        for (t.devices.items, ds) |*d, *od| od.* = deviceJ(d);
+        for (t.devices.items, ds) |*d, *od| od.* = try deviceJ(a, d);
         const ls = try a.alloc(LaneJ, t.lanes.items.len);
-        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = ShapeJ.of(&l.shape), .host = l.host };
-        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = t.width, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
+        for (t.lanes.items, ls) |*l, *ol| ol.* = .{ .id = l.id, .clip = l.clip, .on = l.on, .shape = try ShapeJ.of(arena_state.allocator(), &l.shape), .host = l.host };
+        o.* = .{ .id = t.id, .name = t.name.slice(), .color = t.color, .gain_db = t.gain_db, .pan = t.pan, .width = t.width, .mute = t.mute, .solo = t.solo, .arm = t.arm, .input = t.input, .view_mode = t.view_mode, .clips = cs, .devices = ds, .lanes = ls, .blocks = bs_: {
+            const bj = try a.alloc(BlockJ, t.blocks.items.len);
+            for (t.blocks.items, bj) |*b, *ob| ob.* = .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = b.loop, .offset = b.offset, .on = b.on, .own = b.own, .shape = try ShapeJ.of(a, &b.shape) };
+            break :bs_ bj;
+        }, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
-            for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = ShapeJ.of(&m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
+            for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = try ShapeJ.of(a, &m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
             break :ms_ mj;
         }, .routes = t.routes.items, .kind = t.kind, .mpe = t.mpe, .midi_in_device = t.midi_in_device.slice(), .midi_in_channel = t.midi_in_channel, .notes = t.notes.items, .midi_clips = mc_: {
             const mj = try a.alloc(MidiClipJ, t.midi_clips.items.len);
@@ -465,6 +487,9 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         }
         try tp.lanes.ensureTotalCapacity(gpa, t.lanes.len);
         for (t.lanes) |l| tp.lanes.appendAssumeCapacity(.{ .id = l.id, .clip = l.clip, .on = l.on, .shape = l.shape.toCore(), .host = l.host });
+        for (t.blocks) |b| if (b.length >= P.blocks.min_len) {
+            try tp.blocks.append(gpa, .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = if (b.loop >= P.blocks.min_len) b.loop else b.length, .offset = @max(0, b.offset), .on = b.on, .own = b.own, .shape = b.shape.toCore() });
+        };
         try tp.auto_lanes.appendSlice(gpa, t.auto_lanes);
         try tp.auto_points.appendSlice(gpa, t.auto_points);
         try tp.modulators.ensureTotalCapacity(gpa, t.modulators.len);
@@ -502,6 +527,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.clips.items) |c| max_id = @max(max_id, c.id);
         for (t.devices.items) |d| max_id = @max(max_id, d.id);
         for (t.lanes.items) |l| max_id = @max(max_id, l.id);
+        for (t.blocks.items) |x| max_id = @max(max_id, x.id);
         for (t.auto_lanes.items) |l| max_id = @max(max_id, l.id);
         for (t.auto_points.items) |x| max_id = @max(max_id, x.id);
         for (t.modulators.items) |x| max_id = @max(max_id, x.id);
@@ -552,6 +578,7 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
             c.lane = P.none;
         };
     }
+    try P.blocks.normalize(&p, gpa); // D192: a block without its lane goes
     try P.normalizeLinks(&p, gpa);
     try compat.finish(gpa, &p, &kept);
     return p;
@@ -732,6 +759,8 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.host, d.host);
             try expectSameShape(&c.shape, &d.shape);
         }
+        try testing.expectEqual(x.blocks.items.len, y.blocks.items.len);
+        for (x.blocks.items, y.blocks.items) |*bx, *by| try testing.expectEqual(bx.*, by.*);
         try testing.expectEqualSlices(P.AutoLane, x.auto_lanes.items, y.auto_lanes.items);
         try testing.expectEqualSlices(P.AutoPoint, x.auto_points.items, y.auto_points.items);
         try testing.expectEqualSlices(P.Route, x.routes.items, y.routes.items);
@@ -853,6 +882,9 @@ test "json round trip: M4 MIDI clips, notes, instrument, mpe" {
 }
 
 fn expectSameShape(a: *const P.Shape, b: *const P.Shape) !void {
+    try testing.expectEqual(a.src, b.src);
+    try testing.expectEqual(a.wave, b.wave);
+    try testing.expectEqualSlices(f32, &a.sp, &b.sp);
     try testing.expectEqual(a.target, b.target);
     try testing.expectEqual(a.rate, b.rate);
     try testing.expectEqual(a.free_hz, b.free_hz);
@@ -878,7 +910,7 @@ fn demoProjectM2(gpa: std.mem.Allocator) !core.Project {
     shape.points[0] = .{ .x = 0, .y = 0 };
     shape.points[1] = .{ .x = 0.25, .y = 1, .bend = 0.5 };
     shape.points[2] = .{ .x = 0.75, .y = 0.2, .bend = -1 };
-    shape.points[3] = .{ .x = 1, .y = 0 };
+    shape.points[3] = .{ .x = 1, .y = 0, .seg = .smooth, .tan = -0.3 }; // D198
     _ = try p.apply(gpa, .{ .set_shape = .{ .target = sh, .shape = shape } });
     _ = try p.apply(gpa, .{ .set_device_bypass = .{ .device = sh, .on = true } });
     // D62: hosted modules with params, first module off
@@ -917,6 +949,39 @@ test "json round trip: every M2 field (fades, shaper device, lanes, plugins)" {
     try testing.expectEqualStrings(text, text2);
 }
 
+test "json round trip: D192 tool blocks; a version 10 file has none; a block without its lane goes" {
+    const gpa = testing.allocator;
+    var p = try demoProjectM2(gpa);
+    defer p.deinit(gpa);
+    const q4 = core.time.ticks_per_quarter;
+    const t = p.tracks.items[0].id;
+    const lane = (try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t, .target = .filter_cutoff } })).created;
+    var sh = P.Shape.forTarget(.filter_cutoff);
+    sh.points[0].y = 0.2;
+    sh.p[1] = 0.4;
+    const b = (try p.apply(gpa, .{ .add_block = .{ .lane = lane, .start = 4 * q4, .length = 8 * q4, .loop = 3 * q4, .offset = q4, .shape = sh } })).created;
+    _ = try p.apply(gpa, .{ .set_block_shape = .{ .block = b, .shape = sh, .own = true } });
+    _ = try p.apply(gpa, .{ .set_block_on = .{ .block = b, .on = false } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameProject(&p, &q);
+    try testing.expectEqual(b, q.tracks.items[0].blocks.items[0].id);
+    try testing.expect(q.next_id > b);
+    var old = try fromJson(gpa,
+        \\{"format":"3daw-project","version":10,"min_reader":10,"tracks":[{"id":1,"lanes":[{"id":2,"shape":{"points":[{"x":0,"y":0},{"x":1,"y":1}]}}]}]}
+    );
+    defer old.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), old.tracks.items[0].blocks.items.len);
+    try testing.expectEqual(@as(f32, 0), old.tracks.items[0].lanes.items[0].shape.points[0].y);
+    var orphan = try fromJson(gpa,
+        \\{"format":"3daw-project","version":11,"min_reader":10,"tracks":[{"id":1,"blocks":[{"id":3,"lane":2,"start":0,"length":705600000}]}]}
+    );
+    defer orphan.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), orphan.tracks.items[0].blocks.items.len);
+}
+
 test "M1 (version 1) project files load with M2 defaults" {
     const gpa = testing.allocator;
     const v1 =
@@ -946,7 +1011,7 @@ test "M1 (version 1) project files load with M2 defaults" {
     try testing.expect(bad.tracks.items[0].lanes.items[0].shape.valid());
     try testing.expectEqual(@as(core.Id, 3), bad.next_id);
     // R32: only `min_reader` decides; a newer `version` alone still opens
-    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":12,\"min_reader\":11}"));
+    try testing.expectError(error.UnsupportedVersion, fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":13,\"min_reader\":12}"));
     var newer = try fromJson(gpa, "{\"format\":\"3daw-project\",\"version\":12,\"min_reader\":10}");
     newer.deinit(gpa);
 }
@@ -1349,4 +1414,22 @@ test "D100: a Live Pitch placeholder keeps its settings through save and load" {
     const t2 = try deviceToJson(gpa, &o, &.{});
     defer gpa.free(t2);
     try testing.expect(std.mem.indexOf(u8, t2, "\"fx\":[]") != null or std.mem.indexOf(u8, t2, "\"fx\"") == null);
+}
+
+test "D198 a source and segment types survive the project file; plain curves are written as before" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("A") } })).created;
+    const l = (try p.apply(gpa, .{ .add_shaper_lane = .{ .track = t } })).created;
+    const plain = try toJson(gpa, &p);
+    defer gpa.free(plain);
+    for ([_][]const u8{ "\"seg\"", "\"tan\"", "\"src\"", "\"wave\"", "\"sp\"" }) |k| try testing.expect(std.mem.indexOf(u8, plain, k) == null);
+    _ = try p.apply(gpa, .{ .set_shape = .{ .target = l, .shape = .{ .src = .lfo, .wave = .sine, .sp = .{ 0.3, 0, 0, 0 } } } });
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try expectSameShape(&p.tracks.items[0].lanes.items[0].shape, &q.tracks.items[0].lanes.items[0].shape);
+    try testing.expectEqual(P.curves.Source.lfo, q.tracks.items[0].lanes.items[0].shape.src);
 }

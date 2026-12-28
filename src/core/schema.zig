@@ -41,11 +41,11 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad, transient, locator };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad, transient, locator, block };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "locators", "next_id", "revision", "compat" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients", "blocks" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
@@ -104,7 +104,17 @@ fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const 
             std.mem.writeInt(u32, buf[i * 12 + 4 ..][0..4], @bitCast(pt.y), .little);
             std.mem.writeInt(u32, buf[i * 12 + 8 ..][0..4], @bitCast(pt.bend), .little);
         }
-        return out.append(a, .{ .key = key ++ ".pts", .val = .{ .bytes = buf } });
+        try out.append(a, .{ .key = key ++ ".pts", .val = .{ .bytes = buf } });
+        // D198: segment types and tangents beside the points (older builds check `pts` as it is).
+        // Empty = all plain; n × 5 bytes otherwise; ignored when the point count does not match.
+        var plain = true;
+        for (p.points[0..n]) |pt| plain = plain and pt.seg == .curve and pt.tan == P.curves.auto_tan;
+        const seg = try a.alloc(u8, if (plain) 0 else @as(usize, n) * 5);
+        if (!plain) for (p.points[0..n], 0..) |pt, i| {
+            seg[i * 5] = @intCast(@intFromEnum(pt.seg));
+            std.mem.writeInt(u32, seg[i * 5 + 1 ..][0..4], @bitCast(pt.tan), .little);
+        };
+        return out.append(a, .{ .key = key ++ ".seg", .val = .{ .bytes = seg } });
     }
     const val: Value = switch (@typeInfo(F)) {
         .bool => .{ .boolean = p.* },
@@ -208,6 +218,11 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
                 .y = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 + 4 ..][0..4], .little)),
                 .bend = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 + 8 ..][0..4], .little)),
             };
+        };
+        if (get.get(key ++ ".seg")) |v| if (v == .bytes and v.bytes.len == @as(usize, p.n) * 5) for (0..p.n) |i| {
+            p.points[i].seg = std.enums.fromInt(P.curves.Seg, v.bytes[i * 5]) orelse .curve;
+            const tan: f32 = @bitCast(std.mem.readInt(u32, v.bytes[i * 5 + 1 ..][0..4], .little));
+            p.points[i].tan = if (tan >= -1 and tan <= 1) tan else P.curves.auto_tan;
         };
         return;
     }
@@ -990,6 +1005,33 @@ fn materializeM3(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tr
             tr.routes.appendAssumeCapacity(r);
         }
     }
+
+    // D192: a block follows its lane, shaper device or automation lane (or the automation lane
+    // that won over it) and dies with it, exactly like core's `blocks.normalize`
+    var blocks: std.AutoHashMapUnmanaged(Id, PointChild) = .empty;
+    var block_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.block)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        var lane = getId(&e.f, "lane");
+        if (hidden.get(lane)) |w| lane = w;
+        const o = P.blocks.ownerOf(p, lane) orelse continue;
+        const t = p.tracks.items[o.track].id;
+        try blocks.put(a, id, .{ .f = &e.f, .track = t, .lane = lane });
+        const g = try block_g.getOrPutValue(a, t, .empty);
+        try g.value_ptr.append(a, id);
+    }
+    for (p.tracks.items) |*tr| {
+        const bo = try ordered(a, d.lists.get(try listName(a, "blocks", tr.id)), if (block_g.get(tr.id)) |g| g.items else &.{});
+        try tr.blocks.ensureTotalCapacity(gpa, bo.len);
+        for (bo) |id| {
+            const bc = blocks.get(id).?;
+            var b: P.Block = .{ .id = id, .lane = P.none, .start = 0, .length = P.blocks.min_len, .loop = P.blocks.min_len };
+            decode(P.Block, &b, "", entity_skip, bc.f);
+            b.lane = bc.lane;
+            tr.blocks.appendAssumeCapacity(b);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Project pair -> ops
@@ -1098,6 +1140,7 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     try childDiff(a, o, P.Device, "devices", .device, before, after);
     try childDiff(a, o, P.Lane, "lanes", .lane, before, after);
     try childDiff(a, o, P.AutoLane, "auto_lanes", .auto_lane, before, after);
+    try childDiff(a, o, P.Block, "blocks", .block, before, after);
     try childDiff(a, o, P.AutoPoint, "auto_points", .auto_point, before, after);
     try childDiff(a, o, P.Modulator, "modulators", .modulator, before, after);
     try childDiff(a, o, P.Route, "routes", .route, before, after);
@@ -1190,6 +1233,7 @@ pub fn overlay(gpa: Allocator, p: *P.Project, ops: []const u8) !void {
                 .gain_point => if (P.findGainPoint(p, id)) |l| decode(P.GainPoint, &p.tracks.items[l.track].gain_points.items[l.index], "", entity_skip, &one),
                 .transient => if (P.findTransient(p, id)) |l| decode(P.Transient, &p.tracks.items[l.track].transients.items[l.index], "", entity_skip, &one),
                 .tune_note => if (P.findTuneNote(p, id)) |l| decode(P.TuneNote, &p.tracks.items[l.track].tune_notes.items[l.index], "", entity_skip, &one),
+                .block => if (P.blocks.find(p, id)) |l| decode(P.Block, &p.tracks.items[l.track].blocks.items[l.index], "", entity_skip, &one),
                 .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
                 .scene => if (P.session.sceneIndex(p, id)) |i| decode(P.session.Scene, &p.scenes.items[i], "", entity_skip, &one),
                 .locator => if (p.locatorIndex(id)) |i| decode(P.Locator, &p.locators.items[i], "", entity_skip, &one),
@@ -1262,6 +1306,7 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.pads.items) |*x| try canonFields(a, &out, " pad", x.id, try fieldsOf(a, P.Pad, x, entity_skip, null));
         for (t.tune_notes.items) |*x| try canonFields(a, &out, " tune_note", x.id, try fieldsOf(a, P.TuneNote, x, entity_skip, null));
         for (t.transients.items) |*x| try canonFields(a, &out, " transient", x.id, try fieldsOf(a, P.Transient, x, entity_skip, null));
+        for (t.blocks.items) |*x| try canonFields(a, &out, " block", x.id, try fieldsOf(a, P.Block, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
 }
@@ -1290,7 +1335,7 @@ pub const Known = struct {
                 const key = try r.str();
                 try k.set.put(a, try std.fmt.allocPrint(a, "{s}\x1f{s}", .{ kind, key }), {});
                 switch (try r.byte()) { // skip the payload (`rules` wire format)
-                    1, 7, 8 => {},
+                    1, 7, 8, 10 => {},
                     2 => _ = try r.take(16),
                     3 => _ = try r.take(17),
                     4, 6 => {
@@ -1590,6 +1635,11 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         // M5 FX: per-kind ranges are enforced by core (`fx.clampReal`) on edit and on load
         .{ "device", "sidechain", Limit{ .ref = .{ true, &.{"track"} } } },
         .{ "lane", "clip", Limit{ .ref = .{ true, &.{"clip"} } } },
+        // D192 tool blocks
+        .{ "block", "lane", Limit{ .ref = .{ false, &.{ "lane", "device", "auto_lane" } } } },
+        .{ "block", "length", Limit{ .int = .{ 1, max_i64 } } },
+        .{ "block", "loop", Limit{ .int = .{ 1, max_i64 } } },
+        .{ "block", "offset", Limit{ .int = .{ 0, max_i64 } } },
         .{ "auto_point", "lane", Limit{ .ref = .{ false, &.{"auto_lane"} } } },
         .{ "auto_point", "tick", Limit{ .int = .{ 0, max_i64 } } },
         .{ "auto_point", "value", Limit{ .float = .{ 0, 1, 0 } } },
@@ -1649,7 +1699,8 @@ fn ruleOne(w: *RuleWriter, comptime kind: []const u8, comptime F: type, comptime
     }
     if (F == P.Shape) {
         try ruleFields(w, kind, P.Shape, k ++ ".", &.{ "n", "points" });
-        return w.key(k ++ ".pts", 7);
+        try w.key(k ++ ".pts", 7);
+        return w.key(k ++ ".seg", 10);
     }
     switch (@typeInfo(F)) {
         .bool => try w.key(k, 1),
@@ -1703,6 +1754,7 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "locator", P.Locator, entity_skip, false },
         Spec{ "zone", P.Zone, entity_skip, true },
         Spec{ "pad", P.Pad, entity_skip, true },
+        Spec{ "block", P.Block, entity_skip, true },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);

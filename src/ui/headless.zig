@@ -42,6 +42,7 @@ test {
     _ = @import("fl_pt_test.zig");
     _ = @import("patlib_test.zig"); // D94 pattern library list
     _ = @import("takes_auto_test.zig");
+    _ = @import("rows_test.zig"); // D192
     _ = @import("session_test.zig");
     _ = @import("click_fixes_test.zig"); // click-through fixes, D188–D190
     _ = @import("edit_menu_ui.zig"); // D177 J2 Edit menu

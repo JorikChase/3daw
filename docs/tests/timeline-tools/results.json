@@ -1,0 +1,255 @@
+{
+ "part": "timeline-tools",
+ "date": "2026-12-28",
+ "passed": 32,
+ "total": 32,
+ "checks": [
+  {
+   "step": "rows",
+   "id": "hosted_and_lanes_have_rows",
+   "pass": true,
+   "detail": "['arrangement.track.2.row.10', 'arrangement.track.2.row.10.name', 'arrangement.track.2.row.10.on', 'arrangement.track.2.row.8', 'arrangement.track.2.row.8.name', 'arrangement.track.2.row.8.on', 'arrangement.track.2.row.9', 'arrangement.track.2.row.9.name']"
+  },
+  {
+   "step": "rows",
+   "id": "click_opens",
+   "pass": true,
+   "detail": "{'tool': 'volume', 'from': 'track', 'open': True, 'loops': True, 'depth': 1.0, 'points': [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], 'segs': 'cc', 'source': 'drawn', 'readout': '0.0 dB', 'at': 0}"
+  },
+  {
+   "step": "draw",
+   "id": "block_over_bars_2_3",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "move",
+   "id": "snaps_two_bars_on",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 8467200, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "move",
+   "id": "one_undo_step",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "copy",
+   "id": "option_drag_copies",
+   "pass": true,
+   "detail": "[{'id': 11, 'lane': 10, 'start': 2822400, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}, {'id': 12, 'lane': 10, 'start': 11289600, 'length': 5644800, 'loop': 5644800, 'offset': 0, 'on': True, 'own': False, 'shape': {'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 2, 'points': [{'x': 0, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0}}]"
+  },
+  {
+   "step": "split",
+   "id": "cmd_e",
+   "pass": true,
+   "detail": "3"
+  },
+  {
+   "step": "duplicate",
+   "id": "cmd_d",
+   "pass": true,
+   "detail": "4"
+  },
+  {
+   "step": "undo",
+   "id": "back_to_two_blocks",
+   "pass": true,
+   "detail": "2"
+  },
+  {
+   "step": "points",
+   "id": "click_adds",
+   "pass": true,
+   "detail": "['arrangement.track.2.row.10.block.11.point.0', 'arrangement.track.2.row.10.block.11.point.1', 'arrangement.track.2.row.10.block.11.point.2']"
+  },
+  {
+   "step": "points",
+   "id": "typed_-6_dB_reads_back",
+   "pass": true,
+   "detail": "{'tool': 'volume', 'from': 'track', 'open': True, 'loops': False, 'depth': 1.0, 'readout': '-6.0 dB', 'at': 4233600}"
+  },
+  {
+   "step": "sound",
+   "id": "outside_blocks_unchanged",
+   "pass": true,
+   "detail": "max difference 0.0"
+  },
+  {
+   "step": "sound",
+   "id": "inside_block_shaped",
+   "pass": true,
+   "detail": "rms difference 0.0495"
+  },
+  {
+   "step": "curve bar",
+   "id": "shows_for_the_selected_block",
+   "pass": true,
+   "detail": "['arrangement.track.2.row.10.tool.0', 'arrangement.track.2.row.10.tool.1', 'arrangement.track.2.row.10.tool.2', 'arrangement.track.2.row.10.tool.3', 'arrangement.track.2.row.10.tool.4']"
+  },
+  {
+   "step": "curve bar",
+   "id": "hover_previews_only",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "curve bar",
+   "id": "lfo",
+   "pass": true,
+   "detail": "{'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 5, 'points': [{'x': 0, 'y': 0, 'bend': 0, 'seg': 'smooth', 'tan': 0}, {'x': 0.25, 'y': 0.5, 'bend': 0, 'seg': 'smooth', 'tan': 0.8038134574890137}, {'x': 0.5, 'y': 1, 'bend': 0, 'seg': 'smooth', 'tan': 0}, {'x': 0.75, 'y': 0.5, 'bend': 0, 'seg': 'smooth', 'tan': -0.8038134574890137}, {'x': 1, 'y': 0, 'bend': 0, 'seg': 'smooth', 'tan': 0}], 'p': [0, 0, 0, 0], 'input': 0, 'src': 'lfo', 'wave': 'sine', 'sp': [0.5, 0, 0, 0]}"
+  },
+  {
+   "step": "curve bar",
+   "id": "triangle",
+   "pass": true,
+   "detail": "{'target': 'volume', 'rate': 'quarter', 'free_hz': 1, 'depth': 1, 'phase': 0, 'n': 3, 'points': [{'x': 0, 'y': 0, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 0.5, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 0, 'bend': 0, 'seg': 'curve', 'tan': 2}], 'p': [0, 0, 0, 0], 'input': 0, 'src': 'lfo', 'wave': 'triangle', 'sp': [0.5, 0, 0, 0]}"
+  },
+  {
+   "step": "curve bar",
+   "id": "slider_moves_the_peak",
+   "pass": true,
+   "detail": "{'x': 0.7594594955444336, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}"
+  },
+  {
+   "step": "curve bar",
+   "id": "one_undo_step",
+   "pass": true,
+   "detail": "{'x': 0.5, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}"
+  },
+  {
+   "step": "presets",
+   "id": "pump_is_listed",
+   "pass": true,
+   "detail": "['Drawn points', 'LFO', 'Envelope', 'Random steps', 'Preset curves and your own', 'Another random pattern', 'Steps', 'Glide', 'Phase', 'Turn into points you can edit', 'Gates', 'Sidechain pumps', 'Ramps', 'Waves', 'Stutters (time)', 'Steps', 'Your own curves', 'Keep this curve as your own', 'Pump', 'Pump hard', 'Pump soft', 'Pump half-time']"
+  },
+  {
+   "step": "presets",
+   "id": "applied",
+   "pass": true,
+   "detail": "[{'x': 0, 'y': 0, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 0.3499999940395355, 'y': 1, 'bend': -0.6000000238418579, 'seg': 'curve', 'tan': 2}, {'x': 1, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}]"
+  },
+  {
+   "step": "presets",
+   "id": "saved_as_own",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "span",
+   "id": "lfo_inside_the_span_only",
+   "pass": true,
+   "detail": "[{'x': 0, 'y': 0, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 0.3499999940395355, 'y': 1, 'bend': -0.6000000238418579, 'seg': 'curve', 'tan': 2}, {'x': 0.5, 'y': 1, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 0.5, 'y': 0, 'bend': 0, 'seg': 'curve', 'tan': 0}, {'x': 0.625, 'y': 0.5, 'bend': 0, 'seg': 'smooth', 'tan': 0.89952152967453}, {'x': 0.75, 'y': 1, 'bend': 0, 'seg': 'smooth', 'tan': 0}, {'x': 0.875, 'y': 0.5, 'bend': 0, 'seg': 'smooth', 'tan': -0.89952152967453}, {'x': 1, 'y': 0, 'bend': 0, 'seg': 'smooth', 'tan': 0}]"
+  },
+  {
+   "step": "points",
+   "id": "six_makes_all_smooth",
+   "pass": true,
+   "detail": "[{'x': 0, 'y': 0.20000000298023224, 'bend': 0, 'seg': 'curve', 'tan': 2}, {'x': 0.125, 'y': 0.800000011920929, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 0.25, 'y': 0.20000000298023224, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 0.375, 'y': 0.800000011920929, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 0.5, 'y': 0.20000000298023224, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 0.625, 'y': 0.800000011920929, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 0.75, 'y': 0.20000000298023224, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 0.875, 'y': 0.800000011920929, 'bend': 0, 'seg': 'smooth', 'tan': 2}, {'x': 1, 'y': 0.20000000298023224, 'bend': 0, 'seg': 'smooth', 'tan': 2}]"
+  },
+  {
+   "step": "copy",
+   "id": "to_the_pitch_tool",
+   "pass": true,
+   "detail": "9"
+  },
+  {
+   "step": "mcp",
+   "id": "curve_edit",
+   "pass": true,
+   "detail": "9"
+  },
+  {
+   "step": "over",
+   "id": "click_on_the_audio_adds_a_point",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "many",
+   "id": "six_or_more_rows",
+   "pass": true,
+   "detail": "7"
+  },
+  {
+   "step": "fold",
+   "id": "shift_o_hides_rows",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "clips",
+   "id": "blocks_count_from_the_clip",
+   "pass": true,
+   "detail": "[[661.0, 554.0, 80.0, 14.0]]"
+  },
+  {
+   "step": "clips",
+   "id": "one_row_for_both",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-ribbons.png",
+  "02-block-drawn.png",
+  "03-block-copied.png",
+  "04-split-and-duplicate.png",
+  "05-typed-value.png",
+  "06-blocks-off.png",
+  "07-curve-bar.png",
+  "08-curve-lfo-hover.png",
+  "09-curve-lfo.png",
+  "10-curve-envelope.png",
+  "11-curve-random.png",
+  "12-curve-presets.png",
+  "13-curve-saved.png",
+  "14-curve-span.png",
+  "15-curve-span-lfo.png",
+  "16-curve-spline.png",
+  "17-curve-hold.png",
+  "18-curve-tangent.png",
+  "19-curve-pasted-pitch.png",
+  "20-over-audio.png",
+  "21-over-audio-edited.png",
+  "22-many-rows.png",
+  "23-rows-hidden.png",
+  "24-one-line.png",
+  "25-clip-tools.png",
+  "26-small-track.png",
+  "27-look-3die-amber.png",
+  "28-look-3die.png",
+  "29-look-3die-mono.png",
+  "30-look-3die-paper.png",
+  "31-look-3die-specimen.png",
+  "32-look-3die-phosphor.png",
+  "33-look-alien-studio.png",
+  "34-look-alien-studio-abyss.png",
+  "35-look-alien-studio-daylight.png",
+  "36-look-arcade.png",
+  "37-look-classic.png",
+  "38-look-console.png",
+  "39-look-field.png",
+  "40-look-minimal.png",
+  "41-look-nocturne.png",
+  "42-look-soft-console.png",
+  "43-look-soft-console-light.png",
+  "44-look-studio-dark.png",
+  "45-look-studio-light.png",
+  "46-look-terminal.png",
+  "47-look-warm-paper.png"
+ ],
+ "data": {
+  "points_per_bar": 80.0,
+  "wall_seconds": 39.0
+ }
+}

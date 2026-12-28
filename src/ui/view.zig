@@ -19,6 +19,7 @@ const palette = @import("palette.zig");
 pub const panels = @import("layout/panels.zig");
 const automation = @import("automation_ui.zig");
 const takes = @import("takes_ui.zig");
+pub const rows = @import("rows_ui.zig"); // D192
 const mixer = @import("mixer_ui.zig");
 pub const pui = @import("params_ui.zig");
 pub const presence = @import("presence_ui.zig");
@@ -179,6 +180,8 @@ pub const Target = union(enum) {
     shaper_add: Id, // device: open/close the module menu
     shaper_add_kind: struct { device: Id, kind: core.project.ShapeTarget },
     shaper_module_remove: Id, // hosted module lane
+    /// D192: tool rows under a track (rows_ui.zig).
+    row: rows.Hit,
     // ---- D63
     shaper_preset_menu: Id, // module: open/close the preset curves menu
     shaper_preset_cat: Id, // module: next preset category
@@ -893,6 +896,7 @@ fn modeBadge(m: core.ViewMode) []const u8 {
 
 const Drag = union(enum) {
     none,
+    row: rows.Drag, // D192
     comp: struct { playlist: Id, track: Id, t0: Tick, t1: Tick }, // takes_ui
     tempo: struct { x0: f32 = 0, y0: f32, bpm0: f64, last: f64 },
     gain: struct { track: Id, x0: f32, y0: f32 = 0, db0: f32, w: f32 },
@@ -1114,6 +1118,8 @@ pub const View = struct {
     param_info: ?T.ParamInfo = null,
     /// Tracks showing their automation lanes + modulator strip (UI state, not in the project).
     auto_open: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    /// D192: tool rows (open row, selection, folded tracks).
+    rows: rows.State = .{},
     /// M4: folded group tracks (view state, per person).
     folded: std.AutoHashMapUnmanaged(Id, void) = .empty,
     /// Content-space row tops when some track is open (else rows are uniform).
@@ -1324,6 +1330,7 @@ pub const View = struct {
         v.lk.deinit();
         v.panels.deinit();
         v.auto_open.deinit(v.gpa);
+        v.rows.deinit(v.gpa);
         v.folded.deinit(v.gpa);
         v.row_top.deinit(v.gpa);
         v.lh.deinit(v.gpa);
@@ -1388,6 +1395,7 @@ pub const View = struct {
     /// sizes the user chose (header width, bottom height, zoom) stay.
     pub fn forgetProject(v: *View) void {
         v.auto_open.clearRetainingCapacity();
+        v.rows.forget();
         v.folded.clearRetainingCapacity();
         v.track_hs.clearRetainingCapacity();
         v.dev_w.clearRetainingCapacity();
@@ -1785,6 +1793,7 @@ pub const View = struct {
         v.mod_vals.clearRetainingCapacity();
         v.mod_vals.appendSlice(v.gpa, status.mod_values) catch {};
         v.status.mod_values = v.mod_vals.items;
+        rows.sync(v, p);
         automation.computeRows(v, p);
         trackorg.tick(v, L, p); // D121: auto-scroll while a track drag rests near an edge
         aero.syncLook(v); // D78: a workspace may bring its own look
@@ -1846,6 +1855,7 @@ pub const View = struct {
         av.sync(v); // an event may have changed the area tree or the bottom area's editor
         const L2 = v.layout(); // M4: an event may have switched the bottom area's editor (size)
         v.clampScroll(L2, p);
+        rows.holdDraft(v, p);
         v.emit(L2, p);
         return v.requests.items;
     }
@@ -1879,6 +1889,7 @@ pub const View = struct {
                     if (e.key == .v) return; // its text comes next
                     values.cancel(v);
                 }
+                if (rows.typing(v)) return rows.typeKey(v, p, e.key); // D192 a point's value
                 if (live_ui.editing(v)) return live_ui.key(v, e.key); // D117 locator name
                 if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").keyDown(v, e.key); // D117 browser search
                 if ((e.key == .delete or e.key == .backspace) and !e.mods.cmd and live_ui.deleteSelected(v, p)) return; // D117 selected locator
@@ -1906,6 +1917,7 @@ pub const View = struct {
                 if (v.pal.open) return palette.text(v, e.text);
                 if (v.arr.rename != null) return arrsel.renameText(v, e.text);
                 if (values.textInput(v, p, e.text)) return; // D193: typing or pasting a value
+                if (rows.typing(v)) return rows.typeText(v, e.text);
                 if (live_ui.editing(v)) return live_ui.text(v, e.text);
                 if (@import("live_browser_ui.zig").typing(v)) return @import("live_browser_ui.zig").text(v, e.text);
                 if (v.rack_rename != null) return @import("inst_ui.zig").renameText(v, e.text);
@@ -2098,6 +2110,7 @@ pub const View = struct {
         };
         if (v.right_down and !mods.ctrl and ctx_menu.openAt(v, target, x, y, true)) return;
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
+        if (rows.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D192
         if (!v.right_down and clicks < 2 and stretch_ui.pointerDown(v, L, p, target, x, mods)) return; // D118
         if (edit_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // R20
         if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
@@ -2324,6 +2337,7 @@ pub const View = struct {
             .palette_orb => |d| if (d.pick) |i| palette.run(v, i),
             .pr_box, .pr_dup => piano.pointerUp(v, L, p),
             .comp => takes.pointerUp(v),
+            .row => rows.pointerUp(v, L, p, x, mods),
             .ruler_zoom => zoom.rulerUp(v, L, mods),
             .divider => areas.pointerUp(v),
             .area_corner, .float_move, .area_split, .area_tear => av.pointerUp(v, x, y),
@@ -2382,6 +2396,7 @@ pub const View = struct {
             .none => {},
             .gswitch => |*d| d.move(x, v.anim.t),
             .comp => takes.pointerDrag(v, L, x, mods),
+            .row => rows.pointerDrag(v, L, p, x, y, mods),
             .tempo => |*d| {
                 const step: f64 = if (mods.shift) 0.05 else 0.5;
                 const bpm = std.math.clamp(@round((d.bpm0 + @as(f64, v.valueDelta(d.x0, d.y0, x, y)) * step) * 100) / 100, 20, 999);
@@ -2599,6 +2614,7 @@ pub const View = struct {
             .f => if (!mods.shift and live_br.focusSearch(v)) return, // Live: ⌘F searches the browser
             else => {},
         };
+        if (rows.keyDown(v, p, key, mods)) return; // D192 the open tool row
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
         if (arrsel.browserKey(v, key, mods)) return; // the focused browser: ↑↓ highlight, ←→ folders
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
@@ -3155,12 +3171,13 @@ pub const View = struct {
         @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
         piano.emitArrangeClips(v, e, L, p, tr, i);
         if (tr.freeze.media != 0) emitFrozen(v, e, L, p, tr, lane);
-        shaper.emitTrackLanes(v, e, L, p, tr, i, row);
+        if (v.rows.all_hidden) shaper.emitTrackLanes(v, e, L, p, tr, i, row) else if (rows.shown(v, tr)) rows.emitOver(v, e, L, p, tr, row);
         if (L.hdr_right) live_hdr.emitHeaderRight(v, e, L, p, tr, i, row, sel_t) else { // D117
             v.emitHeader(e, L, tr, i, row, sel_t);
             mixer.emitHeader(v, e, L, p, tr, row);
             live_hdr.emitIo(v, e, p, tr, row, L.headers, L.headers.w);
         }
+        rows.emitTrack(v, e, L, p, tr, i);
         automation.emitTrack(v, e, L, p, tr, i, row);
         @import("takes_ui.zig").emitTrack(v, e, L, p, tr, i, row);
     }
@@ -3335,7 +3352,7 @@ pub const View = struct {
         }
         if (wm) |w| warp_ui.emit(v, e, L, c, w.m[0..w.n], w.tau0, r, body);
         shaper.emitFades(v, e, L, p, c, r, body);
-        shaper.emitClipLanes(v, e, L, p, tr, c, body);
+        if (v.rows.all_hidden) shaper.emitClipLanes(v, e, L, p, tr, c, body);
         takes.emitBadge(v, e, p, c.id, r, lc);
     }
 
@@ -3706,8 +3723,9 @@ pub const View = struct {
         }
         for (p.tracks.items, 0..) |*tr, i| {
             var tb: [64]u8 = undefined;
-            try shaper.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
+            if (v.rows.all_hidden) try shaper.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
             try automation.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
+            try rows.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
         }
         const add = v.addRow(L, p.tracks.items.len);
         try put(w, &first, filter, .{ .id = "arrangement.add_track", .parent = "arrangement", .role = "button", .name = "Add track", .rect = add, .visible = vis(add, live_hdr.scrollL(v, L).headers), .actions = "[\"click\"]" });

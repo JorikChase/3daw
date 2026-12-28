@@ -606,6 +606,7 @@ test "shaper lane: add (Cmd+Shift+L), activate, add/move/bend/delete points, chi
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 2);
     defer f.deinit();
+    f.v.rows.all_hidden = true; // D192: the editor over the clips shows when the rows are folded away
     gpa.free(try f.frame(.{}));
     const tr = f.p.tracks.items[0].id;
     try f.click(.{ .track_header = tr }, .{});
@@ -669,6 +670,7 @@ test "clip-pinned lane draws over its clip and edits through the same editor" {
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 1);
     defer f.deinit();
+    f.v.rows.all_hidden = true; // D192: the editor over the clips shows when the rows are folded away
     gpa.free(try f.frame(.{}));
     const clip = f.p.tracks.items[0].clips.items[1].id;
     try f.click(.{ .clip = clip }, .{});
@@ -2872,6 +2874,7 @@ test "D62 arrangement: track lanes take every module kind; hosted modules stay o
     const gpa = testing.allocator;
     var f = try Fixture.init(gpa, 1);
     defer f.deinit();
+    f.v.rows.all_hidden = true; // D192: the editor over the clips shows when the rows are folded away
     const tr = f.p.tracks.items[0].id;
     const sh = (try f.p.apply(gpa, .{ .add_device = .{ .track = tr, .kind = .shaper } })).created;
     const hosted = (try f.p.apply(gpa, .{ .add_shaper_module = .{ .device = sh, .target = .pitch } })).created;

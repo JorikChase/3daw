@@ -103,7 +103,14 @@ fn randShape(r: std.Random) P.Shape {
     var x: f32 = 0;
     for (0..s.n) |i| {
         s.points[i] = .{ .x = x, .y = r.float(f32), .bend = r.float(f32) * 2 - 1 };
+        if (r.uintLessThan(u8, 3) == 0) s.points[i].seg = r.enumValue(P.curves.Seg);
+        if (r.uintLessThan(u8, 5) == 0) s.points[i].tan = r.float(f32) * 2 - 1;
         x = @min(1, x + r.float(f32) * 0.3);
+    }
+    if (r.uintLessThan(u8, 4) == 0) {
+        s.src = r.enumValue(P.curves.Source);
+        s.wave = r.enumValue(P.curves.Wave);
+        for (&s.sp) |*v| v.* = r.float(f32) * 10;
     }
     return s;
 }
@@ -472,6 +479,30 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .move_gain_point => .{ .move_gain_point = .{ .point = anyOf(r, p, "gain_points"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .db = r.float(f32) * 60 - 40 } },
         .remove_gain_point => .{ .remove_gain_point = .{ .point = anyOf(r, p, "gain_points") } },
         .clear_gain_points => .{ .clear_gain_points = .{ .clip = anyOf(r, p, "clips") } },
+        // ---- D192 tool blocks
+        .add_block => .{ .add_block = .{ .lane = switch (r.uintLessThan(u8, 6)) {
+            0 => kindDevice(p, .shaper) orelse anyOf(r, p, "lanes"),
+            1 => anyOf(r, p, "auto_lanes"),
+            else => anyOf(r, p, "lanes"),
+        }, .start = r.intRangeAtMost(i64, -1, 32) * 352_800, .length = r.intRangeAtMost(i64, 1, 16) * 352_800, .loop = r.intRangeAtMost(i64, 0, 4) * 352_800, .offset = r.intRangeAtMost(i64, 0, 2) * 176_400, .shape = if (r.boolean()) randShape(r) else null } },
+        .set_block => .{ .set_block = .{ .block = anyOf(r, p, "blocks"), .start = r.intRangeAtMost(i64, 0, 32) * 352_800, .length = r.intRangeAtMost(i64, 1, 16) * 352_800, .loop = r.intRangeAtMost(i64, 1, 8) * 176_400, .lane = if (r.uintLessThan(u8, 3) == 0) anyOf(r, p, "lanes") else P.none } },
+        .set_block_shape => .{ .set_block_shape = .{ .block = anyOf(r, p, "blocks"), .shape = randShape(r), .own = if (r.boolean()) r.boolean() else null } },
+        .set_block_on => .{ .set_block_on = .{ .block = anyOf(r, p, "blocks"), .on = r.boolean() } },
+        .split_block => blk: {
+            const id = anyOf(r, p, "blocks");
+            break :blk .{ .split_block = .{ .block = id, .tick = if (P.blocks.get(p, id)) |b| b.start + @divTrunc(b.length, 2) else 0 } };
+        },
+        .duplicate_block => .{ .duplicate_block = .{ .block = anyOf(r, p, "blocks"), .start = r.intRangeAtMost(i64, 0, 32) * 352_800 } },
+        .remove_block => .{ .remove_block = .{ .block = anyOf(r, p, "blocks") } },
+        .loop_blocks => .{ .loop_blocks = .{ .lane = if (pick(r, P.Block, blk: {
+            for (p.tracks.items) |t| if (t.blocks.items.len > 0) break :blk t.blocks.items;
+            break :blk &.{};
+        })) |b| b.lane else P.none } },
+        .blocks_range => blk: {
+            const st = r.intRangeAtMost(i64, 0, 32) * 176_400;
+            break :blk .{ .blocks_range = .{ .track = anyTrack(r, p), .start = st, .end = st + r.intRangeAtMost(i64, 1, 16) * 176_400, .op = r.enumValue(P.blocks.RangeOp), .delta = r.intRangeAtMost(i64, -8, 8) * 176_400, .to = if (r.boolean()) anyTrack(r, p) else P.none } };
+        },
+        .edit_curve => .{ .edit_curve = .{ .target = if (r.boolean()) anyOf(r, p, "blocks") else anyOf(r, p, "lanes"), .op = r.enumValue(P.curves.CurveOp), .from = r.float(f32) * 0.5, .to = 0.5 + r.float(f32) * 0.5, .dx = r.float(f32) - 0.5, .dy = r.float(f32) - 0.5, .sx = 0.2 + r.float(f32), .sy = r.float(f32) * 2 - 1, .seg = r.enumValue(P.curves.Seg), .bend = r.float(f32) * 2 - 1, .preset = r.uintLessThan(u16, 30) } },
         .add_transient => .{ .add_transient = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -1, 40) * 4000, .on = r.boolean() } },
         .move_transient => .{ .move_transient = .{ .mark = anyOf(r, p, "transients"), .frame = r.intRangeAtMost(i64, -1, 40) * 4000 } },
         .remove_transient => .{ .remove_transient = .{ .mark = anyOf(r, p, "transients") } },

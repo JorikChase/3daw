@@ -29,6 +29,7 @@ pub const Kind = enum { none, button, value, grab, resize_ew, resize_ns };
 /// What a target does under the pointer.
 pub fn kind(t: Target) Kind {
     return switch (t) {
+        .row => |h| vw.rows.kind(h),
         .station => |h| if (vw.station.isPlain(h.code)) .none else .button,
         .rv_set, .play, .stop, .record, .loop_toggle, .punch_in_toggle, .punch_out_toggle, .tap_tempo, .capture_midi, .auto_record, .add_track, .add_midi_track, .add_return, .mute, .solo, .arm, .fold, .add_eq, .eq_bypass, .eq_band_toggle, .device_tab, .add_shaper, .plugin_sandbox, .plugin_editor, .save_panel, .auto_toggle, .add_mod, .mod_card, .mod_on, .mod_remove, .mod_source, .auto_lane_on, .auto_lane_remove, .shape_select, .shape_toggle, .shape_chip_target, .shape_chip_rate, .clip_warp, .clip_warp_mode, .clip_transpose, .clip_beats, .clip_gain_step, .clip_loop, .clip_loop_step, .fx_key, .palette_item, .palette_orb, .palette_chip, .collab_button, .settings_button, .layouts_button, .help_button, .file_button, .edit_button, .guide_btn, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close, .peer, .area_editor, .pr_tool, .pr_root, .pr_mode, .pr_chord, .pr_ghosts, .pr_others, .track_header, .auto_lane, .shaper_add, .shaper_add_kind, .shaper_module_remove, .shaper_preset_menu, .shaper_preset_cat, .shaper_preset, .shaper_input, .eq_cfg, .eq_menu => .button,
         .gain, .pan, .width, .send, .tempo, .position, .plugin_param, .panel_param, .panel_xy, .fx_param, .rv_knob, .shape_depth, .shape_phase, .mod_macro, .piano_vel, .shaper_param, .eq_ctl => .value,
@@ -78,6 +79,7 @@ pub fn cursor(v: *const View) T.Cursor {
         .divider => |d| if (d.which == .headers) .resize_ew else .resize_ns,
         .dev_resize, .trim_l, .trim_r, .midi_trim_l, .midi_trim_r, .pr_resize, .fade => .resize_ew,
         .track_resize => .resize_ns,
+        .row => vw.rows.dragCursor(v),
         .stretch => .stretch,
         .sel_drag => if (!v.sd.moved) .closed_hand else if (v.sd.copy) .copy else .closed_hand,
         .sess_clip => |d| if (d.dragging and d.copy) .copy else .pointing_hand,
@@ -285,6 +287,7 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .help_button, .guide_btn, .guide_card => @import("guide_ui.zig").treeId(t, buf),
         .ae_button, .ae_shape, .ae_stretch, .ae_pick => vw.autoedit.treeId(v, t, buf),
         .sess_slot, .sess_launch, .sess_stop, .sess_scene, .sess_ctl => vw.session_ui.treeId(v, t, buf),
+        .row => |h| vw.rows.treeId(v, h, buf),
         .takes_toggle, .take_lane, .take_btn, .link_badge => @import("takes_ui.zig").treeId(v, t, buf),
         .mix_xfade => |a| F(buf, "mixer.track.{d}.xfade_{s}", .{ a.track, @tagName(a.side) }) catch "",
         .mix_crossfader => "mixer.main.crossfader",

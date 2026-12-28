@@ -177,6 +177,10 @@ pub const ShaperRef = struct {
     origin: f64 = 0,
     /// D63: where the curve comes from when `shape.input` is set (resolved once per compile).
     input: CurveInput = .none,
+    /// D192: the lane plays placed blocks (null: its curve loops over the whole song).
+    placed: ?*const dsp.shaper.placed.Lane = null,
+    /// Song sample the blocks' positions count from (clip lanes: the clip's first sample).
+    placed_origin: i64 = 0,
 };
 
 /// D63 curve input of a shaper: another shape on its own clock (a lane / module / LFO), or an
@@ -185,11 +189,14 @@ pub const CurveInput = union(enum) {
     none,
     shape: struct { shape: core.project.Shape, origin: f64 },
     points: []const automation.Point,
+    /// D192: a lane with blocks; between them it reads the tool's rest value.
+    placed: struct { lane: *const dsp.shaper.placed.Lane, origin: f64, phase: f32, rest: f32 },
 
     /// The input's value 0..1 at song sample `x`.
     pub fn at(ci: *const CurveInput, x: f64, bpm: f64, sr: f64, bpb: u8) f32 {
         return switch (ci.*) {
             .none => 0,
+            .placed => |pl| pl.lane.valueAt(x - pl.origin, pl.phase, pl.rest),
             .shape => |sh| blk: {
                 const cyc = dsp.shaper.cycleLengthSig(&sh.shape, bpm, sr, bpb);
                 break :blk @floatCast(dsp.shaper.evalShape64(&sh.shape, if (cyc > 0) (x - sh.origin) / cyc else 0));
@@ -210,6 +217,7 @@ fn resolveInput(a: std.mem.Allocator, p: *const core.Project, id: core.Id, bpm: 
         if (l.clip != core.project.none) if (p.findClip(l.clip)) |cl| {
             origin = @round(core.time.tickToSample(p.tracks.items[cl.track].clips.items[cl.clip].start, bpm, sr));
         };
+        if (try compileBlocks(a, p, id, bpm, sr)) |pl| return .{ .placed = .{ .lane = pl.lane, .origin = @floatFromInt(pl.origin), .phase = l.shape.phase, .rest = core.project.restY(l.shape.target) } };
         return .{ .shape = .{ .shape = l.shape, .origin = origin } };
     }
     if (p.findModulator(id)) |loc| {
@@ -222,6 +230,59 @@ fn resolveInput(a: std.mem.Allocator, p: *const core.Project, id: core.Id, bpm: 
         return if (pts.len == 0) .none else .{ .points = pts };
     }
     return .none; // a removed source: the shape's own curve
+}
+
+const Placed = struct { lane: *const dsp.shaper.placed.Lane, origin: i64, longest: f64 };
+
+/// D192: the blocks of lane (or shaper device) `id` in samples, sorted; where two overlap (only
+/// after concurrent edits) the later start wins, then the newer block. null = it has none.
+fn compileBlocks(a: std.mem.Allocator, p: *const core.Project, id: core.Id, bpm: f64, sr: f64) !?Placed {
+    const o = core.blocks.ownerOf(p, id) orelse return null;
+    const t = &p.tracks.items[o.track];
+    if (!core.blocks.hasAny(t, id)) return null;
+    const params: [core.project.module_params]f32 = if (p.findLane(id)) |l| t.lanes.items[l.lane].shape.p else if (p.findDevice(id)) |l| t.devices.items[l.device].shape.p else @splat(0);
+    const list = try core.blocks.of(a, t, id);
+    var base: core.Tick = 0;
+    if (o.clip != core.project.none) if (p.findClip(o.clip)) |l| {
+        base = p.tracks.items[l.track].clips.items[l.clip].start;
+    };
+    const tick_s = core.time.tickToSample(1, bpm, sr);
+    const origin = clipEdge(core.time.tickToSample(base, bpm, sr), tick_s);
+    const Seg = dsp.shaper.placed.Seg;
+    const Item = struct { seg: Seg, on: bool };
+    var out: std.ArrayList(Item) = .empty;
+    var rest: std.ArrayList(Item) = .empty;
+    var longest: f64 = 0;
+    for (list) |*b| {
+        const s = clipEdge(core.time.tickToSample(base + b.start, bpm, sr), tick_s) - origin;
+        const e = clipEdge(core.time.tickToSample(base + b.end(), bpm, sr), tick_s) - origin;
+        if (e <= s) continue;
+        const w = @max(1, core.time.tickToSample(b.loop, bpm, sr));
+        longest = @max(longest, w);
+        rest.clearRetainingCapacity();
+        while (out.items.len > 0 and out.items[out.items.len - 1].seg.b > s) {
+            const top = out.pop().?;
+            if (top.seg.b > e) {
+                var right = top;
+                right.seg.a = @max(e, top.seg.a);
+                try rest.append(a, right);
+            }
+            if (top.seg.a < s) {
+                var left = top;
+                left.seg.b = s;
+                try out.append(a, left);
+                break;
+            }
+        }
+        try out.append(a, .{ .on = b.on, .seg = .{ .a = s, .b = e, .org = @floatFromInt(clipEdge(core.time.tickToSample(base + b.start - b.offset, bpm, sr), tick_s) - origin), .w = w, .own = b.own, .shape = b.shape } });
+        while (rest.pop()) |x| try out.append(a, x);
+    }
+    var segs: std.ArrayList(Seg) = .empty;
+    for (out.items) |x| if (x.on) try segs.append(a, x.seg);
+    dsp.shaper.placed.joinUp(segs.items, &params);
+    const lane = try a.create(dsp.shaper.placed.Lane);
+    lane.* = .{ .segs = segs.items, .hash = dsp.shaper.placed.hashOf(segs.items) };
+    return .{ .lane = lane, .origin = origin, .longest = longest / sr };
 }
 
 /// Device chain order: EQs (index into `Track.eqs`), shaper devices (`Track.shapers`) and
@@ -1148,11 +1209,16 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         p: *const core.Project,
         fn ref(c: @This(), id: core.Id, shape: core.project.Shape, bypass: bool) !ShaperRef {
             try c.boxes.ensureUnusedCapacity(c.a, 1);
-            const b = try c.pool.get(c.gpa, id, ringSeconds(&shape, c.bpm, c.bpb), c.sr);
+            const pl = try compileBlocks(c.a, c.p, id, c.bpm, c.sr);
+            var secs = ringSeconds(&shape, c.bpm, c.bpb);
+            if (pl) |x| if (shape.target == .time) {
+                secs = @max(secs, @min(64, std.math.ceilPowerOfTwoAssert(u64, @intFromFloat(@ceil(@min(x.longest, 60) + 0.1)))));
+            };
+            const b = try c.pool.get(c.gpa, id, secs, c.sr);
             b.refs += 1;
             c.boxes.appendAssumeCapacity(b);
             c.g.boxes = c.boxes.items;
-            return .{ .box = b, .shape = shape, .bypass = bypass, .input = try resolveInput(c.a, c.p, shape.input, c.bpm, c.sr) };
+            return .{ .box = b, .shape = shape, .bypass = bypass, .input = try resolveInput(c.a, c.p, shape.input, c.bpm, c.sr), .placed = if (pl) |x| x.lane else null, .placed_origin = if (pl) |x| x.origin else 0 };
         }
     };
     const sc: Ctx = .{ .gpa = gpa, .a = a, .g = g, .boxes = &boxes, .pool = &slots.shapers, .sr = sample_rate, .bpm = p.tempo_bpm, .bpb = p.beats_per_bar, .p = p };

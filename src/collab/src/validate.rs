@@ -46,7 +46,7 @@ pub enum Rule {
 }
 
 /// Order lists every build since the first release knows (`order:<sub>:<track id>`).
-pub const BASE_LISTS: [&str; 16] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients"];
+pub const BASE_LISTS: [&str; 17] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients", "blocks"];
 
 #[derive(Default, Clone)]
 pub struct Rules {

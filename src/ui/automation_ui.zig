@@ -57,7 +57,8 @@ pub fn computeRows(v: *View, p: *const core.Project) void {
         v.lh.docking = false;
         v.lh.dock_off.clearRetainingCapacity();
     }
-    if (!docking and v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0 and !takes.anyShown(p)) return; // uniform rows: trackRow's fast path
+    const tools = vw.rows.computeHeights(v, p); // D192
+    if (!docking and !tools and v.auto_open.count() == 0 and v.folded.count() == 0 and v.track_hs.count() == 0 and !takes.anyShown(p)) return; // uniform rows: trackRow's fast path
     var y: f32 = 0;
     v.row_top.ensureTotalCapacity(v.gpa, p.tracks.items.len + 1) catch return;
     v.row_h.ensureTotalCapacity(v.gpa, p.tracks.items.len) catch {
@@ -69,7 +70,7 @@ pub fn computeRows(v: *View, p: *const core.Project) void {
         v.row_top.appendAssumeCapacity(y);
         const h = v.trackH(tr.id); // M5: per-track height (drag the bottom edge)
         v.row_h.appendAssumeCapacity(h);
-        const block = if (@import("mixer_ui.zig").hidden(v, p, i)) 0 else h + extraHeight(v, tr) + takes.extraHeight(tr); // M4: inside a folded group
+        const block = if (@import("mixer_ui.zig").hidden(v, p, i)) 0 else h + vw.rows.extraHeight(v, i) + extraHeight(v, tr) + takes.extraHeight(tr); // M4: inside a folded group
         if (i < full.len) full[i] = block;
         if (docking and live.isDockRole(tr.role) and i < full.len) continue; // drawn in the dock
         y += block;
@@ -93,7 +94,7 @@ fn open(v: *View, p: *const core.Project, track: Id) void {
 
 fn stripRect(v: *const View, L: Layout, i: usize) Rect {
     const row = v.trackRow(L, i);
-    return .{ .x = L.arr.x, .y = row.y + row.h, .w = L.arr.w, .h = strip_h };
+    return .{ .x = L.arr.x, .y = row.y + row.h + vw.rows.extraHeight(v, i), .w = L.arr.w, .h = strip_h };
 }
 
 fn laneRow(v: *const View, L: Layout, i: usize, k: usize) Rect {

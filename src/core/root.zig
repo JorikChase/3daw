@@ -37,6 +37,9 @@ pub const Modulator = project.Modulator;
 pub const Route = project.Route;
 pub const MidiClip = project.MidiClip;
 pub const Note = project.Note;
+pub const Block = project.Block;
+pub const blocks = project.blocks;
+pub const curves = project.curves;
 pub const TrackKind = project.TrackKind;
 
 test {
@@ -48,6 +51,7 @@ test {
     _ = station.waves;
     _ = project.auto_takes;
     _ = project.session;
+    _ = project.blocks;
     _ = arrange;
     _ = tracks;
     _ = render_opts;
