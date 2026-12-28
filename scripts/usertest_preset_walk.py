@@ -76,15 +76,18 @@ class Walk:
     def production(self):
         n0 = len(self.P()["tracks"])
         if self.mouse:
-            x, y = self.mid("arrangement.add_midi_track")
-            self.S.call("ui_click", x=x, y=y)
+            b = self.T()[f"arrangement.track.{self.track('Kick')['id']}.header"]["bounds"]
+            self.S.call("ui_right_click", x=b[0] + 40, y=b[1] + 10)
             time.sleep(0.3)
+            self.shot("track-menu")
+            self.click(self.find("ctx_menu.item", "Add MIDI track"))
         else:
             self.key("t", cmd=True, shift=True)
         p = self.P()
         self.ok("add MIDI track", len(p["tracks"]) == n0 + 1)
         new = next(t for t in p["tracks"] if t["name"].startswith("MIDI"))
         tid = new["id"]
+        self.ok("it is selected", self.selected() == [tid], self.selected())
         self.shot("new-track")
         # an instrument from the browser
         if self.mouse:
@@ -132,8 +135,11 @@ class Walk:
             for _ in range(12):
                 if tid in self.selected():
                     break
-                self.key("down", 0.1)
-        self.ok("select a track", tid in self.selected(), self.selected())
+                self.key("down", 0.15)
+        self.ok("select a track", self.selected() == [tid], self.selected())
+        self.key("s")
+        self.ok("S solos the chosen track", self.track("Bass").get("solo") and not self.track("Keys").get("solo"))
+        self.key("s")
         if self.mouse:
             self.click("device_panel.add_eq")
         else:
@@ -149,19 +155,22 @@ class Walk:
             g0 = self.track("Bass")["gain_db"]
             f = self.find(f"mixer.track.{tid}.fader") or self.find(f"mixer.track.{tid}.gain") or self.find(f"arrangement.track.{tid}.header.gain")
             x, y = self.mid(f)
-            self.drag((x, y), (x, y + 25) if "header" in f else (x - 12, y + 12))
+            self.drag((x, y), (x, y + 25))
             self.ok("turn it down", self.track("Bass")["gain_db"] < g0, f"{f}: {g0} -> {self.track('Bass')['gain_db']}")
-        m = self.T().get(f"arrangement.track.{tid}.header.solo")
-        if self.mouse and m:
-            self.click(f"arrangement.track.{tid}.header.solo")
-            self.ok("solo", self.track("Bass").get("solo"))
-            self.click(f"arrangement.track.{tid}.header.solo")
+            self.click(f"mixer.track.{tid}.mute")
+            self.ok("mute", self.track("Bass").get("mute"))
+            self.click(f"mixer.track.{tid}.mute")
+            x, y = self.mid(f"mixer.track.{tid}.pan")
+            self.drag((x, y), (x + 15, y))
+            self.ok("pan", self.track("Bass")["pan"] > 0, self.track("Bass")["pan"])
+            self.S.call("ui_double_click", id=f"mixer.track.{tid}.pan")
+            time.sleep(0.3)
+            self.ok("double-click centres it", self.track("Bass")["pan"] == 0, self.track("Bass")["pan"])
         self.shot("done")
 
     def selected(self):
-        s = self.S.call("status_get")
-        v = (self.T().get("arrangement.selection") or {}).get("value") or {}
-        return v.get("tracks") or v.get("track_ids") or [s.get("selected_track") or v.get("track")]
+        return [int(k.split(".")[2]) for k, n in self.T().items()
+                if k.startswith("arrangement.track.") and k.count(".") == 2 and (n.get("selected") or (n.get("states") or {}).get("selected"))]
 
     def mastering(self):
         main = next(t for t in self.P()["tracks"] if t.get("role") == "main")
@@ -201,19 +210,34 @@ class Walk:
         self.key("t", 0.6, cmd=True, alt=True)
         self.ok("the big editor opens the Synth Station", self.find("station_rack") is not None or self.find("station.") is not None)
         self.shot("station")
+        ids = [k for k, n in self.T().items() if k.startswith("station.") and n.get("role") in ("knob", "slider") and (n.get("states") or {}).get("visible")]
+        self.ok("its knobs are there", ids, len(ids))
+        if ids:
+            nid = next((k for k in ids if "cutoff" in k or "Cutoff" in str(self.T()[k].get("name"))), ids[0])
+            self.S.call("ui_hover", id=nid)
+            v0 = str(self.T()[nid].get("value"))
+            if self.mouse:
+                x, y = self.mid(nid)
+                self.drag((x, y), (x, y + 40))
+            else:
+                self.key("enter")
+                self.type("900 Hz")
+                self.key("enter")
+            self.ok("a knob turns", str(self.T()[nid].get("value")) != v0, f"{nid}: {v0} -> {self.T()[nid].get('value')}")
+            self.shot("station-knob")
         self.key("t", 0.4, cmd=True, alt=True)
 
     def recording(self):
-        tid = self.track("Vox")["id"]
+        tid = self.track("Kick")["id"]
         if self.mouse:
             self.click(f"arrangement.track.{tid}.header.arm")
         else:
             select_track(self.S.m, tid)
             self.key("c")
-        self.ok("arm", self.track("Vox").get("arm"), self.track("Vox").get("arm"))
+        self.ok("arm", self.track("Kick").get("arm"), self.track("Kick").get("arm"))
         if self.mouse:
             self.click(f"arrangement.track.{tid}.header.monitor.in")
-            self.ok("monitor In", str(self.track("Vox").get("monitor")).lower() in ("in", "0"), self.track("Vox").get("monitor"))
+            self.ok("monitor In", str(self.track("Kick").get("monitor")).lower() in ("in", "0"), self.track("Kick").get("monitor"))
             self.click(f"arrangement.track.{tid}.header.monitor.auto")
             self.click(f"arrangement.track.{tid}.header.input_type")
             self.ok("the input menu opens", self.find("ctx_menu.item") is not None)
@@ -224,7 +248,7 @@ class Walk:
             self.click(f"arrangement.track.{tid}.header.arm")
         else:
             self.key("c")
-        self.ok("disarm", not self.track("Vox").get("arm"))
+        self.ok("disarm", not self.track("Kick").get("arm"))
 
     def editing(self):
         tr = self.track("Kick")
@@ -246,10 +270,25 @@ class Walk:
         self.ok("split", len(self.track("Kick")["clips"]) == n0 + 1, f"{n0} -> {len(self.track('Kick')['clips'])}")
         self.key("z", cmd=True)
         self.ok("undo", len(self.track("Kick")["clips"]) == n0)
-        # a tool row under the track
-        S = self.S
-        lanes = S.call("shaper_lane_add", track=tr["id"], kind="volume") if self.mouse and "shaper_lane_add" in getattr(S, "tools", ()) else None
-        _ = lanes
+        # a tool row under the track: a volume curve only over one bar (D192)
+        lane = self.S.call("lane_add", track=tr["id"], target="volume")["created"]
+        time.sleep(0.4)
+        row = f"arrangement.track.{tr['id']}.row.{lane}"
+        self.ok("the tool has a row", row in self.T(), row)
+        self.shot("row")
+        self.click(row + ".name")
+        T = self.T()
+        self.ok("it opens", T[row]["bounds"][3] > 30, T[row]["bounds"])
+        x, y, w, h = T[row]["bounds"]
+        self.S.call("ui_double_click", x=x + w * 0.4, y=y + h * 0.5)
+        time.sleep(0.4)
+        blocks = [b for b in self.track("Kick").get("blocks", []) if b.get("lane") == lane]
+        self.ok("a block", len(blocks) == 1, len(blocks))
+        self.shot("row-block")
+        self.key("escape")
+        self.key("o", shift=True)
+        self.ok("⇧O hides the rows", self.T().get(row, {}).get("states", {}).get("visible") is not True)
+        self.key("o", shift=True)
         self.shot("done")
 
 

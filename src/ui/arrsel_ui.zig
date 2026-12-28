@@ -1521,7 +1521,6 @@ pub fn exclusive(v: *View, p: *const core.Project, what: enum { solo, arm }, id:
 
 /// Every "add MIDI track": before the returns and Main, then selected and in view.
 pub fn addMidiTrack(v: *View, p: *const core.Project) void {
-    av.expectTrack(v, p);
     v.edit(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi, .index = mixer.newTrackIndex(p) } }, 0);
 }
 

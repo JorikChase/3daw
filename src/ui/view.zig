@@ -797,7 +797,7 @@ pub fn emitWidthBox(v: *View, e: *draw.Emitter, r: Rect, id: Id, w: f32, bg: tk.
         const tx = if (centred) r.x + (r.w - e.measure(.micro, s)) / 2 else r.x + 3;
         e.text(.micro, s, tx, r.y + r.h / 2 + 3.5, ink, r.intersect(clip));
     }
-    v.node(.{ .width = id }, r, clip);
+    v.node(.{ .width = id }, if (r.h < 12) .{ .x = r.x, .y = r.y, .w = r.w, .h = 12 } else r, clip); // D96: ≥ 12 pt
 }
 
 pub const DeviceParts = struct { title: Rect, bypass: Rect, add_eq: Rect, graph: Rect, bar: Rect };
@@ -1828,8 +1828,11 @@ pub const View = struct {
         }
 
         if (v.new_track_after) |top| for (p.tracks.items) |tr| if (tr.id > top and tr.role == .normal) {
-            v.sel_track = tr.id; // D166: the track this view just added
             v.new_track_after = null;
+            _ = v.revealTrack(p, tr.id); // D166: the track this view just added, in view
+            arrsel.clearSel(v); // and nothing else, so S, C, ⇧⌘M mean this track
+            v.pr.sel_clip = null;
+            if (av.liveStyle(v)) live_hdr.selectHeader(v, p, tr.id, .{});
             break;
         };
         if (v.new_midi_after) |top| for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| if (c.id > top) {
@@ -2683,7 +2686,6 @@ pub const View = struct {
     }
 
     pub fn addAudioTrack(v: *View, p: *const core.Project) void {
-        av.expectTrack(v, p);
         v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
     }
 
@@ -2793,7 +2795,6 @@ pub const View = struct {
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
         av.arrive(v, p); // D160
-        av.showNewTrack(v, p);
         plooks.tick(v); // D196: the look under the pointer in the Layout & Look sheet
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)
