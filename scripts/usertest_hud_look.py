@@ -4,10 +4,10 @@ Offscreen, no sound. Writes docs/tests/hud-look/ (shots/, results.json).
 
     zig build && python3 -I scripts/usertest_hud_look.py
 """
-import json, os, sys, time
+import json, os, signal, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usertest_lib import Q, Session, select_track
+from usertest_lib import Mcp, Q, Session, launch, select_track
 import looks_pass
 
 OUT = "docs/tests/hud-look"
@@ -88,6 +88,36 @@ with Session("hud-look", OUT, args=("--offscreen", "--size", "1600x1000")) as S:
     time.sleep(0.5)
     b = m.rpc("tools/call", {"name": "ui_screenshot", "arguments": {}})
     S.check("motion", "at.rest.nothing.moves", a["content"][0]["data"] == b["content"][0]["data"], "two screenshots 0.5 s apart")
+
+    # Layouts > Motion > Off, still there after quitting and starting again; so is the look
+    def motion_item(name, press):
+        """Opens Layouts > Motion; returns the item's node (pressed if asked)."""
+        m.call("ui_key", key="escape")
+        m.call("ui_click", id="transport.layouts")
+        time.sleep(0.3)
+        for want in ("Motion", name):
+            n = next(x for k, x in S.tree().items() if k.startswith("ctx_menu.item.") and (x.get("name") or "").split("  ")[0] == want)
+            if want != name or press:
+                m.call("ui_click", id=n["id"])
+                time.sleep(0.3)
+        return n
+
+    m.call("ui_theme_set", id="vantage")
+    motion_item("Off", True)
+    before = motion_item("Off", False)
+    S.shot("motion-menu")
+    m.call("ui_key", key="escape")
+    time.sleep(1.5)
+    S.proc.send_signal(signal.SIGINT)
+    S.proc.wait(timeout=20)
+    S.proc, S.port, _ = launch(S.binary, S.home, S.env, S.args)
+    S.m = m = Mcp(S.port)
+    m.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "hud-look", "version": "0"}})
+    time.sleep(0.8)
+    after = motion_item("Off", False)
+    m.call("ui_key", key="escape")
+    S.check("motion", "off.kept.after.restart", before.get("states") == after.get("states") and "true" in json.dumps(after.get("states")), [before.get("states"), after.get("states")])
+    S.check("look", "kept.after.restart", "vantage" in json.dumps(m.call("ui_theme_get"))[:400], json.dumps(m.call("ui_theme_get"))[:80])
 
 json.dump({"rows": S.rows, "shots": S.shots}, open(os.path.join(OUT, "results.json"), "w"), indent=1)
 bad = [r for r in S.rows if not r["pass"]]

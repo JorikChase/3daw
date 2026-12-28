@@ -25,6 +25,18 @@
    "detail": "two screenshots 0.5 s apart"
   },
   {
+   "step": "motion",
+   "id": "off.kept.after.restart",
+   "pass": true,
+   "detail": "[{'visible': True, 'level': 1, 'hot': False, 'checked': True}, {'visible': True, 'level': 1, 'hot': False, 'checked': True}]"
+  },
+  {
+   "step": "look",
+   "id": "kept.after.restart",
+   "pass": true,
+   "detail": "{\"id\": \"vantage\", \"name\": \"Vantage HUD\", \"chain\": [\"vantage\", \"studio-dark\", \"ba"
+  },
+  {
    "step": "harness",
    "id": "no.crash_report",
    "pass": true,
@@ -42,6 +54,7 @@
   "08-station-patch.png",
   "09-station-play.png",
   "10-station-layouts.png",
-  "11-station-light-colours.png"
+  "11-station-light-colours.png",
+  "12-motion-menu.png"
  ]
 }

@@ -88,7 +88,7 @@ between sessions.
 
 ### The HUD look
 
-**Layouts ▸ Looks ▸ Vantage HUD** puts the whole app in a near-future look; a panel can also wear it
+**Layouts ▸ Look ▸ Vantage HUD** puts the whole app in a near-future look; a panel can also wear it
 alone. In the station it adds brackets around the section under the pointer, a line under Envelopes,
 LFOs and Output that fills with what they do, square cables in Patch, and a sight with numbers on
 Play's pad. Nothing changes place. **Layouts ▸ Motion** turns its two short movements down or off.

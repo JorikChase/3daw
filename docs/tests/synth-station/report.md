@@ -40,8 +40,8 @@ preset, and check that each patch edit is one undo step.
 
 ## HUD look (`scripts/usertest_hud_look.py`, offscreen, no sound)
 
-HUDCOUNT checks pass: the look is listed, has no contrast warnings, moves none of the app's controls,
-and nothing moves on screen at rest.
+7 of 7 checks pass: the look is listed, has no contrast warnings, moves none of the app's controls, and
+is still when nothing changes; the look and Motion ▸ Off are still there after a restart.
 
 | | |
 |---|---|

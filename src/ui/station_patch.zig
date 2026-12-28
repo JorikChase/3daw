@@ -787,7 +787,7 @@ fn modCables(c: *const Ctx, sc: usize, sp: *const Spots) void {
         const c2 = [2]f32{ b0[0] + 16, b0[1] + pull * 0.7 };
         const wd: f32 = if (lit and s.src != 0) 2.4 else 1.7;
         // square: up to a lane of its own above the sources, over, and up to the control
-        const lane = a0[1] - @as(f32, if (own >= S.src_macro1 and own < S.src_macro1 + S.n_macros) 64 else 36) - 8 * @as(f32, @floatFromInt(k % 3));
+        const lane = a0[1] - @as(f32, if (own >= S.src_macro1 and own < S.src_macro1 + S.n_macros) 58 else 30) - 8 * @as(f32, @floatFromInt(k % 3));
         const square = U.hud.on(c.t);
         if (square) U.hud.path(c.e, &.{ a0, .{ a0[0], lane }, .{ b0[0] + 10, lane }, .{ b0[0] + 10, b0[1] }, b0 }, wd, col, c.clip) else curve(c.e, a0, c1, c2, b0, wd, col, c.clip);
         if (!lit) continue;
