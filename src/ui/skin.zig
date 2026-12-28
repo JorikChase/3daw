@@ -176,16 +176,19 @@ pub fn legibleAt(t: *const Tokens, fg: Rgba, bg: Rgba, min: f32) Rgba {
 
 /// Black or white ink for text on `c` (R14 `tool.*.on`).
 pub fn onColor(c: Rgba) Rgba {
-    const r: f32 = @floatFromInt(c & 0xff);
-    const g: f32 = @floatFromInt((c >> 8) & 0xff);
-    const b: f32 = @floatFromInt((c >> 16) & 0xff);
-    return if (0.299 * r + 0.587 * g + 0.114 * b > 140) tk.rgba(3, 6, 12, 255) else tk.rgba(240, 246, 255, 255);
+    return @import("theme.zig").bw(c | 0xff000000);
 }
 
 // ------------------------------------------------------------------ keys, chips, bars
 
 /// A chamfered key / chip: outline at rest, neon fill + glow when on.
 pub fn key(e: *Emitter, t: *const Tokens, r: Rect, label: []const u8, on: bool, color: Rgba, clip: Rect) void {
+    keyAs(e, t, r, label, on, color, false, clip);
+}
+
+/// `key` with the label as written (`plain`): for the narrow parts of one switch, where capitals
+/// do not fit and must not mix with small letters.
+pub fn keyAs(e: *Emitter, t: *const Tokens, r: Rect, label: []const u8, on: bool, color: Rgba, plain: bool, clip: Rect) void {
     const l = &t.look;
     const s = l.shapeOf(.button);
     var st = s.style();
@@ -202,7 +205,8 @@ pub fn key(e: *Emitter, t: *const Tokens, r: Rect, label: []const u8, on: bool, 
     }
     if (label.len > 0) {
         var b: [48]u8 = undefined;
-        const lb = caps(t, &b, label);
+        var lb = caps(t, &b, label);
+        if (plain or e.measure(.micro, lb) > r.w - 4) lb = label; // capitals would touch the edges
         const lw = e.measure(.micro, lb);
         e.text(.micro, lb, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) onColor(color) else t.text_secondary, clip);
     }
@@ -574,7 +578,7 @@ test "skin: caps, onColor, seg7able" {
     try std.testing.expectEqualStrings("eq", caps(&t, &b, "eq"));
     t.look.type.label_case = .upper;
     try std.testing.expectEqualStrings("EQ BAND", caps(&t, &b, "eq band"));
-    try std.testing.expectEqual(tk.rgba(3, 6, 12, 255), onColor(tk.parseHex("#00e5ff")));
+    try std.testing.expectEqual(tk.rgba(0, 0, 0, 255), onColor(tk.parseHex("#00e5ff")));
     try std.testing.expect(seg7able("-6.2"));
     try std.testing.expect(seg7able("033.2.4"));
     try std.testing.expect(!seg7able("4.0:1x"));

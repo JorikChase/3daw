@@ -251,7 +251,7 @@ pub fn drawStepSeq(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r
             };
             const dim = row_act and v.pr.step_row == null;
             e.rect(cr, if (on) t.accent else if (hov) t.surface_hover else t.surface_raised, @min(6, cr.h / 3), body);
-            e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + cr.h / 2 + 3.5, if (dim) t.text_dim else if (on) t.text_on_accent else t.text_primary, cr);
+            e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + cr.h / 2 + 3.5, if (dim) t.text_dim else if (on) vw.inkOn(t, t.accent) else t.text_primary, cr);
             v.node(.{ .step_act = @intFromEnum(a) }, cr, body);
         }
         if (pages > 1) {
@@ -308,7 +308,7 @@ fn drawNoClip(v: *View, e: *draw.Emitter, p: *const core.Project, body: Rect) vo
     const on = v.pr.pat_lib;
     const hov = v.hover == .step_act and v.hover.step_act == @intFromEnum(StepAct.patterns);
     e.rect(cr, if (on) t.accent else if (hov) t.surface_hover else t.surface_raised, @min(6, cr.h / 3), body);
-    e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + cr.h / 2 + 3.5, if (on) t.text_on_accent else t.text_primary, cr);
+    e.text(.micro, lab, cr.x + (cr.w - e.measure(.micro, lab)) / 2, cr.y + cr.h / 2 + 3.5, if (on) vw.inkOn(t, t.accent) else t.text_primary, cr);
     v.node(.{ .step_act = @intFromEnum(StepAct.patterns) }, cr, body);
     e.text(.micro, "Select a MIDI clip, or double-click a pattern for a new one", body.x + 8, body.y + min_hit + 22, t.text_dim, body);
     if (v.pr.pat_lib) {

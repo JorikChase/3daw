@@ -165,7 +165,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void 
     const w = e.measure(.sm, label) + 8;
     const box = draw.Rect{ .x = if (st.right) ex + 4 else ex - w - 4, .y = ey, .w = w, .h = 15 };
     e.rect(box, t.accent, 3, L.lanes);
-    e.text(.sm, label, box.x + 4, box.y + 11, t.text_on_accent, box);
+    e.text(.sm, label, box.x + 4, box.y + 11, vw.inkOn(t, t.accent), box);
 }
 
 /// Hover: Shift held over a clip edge shows the stretch cursor.

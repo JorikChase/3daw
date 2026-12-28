@@ -102,8 +102,11 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = 18, .gap = 8, .cross = .center });
         defer k.end();
-        // Console: the module tab carries the name; the text keeps its width (layout unchanged)
+        // Console: the module tab ("01 COMPRESSOR") carries the name; the text keeps its width. The
+        // tab is wider than the name, so the Key button starts clear of it, in every look alike (a
+        // look never moves a control)
         k.text(kindName(dev.kind), .{ .face = .sm, .color = if (framed) 0 else t.text_primary });
+        if (dev.kind == .compressor) k.leaf(.{ .w = .fixed, .wv = 24 });
         if (dev.kind == .compressor) {
             const key_name = if (dev.sidechain != core.project.none)
                 (if (p.trackIndex(dev.sidechain)) |ki| p.tracks.items[ki].name.slice() else "?")

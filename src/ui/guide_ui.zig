@@ -1050,7 +1050,7 @@ pub fn emitButton(v: *View, e: *draw.Emitter, L: vw.Layout) void {
     v.button(e, r, "", on, t.accent, full);
     // a bold question mark in strokes as thick as the gear's teeth, filling the button like the
     // gear and grid icons (the text "?" read as a faint dot at this size)
-    const c: tk.Rgba = if (on) (if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255)) else (if (t.control_text != 0) t.control_text else t.text_secondary);
+    const c: tk.Rgba = if (on) vw.inkOn(t, t.accent) else (if (t.control_text != 0) t.control_text else t.text_secondary);
     questionMark(e, r.x + r.w / 2, r.y + r.h / 2, c, full);
     v.node(.help_button, r, full);
 }

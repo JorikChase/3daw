@@ -81,6 +81,21 @@ Found and fixed on the way: the mixer panel could not scroll, so tracks past its
 reach (now the wheel scrolls it and Main stays at the right); a saved copy of Arrange + Session lost
 the Live headers; the clip gain line was drawn over the docked Main track; "Min:Sec" sat on "0:00".
 
+## Step 5: the known list
+
+| Reported | Now |
+|---|---|
+| Menu text mixed with what lies behind the glass | menus, the command palette, the shortcut list and tooltips keep the glass rim and a hint of the background, under an 85 % fill ([dark](shots/known-menu-classic.png), [light](shots/known-menu-studio-light.png)) |
+| "Key" under the compressor's title tab | the button starts clear of the tab, at the same place in every look ([Console](shots/known-look-console.png)) |
+| "AUTO" cut in the monitor switch | each part is as wide as its word needs, in small letters where capitals do not fit |
+| Labels on coloured clips and buttons | one rule for all: the look's own text colour when it holds 4.5:1 on that fill, else black or white. Tested on 512 fills |
+| Black text on dark accents when a look sets no text colour | same rule, also for the shared button, icons on lit transport keys, name tags and badges |
+| Dividers of hidden areas over a maximised area | gone, drawn and clickable ([maximised mixer](shots/known-maximised.png)) |
+
+Also found: in the mixer panel the volume number touched the Width bar; the rows are now apart.
+The three navbar commits on `claude/default-look-de9b73` are already in `main` in a later form
+(`presence_ui.openDrop`, list menu as default, the D170 radial), so there was nothing to bring over.
+
 ## Choices I made
 
 - Double-click always resets, so it no longer opens typing. A plain click on track volume, pan or
@@ -100,6 +115,7 @@ the Live headers; the clip gain line was drawn over the docked Main track; "Min:
 - Picking a new look returns to that look's own colours; pick colours after the look.
 - The sheet's undo is separate from the project's, so ⌘Z outside the sheet never changes the layout.
 - The presets keep the app's look instead of bringing one each, and keep Live's headers and gestures.
+- Menus stay glass (D187) but mostly filled; dialogs and floating panels keep their Clear glass.
 - A big device editor with nothing selected shows the selected track's first device; the rack then
   shows that device as a narrow card.
 - In a small window a side panel that would be squeezed below its minimum is left out.
@@ -123,8 +139,5 @@ that cause is not proven, and the test was not changed.
 ## Not finished
 
 - Steps 5 and 6: the whole-interface pass and the design guide.
-- 4.5:1 is checked for text on panel surfaces, not for labels on coloured clips, keys and buttons.
-- Seen, not fixed (step 5): in instrument looks the compressor's "Key" button overlaps its title tab
-  and "AUTO" is cut in the monitor buttons; menus with Clear glass are hard to read over dense lists.
 - In a small window longer look names are cut in the Panels part; the full name shows on pointing.
 - The web build was not opened in a browser.

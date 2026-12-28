@@ -529,7 +529,7 @@ fn drawRow(v: *View, e: *draw.Emitter, pt: *const pf.Pattern, idx: u16, r: Rect,
     const pb = Rect{ .x = rr.x + rr.w - pat.min_hit - 3, .y = rr.y + (rr.h - pat.min_hit) / 2, .w = pat.min_hit, .h = pat.min_hit };
     const phov = v.hover == .pat_play and v.hover.pat_play == idx;
     e.rect(pb, if (playing) t.accent else if (phov) t.surface_hover else tk.mix(t.surface_raised, 0xff000000, 0.15), pb.h / 2, clip);
-    const gc = if (playing) t.text_on_accent else t.text_primary;
+    const gc = if (playing) vw.inkOn(t, t.accent) else t.text_primary;
     if (playing) e.rect(.{ .x = pb.x + 8, .y = pb.y + 8, .w = pb.w - 16, .h = pb.h - 16 }, gc, 1.5, clip) else e.triangle(.{ .x = pb.x + 9, .y = pb.y + 7, .w = pb.w - 16, .h = pb.h - 14 }, gc, clip);
     v.node(.{ .pat_play = idx }, pb, clip);
     // name + variation

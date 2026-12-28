@@ -1495,6 +1495,8 @@ pub fn emitChrome(v: *View, e: *draw.Emitter, L: Layout) void {
         const pi: u16 = @intCast(ii);
         if (!n.live or !n.isSplit() or !s.shown[pi]) continue;
         if (t.floatOf(pi) != null) continue;
+        // a maximised area covers the docked tree: its dividers are not on screen (bars stay)
+        if (t.maximized != nil and s.shown[t.maximized] and !inFloat(t, pi)) continue;
         var prev: u16 = nil;
         for (n.kidSlice()) |k| {
             if (!s.shown[k]) continue;
@@ -1539,6 +1541,13 @@ pub fn emitChrome(v: *View, e: *draw.Emitter, L: Layout) void {
             outline(e, d.rect, tok.accent, full);
         },
     }
+}
+
+/// Node `i` lies in a floating area (not in the docked tree).
+fn inFloat(t: *const at.Tree, i: u16) bool {
+    var k = i;
+    while (k != nil) : (k = t.nodes[k].parent) if (t.floatOf(k) != null) return true;
+    return false;
 }
 
 fn emitDivider(v: *View, e: *draw.Emitter, s: *const at.Solution, horiz: bool, a: u16, b: u16, full: Rect) void {

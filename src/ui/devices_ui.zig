@@ -592,7 +592,7 @@ fn chip(k: *LK, t: *const tk.Tokens, o: LK.Opts, label: []const u8, on: bool, co
     opts.cross = .center;
     k.box(opts);
     defer k.end();
-    k.text(label, .{ .face = .micro, .color = if (on) tk.rgba(0, 0, 0, 255) else t.text_primary });
+    k.text(label, .{ .face = .micro, .color = if (on) vw.inkOn(t, color) else t.text_primary });
 }
 
 /// MCP id of a module inside the device: the device's first module keeps the device's own ids

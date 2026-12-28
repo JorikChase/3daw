@@ -34,7 +34,7 @@ fn emit(v: *View, e: *draw.Emitter, L: Layout, rl: *const T.RecLive, i: usize) v
     const rec = t.state_record;
     e.rect(r, tk.mix(rec, t.waveform_body, 0.8), t.radius_sm, lc);
     e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = strip_h }, rec, t.radius_sm, lc);
-    e.text(.xs_medium, "Recording", @max(r.x, lc.x) + 4, r.y + 10, tk.mix(rec, 0xff000000, 0.82), r.intersect(lc));
+    e.text(.xs_medium, "Recording", @max(r.x, lc.x) + 4, r.y + 10, @import("theme.zig").titleInk(rec), r.intersect(lc));
     const body = Rect{ .x = r.x, .y = r.y + strip_h + 1, .w = r.w, .h = r.h - strip_h - 2 };
     if (body.h < 4) return;
     const mid = body.y + body.h / 2;
