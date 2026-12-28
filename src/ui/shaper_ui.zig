@@ -164,7 +164,7 @@ pub fn evalDefault(s: *const Shape, u: f32) f32 {
     return pts[pts.len - 1].y;
 }
 
-fn eval(v: *const View, s: *const Shape, u: f32) f32 {
+pub fn eval(v: *const View, s: *const Shape, u: f32) f32 {
     if (v.shape_eval) |e| return e.call(e.ctx, s, u);
     return evalDefault(s, u);
 }

@@ -85,6 +85,8 @@ fn panelRows(p: Panel) []const Row {
             .{ .keys = "Z", .what = "Zoom to the selection" },
             .{ .keys = "Drop files", .what = "Audio, MIDI, .als or .aaf, where you drop" },
             .{ .keys = "⇧⌘L", .what = "Shaper lane for the selection" },
+            .{ .keys = "O  ⇧O", .what = "Open tool row over the audio / hide or show all tool rows" },
+            .{ .keys = "⌘E  ⌘D  0  [  ]", .what = "In a tool row: split, copy, on or off, loop length" },
             .{ .keys = "⌘-click a control", .what = "Add an automation lane for it" },
             .{ .keys = "Click / drag", .what = "Automation: add / move a point" },
             .{ .keys = "⌥-drag", .what = "Automation: bend a segment" },
