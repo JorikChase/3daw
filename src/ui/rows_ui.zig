@@ -2098,7 +2098,7 @@ fn writeHandles(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.Tr
     var b1: [96]u8 = undefined;
     const from = @max(c.a, tickAt(v, L, L.lanes.x));
     for (c.shape.points[0..c.shape.n], 0..) |pt, i| {
-        const k = cycleOf(&c, pt.x, from);
+        const k = cycleOf(c, pt.x, from);
         const x = xAt(v, L, c.org + (k + pt.x) * c.w);
         const r = Rect{ .x = x - 4, .y = area.y + (1 - pt.y) * area.h - 4, .w = 8, .h = 8 };
         try View.put(w, first, filter, .{ .id = try std.fmt.bufPrint(&idb, "{s}.point.{d}", .{ parent, i }), .parent = parent, .role = "handle", .name = "Point", .rect = r, .visible = c.w / tpq_f * v.ppq >= 24 and View.vis(r, lc), .value = try std.fmt.bufPrint(&b1, "{{\"x\":{d:.3},\"y\":{d:.3},\"bend\":{d:.2}}}", .{ pt.x, pt.y, pt.bend }), .actions = "[\"drag\",\"double_click\"]" });
