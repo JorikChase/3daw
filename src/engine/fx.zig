@@ -14,6 +14,7 @@ const std = @import("std");
 const core = @import("core");
 const dsp = @import("dsp");
 const graph = @import("graph.zig");
+pub const station = @import("station.zig");
 
 const P = core.project;
 const F = core.fx;
@@ -40,6 +41,8 @@ pub const State = union(enum) {
     spc: *dsp.inst.Specimen,
     /// D100 live-devices: FM synth (Live Operator imports)
     fmz: *dsp.inst.Fm,
+    /// D194 Synth Station
+    stn: *station.Station,
 };
 
 /// A native instrument's compiled data: zones (slices into the media store) and pads.
@@ -113,6 +116,11 @@ pub const FxBox = struct {
                 z.* = dsp.inst.Fm.init(fs);
                 break :blk .{ .fmz = z };
             },
+            .station => blk: {
+                const z = try gpa.create(station.Station);
+                z.* = station.Station.init(fs);
+                break :blk .{ .stn = z };
+            },
             .scope, .correlation, .spectrum, .loudness, .width => blk: {
                 const z = try gpa.create(dsp.analysis.Tap);
                 z.init(fs, kind == .loudness);
@@ -142,6 +150,10 @@ pub const FxBox = struct {
             .drm => |z| gpa.destroy(z),
             .spc => |z| gpa.destroy(z),
             .fmz => |z| gpa.destroy(z),
+            .stn => |z| {
+                z.deinit(gpa);
+                gpa.destroy(z);
+            },
             .reverb => |z| {
                 z.deinit(gpa);
                 gpa.destroy(z);
@@ -237,6 +249,8 @@ pub const FxRef = struct {
     inst: Inst = .{},
     /// Some pad params of this drum rack are automated (use `box.pads_ovr` while automated).
     pad_targets: bool = false,
+    /// Synth Station: the engine built for this graph's structure (null: not in this build).
+    eng: ?*station.Eng = null,
     /// Tune (D84): the track is armed, so Mode = Auto resolves to Live.
     armed: bool = false,
     /// Tune graph edits (D82 graph path) on this device, song samples, sorted (compile-owned).
@@ -312,6 +326,26 @@ pub fn processInst(ref: *const FxRef, params: *const [F.max_params]f32, evs: []c
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
 }
 
+/// `processInst` for a Synth Station: it also needs to know whether the song runs (tempo sync).
+pub fn processStation(ref: *const FxRef, params: *const [F.max_params]f32, evs: []const graph.midi.NoteEvent, x0: i64, bpm: f64, playing: bool, l: []f32, r: []f32) void {
+    const b = ref.box;
+    var ev: [max_inst_events]dsp.inst.Ev = undefined;
+    var n: usize = 0;
+    for (evs) |e| {
+        if (n == ev.len) break;
+        var o = toEv(e) orelse continue;
+        if (o.kind == .on and bpm > 0) o.tick = core.time.sampleToTick(@floatFromInt(x0 + @as(i64, o.offset)), bpm, b.fs);
+        ev[n] = o;
+        n += 1;
+    }
+    @memset(l, 0);
+    @memset(r, 0);
+    const z = b.st.stn;
+    z.dev = b.seed orelse b.id;
+    z.process(ref.eng, params, ev[0..n], x0, bpm, playing, l, r);
+    for (&b.gr, [3]f32{ z.level, z.voices, z.last_key }) |*a, v| a.store(@bitCast(v), .monotonic);
+}
+
 fn rmsOf(l: []const f32, r: []const f32) f32 {
     var s: f64 = 0;
     for (l, r) |a, c| s += 0.5 * (a * a + c * c);
@@ -331,9 +365,11 @@ fn toEv(e: graph.midi.NoteEvent) ?dsp.inst.Ev {
             else => .other,
         } },
         .midi => switch (e.channel & 0xF0) {
-            0x90 => .{ .offset = e.offset, .kind = if (e.expr > 0) .on else .off, .key = e.key & 127, .value = @as(f32, @floatFromInt(e.expr & 127)) / 127 },
-            0x80 => .{ .offset = e.offset, .kind = .off, .key = e.key & 127 },
-            0xB0 => .{ .offset = e.offset, .kind = .cc, .cc = e.key & 127, .value = @as(f32, @floatFromInt(e.expr & 127)) / 127 },
+            0x90 => .{ .offset = e.offset, .kind = if (e.expr > 0) .on else .off, .key = e.key & 127, .ch = @truncate(e.channel), .value = @as(f32, @floatFromInt(e.expr & 127)) / 127 },
+            0x80 => .{ .offset = e.offset, .kind = .off, .key = e.key & 127, .ch = @truncate(e.channel) },
+            0xB0 => .{ .offset = e.offset, .kind = .cc, .cc = e.key & 127, .ch = @truncate(e.channel), .value = @as(f32, @floatFromInt(e.expr & 127)) / 127 },
+            0xD0 => .{ .offset = e.offset, .kind = .pressure, .ch = @truncate(e.channel), .value = @as(f32, @floatFromInt(e.key & 127)) / 127 },
+            0xE0 => .{ .offset = e.offset, .kind = .bend, .ch = @truncate(e.channel), .value = (@as(f32, @floatFromInt(@as(u32, e.expr & 127) << 7 | (e.key & 127))) - 8192) / 8192 },
             else => null,
         },
     };
@@ -355,6 +391,7 @@ pub fn latencyOfArmed(kind: F.Kind, p: *const [F.max_params]f32, fs: f64, armed:
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs, dsp.tune.modeOf(p, armed))),
         .reverb => dsp.reverb.Reverb.latency,
         .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => 0,
+        .station => if (station.available) station.latency else 0,
     };
 }
 
@@ -476,7 +513,7 @@ pub fn processAt(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, 
         },
         // ---- D79 analysis: audio untouched, samples to the tap (loudness meters there)
         .tap => |z| z.put(l, r, if (b.kind == .loudness) params[F.loud.reset] else 0),
-        .smp, .drm, .spc, .fmz => return, // instruments: `processInst`
+        .smp, .drm, .spc, .fmz, .stn => return, // instruments: `processInst`
     }
     for (&b.gr, gr) |*a, v| a.store(@bitCast(v), .monotonic);
 }

@@ -705,6 +705,8 @@ pub const Graph = struct {
     n_buses: u16 = 0,
     // ---- M5 FX
     fx_boxes: []const *fx.FxBox = &.{},
+    /// D194: the synth engines this graph refers to (before their boxes let go).
+    station_engs: []const *fx.station.Eng = &.{},
     // ---- EQ v2
     eq_boxes: []const *eq2.EqBox = &.{},
     eq_kernels: []const *eq2.Kernel = &.{},
@@ -720,6 +722,7 @@ pub const Graph = struct {
         for (g.boxes) |b| b.unref(gpa);
         for (g.plugin_boxes) |b| b.unref(gpa);
         for (g.delay_boxes) |b| b.unref(gpa);
+        for (g.station_engs) |e| e.refs -= 1;
         for (g.fx_boxes) |b| b.unref(gpa);
         for (g.eq_boxes) |b| b.unref(gpa);
         for (g.eq_kernels) |k| eq2.unrefKernel(k, gpa);
@@ -1190,6 +1193,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
     var boxes: std.ArrayList(*ShaperBox) = .empty;
     var pboxes: std.ArrayList(*PluginBox) = .empty;
     var fboxes: std.ArrayList(*fx.FxBox) = .empty;
+    var sengs: std.ArrayList(*fx.station.Eng) = .empty;
     var qboxes: std.ArrayList(*eq2.EqBox) = .empty;
     var qkerns: std.ArrayList(*eq2.Kernel) = .empty;
     // `g.boxes` always lists exactly the boxes referenced so far, so errdefer destroy unrefs them.
@@ -1407,7 +1411,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                 const k = core.project.fxKind(d.kind).?;
                 try fboxes.ensureUnusedCapacity(a, 1);
                 const b = try slots.fxs.get(gpa, slots.shapers.compiles, d.id, d.kind, sample_rate);
@@ -1418,6 +1422,13 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 if (core.fx.isInstrument(k)) {
                     if (d.instrument and inst_fx == null) inst_fx = @intCast(fxs.items.len);
                     inst = try compileInst(g, a, t, &d, store);
+                }
+                var eng: ?*fx.station.Eng = null;
+                if (k == .station) {
+                    try sengs.ensureUnusedCapacity(a, 1);
+                    eng = b.st.stn.engineFor(gpa, &d.fx);
+                    if (eng) |e| sengs.appendAssumeCapacity(e);
+                    g.station_engs = sengs.items;
                 }
                 try chain.append(a, .{ .fx = @intCast(fxs.items.len) });
                 try fxs.append(a, .{
@@ -1430,6 +1441,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     .armed = t.arm and t.kind == .audio,
                     .edits = if (d.kind == .tune) try tuneEdits(a, p, t, d.id, sample_rate) else &.{},
                     .inst = inst,
+                    .eng = eng,
                 });
             },
         };
@@ -1851,7 +1863,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 .eq => eqi += 1,
                 .shaper => {},
                 .plugin => {},
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxi += 1,
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxi += 1,
             };
             switch (d.kind) {
                 .eq => {
@@ -1879,7 +1891,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     return null;
                 },
                 // ---- M5 FX
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                     const ss = core.fx.specs(core.project.fxKind(d.kind).?);
                     if (addr.param >= ss.len or !ss[addr.param].automatable) return null;
                     return .{ loc.track, .{ .fx = .{ .idx = @intCast(fxi), .param = @intCast(addr.param), .spec = ss[addr.param] } }, core.fx.toNorm(ss[addr.param], d.fx[addr.param]) };

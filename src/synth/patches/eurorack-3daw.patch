@@ -1,0 +1,32 @@
+diff --git a/stmlib/utils/random.h b/stmlib/utils/random.h
+index a95021f..e6f34f2 100755
+--- a/stmlib/utils/random.h
++++ b/stmlib/utils/random.h
+@@ -31,19 +31,23 @@
+ 
+ #include "stmlib/stmlib.h"
+ 
++// 3DAW: the state of the engine that is running on this thread (synth_shim.cpp)
++extern "C" uint32_t *tdaw_rand_word(void);
++
+ namespace stmlib {
+ 
+ class Random {
+  public:
+-  static inline uint32_t state() { return rng_state_; }
++  static inline uint32_t state() { return *tdaw_rand_word(); }
+ 
+   static inline void Seed(uint32_t seed) {
+-    rng_state_ = seed;
++    *tdaw_rand_word() = seed;
+   }
+ 
+   static inline uint32_t GetWord() {
+-    rng_state_ = rng_state_ * 1664525L + 1013904223L;
+-    return state();
++    uint32_t &w = *tdaw_rand_word();
++    w = w * 1664525L + 1013904223L;
++    return w;
+   }
+   
+   static inline int16_t GetSample() {

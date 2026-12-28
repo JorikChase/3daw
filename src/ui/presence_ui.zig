@@ -329,6 +329,7 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
         .area_chip => |i| if (i < @import("areas_view.zig").tree(v).n_nodes) switch (@import("areas_view.zig").tree(v).nodes[i].editor) {
             .browser => "Browser: ⌘K searches the same sources. Click to change this area",
             .organism => "Organism: grow a sound. Click to change this area",
+            .synth_station => "Synth Station: page, patch and HUD panels of the same sound. Click to change this area",
             .specimen_lab => "Specimen Lab: branches, stars, DNA, slots, breeding. Click to change this area",
             else => "Change this area: editor, split, float",
         } else null,

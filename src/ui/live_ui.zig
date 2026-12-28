@@ -922,7 +922,6 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, h: Hit, x: f32, 
         .view_sess => _ = av.showMainView(v, .session),
         .session_rec => sessionRecord(v, p),
         .loop_start, .loop_len => {
-            if (clicks >= 2 and h.kind == .loop_len) return v.req(.{ .transport = .{ .set_loop = .{ .start = v.status.loop_start, .end = v.status.loop_start + tpq * @as(Tick, p.beats_per_bar) * 4 } } });
             v.drag = .{ .live = .{ .kind = h.kind, .x0 = x, .y0 = y, .t0 = v.status.loop_start, .t1 = v.status.loop_end } };
         },
         .locator => {

@@ -352,7 +352,7 @@ fn valueBar(v: *View, id: []const u8, tag: ?vw.Target, name: []const u8, u: f32,
         .custom = wg.drawBar,
         .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = std.math.clamp(u, 0, 1), .color = if (enabled) null else t.text_dim }),
     });
-    k.text(disp, .{ .face = .micro, .color = if (enabled) t.text_dim else tk.withAlpha(t.text_dim, 120) });
+    k.textOpts(disp, .{ .face = .micro, .color = if (enabled) t.text_dim else tk.withAlpha(t.text_dim, 120) }, .{ .value_of = tag });
 }
 
 fn clipBox(v: *View, p: *const core.Project, cl: piano.ClipLoc, bid: []const u8) void {
@@ -416,7 +416,7 @@ fn clipBox(v: *View, p: *const core.Project, cl: piano.ClipLoc, bid: []const u8)
         defer rowEnd(v);
         wg.button(k, t, LK.Opts{ .id = k.fmt("clip_view.{s}_down", .{idn}), .tag = .{ .clip_loop_step = .{ .clip = c.id, .what = @intCast(w), .delta = -1 } }, .role = "button", .name = k.fmt("{s} earlier", .{nm}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "-", false, t.accent);
         k.box(.{ .w = .fixed, .wv = 40, .main = .center, .cross = .center });
-        k.text(bbs(k, p, val), .{ .face = .xs_medium, .color = t.text_primary });
+        k.textOpts(bbs(k, p, val), .{ .face = .xs_medium, .color = t.text_primary }, .{ .value_of = .{ .clip_loop_step = .{ .clip = c.id, .what = @intCast(w), .delta = 0 } } });
         k.end();
         wg.button(k, t, LK.Opts{ .id = k.fmt("clip_view.{s}_up", .{idn}), .tag = .{ .clip_loop_step = .{ .clip = c.id, .what = @intCast(w), .delta = 1 } }, .role = "button", .name = k.fmt("{s} later", .{nm}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "+", false, t.accent);
     }
@@ -802,7 +802,7 @@ pub fn emitLoopBar(v: *View, e: *draw.Emitter, Pp: piano.Parts, cl: piano.ClipLo
 
 // ------------------------------------------------------------------ input
 
-pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: T.Mods, clicks: u8) bool {
+pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: T.Mods) bool {
     const h = switch (target) {
         .cvm => |h| h,
         else => return false,
@@ -850,15 +850,6 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         .vel, .vel_range, .chance, .release => {
             const sv = selValues(p, s);
             if (sv.n == 0) return true;
-            if (clicks >= 2) { // reset: Live's defaults
-                setSel(v, p, h.part, switch (h.part) {
-                    .vel => 100.0 / 127.0,
-                    .vel_range => 0,
-                    .chance => 1,
-                    else => 0.5,
-                }, 0);
-                return true;
-            }
             const cur = switch (h.part) {
                 .vel => sv.vel,
                 .vel_range => sv.range,
@@ -906,7 +897,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
 }
 
 /// Set one per-note value on every selected note (one command; `key` coalesces a drag).
-fn setSel(v: *View, p: *const core.Project, part: Part, val: f32, key: u64) void {
+pub fn setSel(v: *View, p: *const core.Project, part: Part, val: f32, key: u64) void {
     const s = &v.pr;
     const ed = piano.batch(v, P.NoteEdit, s.sel.count()) orelse return;
     var n: usize = 0;

@@ -153,7 +153,7 @@ Customize ▸ Look. More settings are one line each in `ctx_menu.buildSettings`.
 | Show fade handles for a moment | F | differs | The handles are always available. |
 | Clip gain | Clip View gain | works | Shown in the clip's title bar when it is not 0 dB, and the waveform is drawn scaled by it. Edit it in the clip bar of the detail view (Gain − / +, 1 dB steps; double-click resets to 0 dB), with the gain line on clips (Edit + Mix layout, or right-click › Customize › Show) or MCP `clip_set_gain`. |
 | Waveform follows the fades | | works | The waveform under a fade is drawn through the fade curve (linear, equal power or S-curve), live while a fade handle is dragged. |
-| Track volume / pan | mixer, track header | works | Drag; double-click resets. |
+| Track volume / pan | mixer, track header | works | Drag; click and type; double-click resets; ⌘C / ⌘V over it copies / pastes the value (D193). |
 
 ### Warping
 

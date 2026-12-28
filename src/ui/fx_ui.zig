@@ -64,6 +64,7 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .drums => "Sampler Rack",
         .specimen => "Specimen",
         .fm => "FM Synth",
+        .station => "Synth Station",
         else => "?",
     };
 }
@@ -91,6 +92,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     if (dev.kind == .reverb) return @import("reverb_ui.zig").body(v, L, p, tr, dev, did);
     // ---- D79 analysis devices: their own displays (scope, correlation, spectrum, loudness, width)
     if (core.project.fxKind(dev.kind)) |fk| if (F.isAnalysis(fk)) return @import("analysis_ui.zig").body(v, L, p, tr, dev, did);
+    if (dev.kind == .station) return vw.station.rackBody(v, dev, did);
     const kind = core.project.fxKind(dev.kind) orelse return;
     // hidden state params (Tune's voicing curve) trail the visible ones
     const ss = F.specs(kind)[0..F.panelCount(kind)];
@@ -139,7 +141,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                     .custom_ctx = k.keep(MeterCtx, .{ .t = t, .db = gr[b], .color = neon }),
                 });
             }
-            k.text(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim });
+            k.textOpts(k.fmt("{d:.1} dB", .{gr[0]}), .{ .face = .micro, .color = t.text_dim }, .{ .readout = true });
         }
     }
     // Tune in a tall area (the D67 editor): four rows of params, the graph editor below
@@ -197,7 +199,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                 .custom = wg.drawBar,
                 .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
             });
-            k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+            k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim }, .{ .value_of = .{ .fx_param = .{ .dev = dev.id, .param = @intCast(i) } } });
         }
     }
     if (tune_graph) {
@@ -243,7 +245,7 @@ fn devOf(p: *const core.Project, id: Id) ?*const core.Device {
     return &p.tracks.items[loc.track].devices.items[loc.device];
 }
 
-pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32, clicks: u32) void {
+pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32) void {
     switch (target) {
         .fx_param => |fp| {
             const d = devOf(p, fp.dev) orelse return;
@@ -251,7 +253,6 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
             const ss = F.specs(kind);
             if (fp.param >= ss.len) return;
             const s = ss[fp.param];
-            if (clicks >= 2) return setNorm(v, d, fp.param, F.toNorm(s, s.def), 0);
             switch (s.scale) {
                 .toggle => return setNorm(v, d, fp.param, if (d.fx[fp.param] >= 0.5) 0 else 1, 0),
                 .choice => {

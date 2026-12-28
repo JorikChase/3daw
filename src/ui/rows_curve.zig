@@ -82,6 +82,7 @@ const segs = [_]Seg{
     .{ .name = "Hold (5)", .seg = .hold, .bend = 0 },
     .{ .name = "Smooth spline (6)", .seg = .smooth, .bend = 0 },
 };
+const short_names = [_][2][]const u8{ .{ "Envelope", "Env" }, .{ "Random", "Rnd" }, .{ "Presets", "Pre" }, .{ "To points", "Pts" }, .{ "Reverse", "Rev" }, .{ "Simplify", "Simp" } };
 const src_names = [_][2][]const u8{ .{ "Draw", "Drawn points" }, .{ "LFO", "LFO" }, .{ "Envelope", "Envelope" }, .{ "Random", "Random steps" } };
 const wave_names = [_][]const u8{ "Sine", "Triangle", "Saw up", "Saw down", "Square", "Pulse" };
 
@@ -348,6 +349,20 @@ pub fn items(v: *const View, L: Layout, p: *const core.Project, rr: Rect, buf: *
     // one line, squeezed when the window is narrow
     var need: f32 = 12;
     for (buf[0..l.n]) |it| need += it.r.w + 3;
+    if (need > L.lanes.w - 16) { // short names, so that they stay whole
+        need = 12;
+        for (buf[0..l.n]) |*it| {
+            for (short_names) |n| if (std.mem.eql(u8, it.label, n[0])) {
+                it.label = n[1];
+            };
+            it.r.w = switch (it.kind) {
+                .icon => 21,
+                .slider => it.r.w,
+                else => @as(f32, @floatFromInt(it.label.len)) * 5 + 8,
+            };
+            need += it.r.w + 3;
+        }
+    }
     const k = std.math.clamp((L.lanes.w - 16) / need, 0.55, 1);
     var x = L.lanes.x + 6;
     for (buf[0..l.n], 0..) |*it, i| {

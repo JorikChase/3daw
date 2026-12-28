@@ -8,6 +8,7 @@ const std = @import("std");
 const time = @import("time.zig");
 const Tick = time.Tick;
 pub const fx = @import("fx.zig");
+pub const station = @import("station.zig");
 /// Loop-recorded takes, flatten, automation batches and segment shapes (D31, D69).
 pub const auto_takes = @import("auto_takes.zig");
 pub const session = @import("session.zig");
@@ -163,6 +164,7 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .drums => .drums,
         .specimen => .specimen,
         .fm => .fm,
+        .station => .station,
         .eq, .shaper, .plugin => null,
     };
 }
@@ -194,6 +196,8 @@ pub const DeviceKind = enum {
     specimen,
     // ---- D100 live-devices: FM synth (Live Operator imports), params in `fx.fm`
     fm,
+    // ---- D194 Synth Station: modular synth on an open-source engine (core/station.zig)
+    station,
 };
 
 /// A native instrument kind (sampler, drums, specimen).
@@ -323,7 +327,7 @@ pub const n_slots = 6;
 /// One D142 snapshot slot: `fx` when it was stored (one value in the collab doc).
 pub const SpecimenSlot = struct {
     used: bool = false,
-    fx: [fx.max_params]f32 = @splat(0),
+    fx: [fx.common_params]f32 = @splat(0),
 };
 
 pub const FadeShape = enum { linear, equal_power, s_curve };
@@ -1937,7 +1941,9 @@ pub const Project = struct {
                 const d = &p.tracks.items[loc.track].devices.items[loc.device];
                 const ss = deviceSpecs(d) orelse return error.BadValue;
                 if (a.param >= ss.len or !std.math.isFinite(a.value)) return error.BadValue;
+                const before = d.fx[a.param];
                 d.fx[a.param] = fx.clampReal(ss[a.param], a.value);
+                if (d.kind == .station) station.edited(&d.fx, a.param, before);
             },
             .set_sidechain => |a| {
                 const loc = p.findDevice(a.device) orelse return error.NotFound;
@@ -5723,7 +5729,7 @@ fn applyInst(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyError!Appli
             if (d.kind != .specimen or a.slot >= n_slots) return error.BadValue;
             const sl = &d.slots[a.slot];
             switch (a.op) {
-                .store => sl.* = .{ .used = true, .fx = d.fx },
+                .store => sl.* = .{ .used = true, .fx = d.fx[0..fx.common_params].* },
                 .clear => sl.* = .{},
                 .recall => {
                     if (!sl.used) return error.BadValue;

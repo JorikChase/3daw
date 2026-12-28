@@ -70,7 +70,7 @@ pub fn field(p: *const core.Project, addr: ParamAddr) ?Field {
             else => null,
         },
         .plugin => .plugin,
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => if (addr.param < core.fx.specs(core.project.fxKind(d.kind).?).len) .fx else null,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => if (addr.param < core.fx.specs(core.project.fxKind(d.kind).?).len) .fx else null,
     };
 }
 
@@ -103,7 +103,7 @@ pub fn current(v: *const View, p: *const core.Project, addr: ParamAddr) ?f32 {
         },
         .shaper => if (f == .shaper_depth) d.shape.depth else d.shape.phase,
         .plugin => panels.paramValue(v.plugin_params, addr.owner, addr.param),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => core.fx.toNorm(core.fx.specs(core.project.fxKind(d.kind).?)[addr.param], d.fx[addr.param]),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => core.fx.toNorm(core.fx.specs(core.project.fxKind(d.kind).?)[addr.param], d.fx[addr.param]),
     };
 }
 
@@ -132,8 +132,9 @@ pub fn name(v: *const View, p: *const core.Project, addr: ParamAddr, buf: []u8) 
                 break :blk std.fmt.bufPrint(buf, "{s}", .{prm.name}) catch "?";
             break :blk std.fmt.bufPrint(buf, "Param {d}", .{addr.param}) catch "?";
         },
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => blk: {
             const ss = core.fx.specs(core.project.fxKind(d.kind).?);
+            if (d.kind == .station) break :blk core.station.label(&d.fx, addr.param, buf);
             break :blk if (addr.param < ss.len) ss[addr.param].name else "?";
         },
     };
@@ -160,6 +161,7 @@ pub fn format(v: *const View, p: *const core.Project, addr: ParamAddr, value: f3
             const k = core.project.fxKind(p.tracks.items[loc.track].devices.items[loc.device].kind) orelse break :blk "";
             const ss = core.fx.specs(k);
             if (addr.param >= ss.len) break :blk "";
+            if (k == .station) break :blk core.station.text(&p.tracks.items[loc.track].devices.items[loc.device].fx, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
             break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
         },
     };

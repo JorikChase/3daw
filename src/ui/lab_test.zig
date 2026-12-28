@@ -88,7 +88,7 @@ const F = struct {
     }
 };
 
-fn presetsDir() []const u8 {
+pub fn presetsDir() []const u8 {
     const P = struct {
         var buf: [512]u8 = undefined;
     };
@@ -206,7 +206,7 @@ test "D142 Lab: six slots store, recall (shift-click overwrites) and clear; bree
     try f.clickOn(.act, 0, .{});
     const bred = f.dev().fx;
     try f.clickOn(.slot, 0, .{ .shift = true });
-    try testing.expectEqualSlices(f32, &bred, &f.dev().slots[0].fx);
+    try testing.expectEqualSlices(f32, bred[0..core.fx.common_params], &f.dev().slots[0].fx);
     // clear it
     try f.clickOn(.slot_clear, 0, .{});
     try testing.expect(!f.dev().slots[0].used);

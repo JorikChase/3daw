@@ -79,6 +79,11 @@ pub fn Kit(comptime Tag: type) type {
             /// With `id`: "id.idx" (no formatting until the tree is written).
             idx: ?u32 = null,
             tag: ?Tag = null,
+            /// D193: this text is the number of that control (drawn beside its bar): the pointer
+            /// over it acts on the control.
+            value_of: ?Tag = null,
+            /// D193: a number that is only shown (a level, a loudness): ⌘C over it copies it.
+            readout: bool = false,
             role: []const u8 = "group",
             name: []const u8 = "",
             /// Tree extras: `,"k":v` pairs inside `states`, a JSON `value`, a JSON `actions` list.
@@ -133,6 +138,8 @@ pub fn Kit(comptime Tag: type) type {
         pub const Sink = struct {
             ctx: *anyopaque,
             node: *const fn (ctx: *anyopaque, tag: Tag, r: Rect, clip: Rect) void,
+            /// Where the texts with `value_of` are (null: not wanted).
+            label: ?*const fn (ctx: *anyopaque, tag: Tag, r: Rect, clip: Rect) void = null,
         };
 
         pub const TreeNode = struct { elem: u32, parent_elem: u32 };
@@ -574,6 +581,7 @@ pub fn Kit(comptime Tag: type) type {
                 if (el.text) |s| k.emitText(e, el, s, clip);
                 if (el.o.custom) |f| f(el.o.custom_ctx, e, r, clip);
                 if (sink) |sk| if (el.o.tag) |tg| sk.node(sk.ctx, tg, r, clip);
+                if (sink) |sk| if (sk.label) |lf| if (el.o.value_of) |tg| lf(sk.ctx, tg, r, clip);
             }
             const child_clip = if (el.o.clip) r.intersect(clip) else clip;
             var c = el.first;

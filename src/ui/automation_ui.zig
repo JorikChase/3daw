@@ -521,9 +521,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
         },
         .mod_macro => |id| if (p.findModulator(id)) |loc| {
             const r = (v.findNode(target) orelse return).rect;
-            const val = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
-            _ = loc;
-            v.edit(.{ .set_macro_value = .{ .modulator = id, .value = val } }, v.dragKey(21, id));
+            const val = p.tracks.items[loc.track].modulators.items[loc.index].value; // D193: a press never changes a value
             v.drag = .{ .macro = .{ .modulator = id, .x0 = x, .v0 = val, .w = r.w } };
         },
         .auto_lane_on => |id| if (p.findAutoLane(id)) |loc| {

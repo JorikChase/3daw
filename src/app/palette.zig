@@ -79,6 +79,7 @@ pub const Action = enum(u32) {
     add_sampler,
     add_drum_rack,
     add_specimen,
+    add_station,
     load_inst_preset,
     set_midi_input,
     set_midi_channel,
@@ -190,6 +191,7 @@ pub const Action = enum(u32) {
             .add_sampler => "Instrument: Sampler on the selected track",
             .add_drum_rack => "Instrument: Sampler Rack (drum rack) on the selected track",
             .add_specimen => "Instrument: Specimen synth on the selected track",
+            .add_station => "Instrument: Synth Station on the selected track",
             .load_inst_preset => "Instrument: load preset",
             .set_midi_input => "MIDI input device for selected track",
             .set_midi_channel => "MIDI input channel for selected track",
@@ -255,7 +257,7 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .specimen_classic, .specimen_observatory, .specimen_greenhouse, .specimen_athanor, .specimen_scene, .specimen_counter, .specimen_cycle, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job, .show_history, .history_back, .history_fwd, .save_copy };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .add_station, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .specimen_classic, .specimen_observatory, .specimen_greenhouse, .specimen_athanor, .specimen_scene, .specimen_counter, .specimen_cycle, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job, .show_history, .history_back, .history_fwd, .save_copy };
 };
 
 pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15, sampler_rack = 16 };
@@ -297,6 +299,7 @@ const instruments = [_]struct { core.project.DeviceKind, []const u8, []const u8 
     .{ .sampler, "Sampler", "instrument: multisample zones" },
     .{ .drums, "Drum Sampler", "instrument: a kit of pads (Sampler Rack)" },
     .{ .specimen, "Specimen", "instrument: synth" },
+    .{ .station, "Synth Station", "instrument: modular synth" },
 };
 const shaper_module_detail = [_][]const u8{
     "shaper module: volume (gate, tremolo, sidechain-style pumping)",
@@ -817,7 +820,7 @@ pub const Palette = struct {
         const presets = try ic.allPresets(app, a);
         if (i >= presets.len) return error.NotFound;
         const pr = presets[i];
-        const kind: core.project.DeviceKind = if (std.mem.eql(u8, pr.kind, "drums")) .drums else if (std.mem.eql(u8, pr.kind, "specimen")) .specimen else .sampler;
+        const kind: core.project.DeviceKind = @import("io").inst_preset.kindOf(pr.kind) orelse return error.BadValue;
         const t0 = app.project.findTrack(track) orelse return error.NotFound;
         const has = if (core.project.instrumentIndex(t0)) |k| t0.devices.items[k].kind == kind else false;
         if (!has) _ = try app.applyCommand(.{ .set_instrument = .{ .track = track, .kind = kind } });
@@ -1038,11 +1041,12 @@ pub const Palette = struct {
                 _ = try app.applyCommand(.{ .set_track_mpe = .{ .track = id, .on = !t.mpe } });
             },
             // M5 MIDI
-            .add_sampler, .add_drum_rack, .add_specimen => {
+            .add_sampler, .add_drum_rack, .add_specimen, .add_station => {
                 const id = track orelse return app.say("Select a track first", .{});
                 const kind: core.project.DeviceKind = switch (act) {
                     .add_sampler => .sampler,
                     .add_drum_rack => .drums,
+                    .add_station => .station,
                     else => .specimen,
                 };
                 _ = try app.applyCommand(.{ .set_instrument = .{ .track = id, .kind = kind } });

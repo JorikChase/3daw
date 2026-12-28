@@ -10,6 +10,7 @@ pub const prim = @import("prim.zig");
 /// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");
+pub const panel_looks = @import("panel_looks.zig");
 pub const skin = @import("skin.zig");
 pub const die = @import("die.zig");
 /// D65/D78 Alien Studio: animation clock + springs, backdrop/glass/orb editors.
@@ -46,6 +47,8 @@ test {
     _ = @import("click_fixes_test.zig"); // click-through fixes, D188–D190
     _ = @import("edit_menu_ui.zig"); // D177 J2 Edit menu
     _ = @import("live_workflow_test.zig");
+    _ = @import("values_test.zig");
+    _ = @import("panel_looks_test.zig");
     _ = @import("clip_view_test.zig"); // Clip View: boxes + sample editor
     _ = @import("clip_view_midi_test.zig"); // MIDI Clip View: boxes + the embedded piano roll
     _ = @import("live_layout_test.zig");
@@ -63,6 +66,8 @@ test {
     _ = anim;
     _ = aero;
     _ = @import("magic_ui.zig");
+    _ = @import("station_ui.zig"); // D194
+    _ = @import("station_test.zig");
     _ = @import("lab_ui.zig"); // D142 Specimen Lab
     _ = @import("lab_test.zig");
     _ = @import("specimen_proto.zig"); // D158 design study

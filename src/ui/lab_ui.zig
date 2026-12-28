@@ -37,6 +37,16 @@ pub const Hit = enum(u8) { star, ring, branch, band, gene, lock, macro, mode, sl
 pub fn code(h: Hit, i: usize) u16 {
     return (@as(u16, @intFromEnum(h)) << 8) | @as(u16, @intCast(i));
 }
+/// D193: the parameter behind a macro or gene slider.
+pub fn paramOf(v: *const View, c: u16) ?u32 {
+    _ = v;
+    const i: usize = c & 0xff;
+    return switch (hitOf(c)) {
+        .macro => if (i < macro_param.len) @intCast(macro_param[i]) else null,
+        .gene => if (i < G.n_dna) @intCast(S.dna0 + i) else null,
+        else => null,
+    };
+}
 fn hitOf(c: u16) Hit {
     return @enumFromInt(@as(u8, @intCast(c >> 8)));
 }
@@ -234,7 +244,7 @@ fn advanceFloat(v: *View, p: *const core.Project) void {
                 return;
             };
             const src = &p.tracks.items[sloc.track].devices.items[sloc.device];
-            const want: *const [core.fx.max_params]f32 = if (v.lab.fl_slot) |sl| (if (src.slots[sl].used) &src.slots[sl].fx else &src.fx) else &src.fx;
+            const want: []const f32 = if (v.lab.fl_slot) |sl| (if (src.slots[sl].used) &src.slots[sl].fx else &src.fx) else &src.fx;
             for (0..core.fx.specs(.specimen).len) |k| if (d.fx[k] != want[k]) {
                 v.edit(.{ .set_fx_param = .{ .device = d.id, .param = @intCast(k), .value = want[k] } }, key);
             };
@@ -616,7 +626,7 @@ pub fn auditionOf(mode: G.BranchMode, b: u8) struct { key: u8, vel: f32 } {
     };
 }
 
-pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods: @import("types.zig").Mods) void {
+pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, mods: @import("types.zig").Mods) void {
     const c = target.lab;
     const i: usize = c & 0xff;
     const h = hitOf(c);
@@ -680,7 +690,6 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods
         .star, .ring, .macro, .gene => {
             v.lab.drag = c;
             v.drag = .lab_drag;
-            if (h == .gene and clicks >= 2) return set(v, S.dna0 + i, 0, key);
             pointerDrag(v, x, y);
         },
         .branch => {
@@ -782,7 +791,7 @@ pub fn breedParams(fx: *const [core.fx.max_params]f32) [core.fx.max_params]f32 {
     const sb: u32 = @intFromFloat(@round(fx[S.seed_b]));
     const b = G.toDna(&G.Genome.fromSeed(sb));
     var hsh: u64 = 0xcbf29ce484222325;
-    for (fx) |x| hsh = (hsh ^ @as(u32, @bitCast(x))) *% 0x100000001b3;
+    for (fx[0..core.fx.common_params]) |x| hsh = (hsh ^ @as(u32, @bitCast(x))) *% 0x100000001b3;
     const child = G.breed(&a, &b, G.locksOf(fx), fx[S.atonality], hsh);
     const sa: u32 = @intFromFloat(@round(fx[S.seed_a]));
     const base = G.toDna(&G.Genome.fromSeed(sa));

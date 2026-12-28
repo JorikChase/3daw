@@ -193,7 +193,8 @@ fn evalEdge(s: *const Shape, x: f32, after: bool) f32 {
 fn pt(x: f32, y: f32) Point {
     return .{ .x = x, .y = y };
 }
-fn sm(x: f32, y: f32, slope: f64) Point {
+/// Not inlined: LLVM (zig 0.16, wasm32 with simd128) fails to compile the sine in `bake` otherwise.
+noinline fn sm(x: f32, y: f32, slope: f64) Point {
     return .{ .x = x, .y = y, .seg = .smooth, .tan = tanOf(slope) };
 }
 fn set(s: *Shape, list: []const Point) void {

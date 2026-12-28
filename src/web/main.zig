@@ -221,6 +221,7 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     };
     app.atlas = try ui.text.Atlas.initBytes(gpa, reg, med, .{ tok.font_sm, tok.font_xs, tok.font_micro, tok.font_xl }, scale);
     app.view = try ui.View.init(gpa, tok);
+    app.view.plook.loader = ui.panel_looks.storeLoader(&app.themes); // D196
     app.view.resize(w, h, scale);
     app.view.glyphs = app.atlas.glyphs();
     app.view.media = .{ .ctx = app, .get = lookup };
@@ -228,6 +229,7 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     app.view.response = .{ .call = appcore.Core.eqResponse };
     app.view.shape_eval = .{ .call = appcore.Core.shapeEval };
     app.view.shaper_scope = .{ .ctx = &app.core, .read = appcore.Core.shaperScope };
+    app.view.station_live = .{ .ctx = &app.core, .available = appcore.Core.station_available, .read = appcore.Core.stationLive };
     app.view.palette_provider = .{ .query_scoped = palQuery, .revision = palRevision };
     app.view.eq_provider = app.core.eqc.provider();
     app.view.tune_provider = app.core.tunec.provider();

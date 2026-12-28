@@ -44,6 +44,8 @@ pub const Editor = enum(u8) {
     orbs,
     /// D142: the Specimen Lab (branches, stars, DNA bands, slots, breeding).
     specimen_lab,
+    /// D194/D195: the Synth Station's panels.
+    synth_station,
     /// R19/A53: step sequencer on any MIDI clip (the Patterns + Playlist channel rack).
     step_seq,
     /// R19: the pattern list (MIDI contents / link groups, D69).
@@ -81,6 +83,7 @@ pub const Editor = enum(u8) {
             .tool => "Tool editor",
             .organism => "Organism",
             .specimen_lab => "Specimen Lab",
+            .synth_station => "Synth Station",
             .orbs => "Sample orbs",
             .magic => "3MAGIC",
             .step_seq => "Step sequencer",
@@ -105,7 +108,7 @@ pub const Editor = enum(u8) {
             .{ "piano", .clip },            .{ "piano_roll", .clip },       .{ "transport", .control_bar },
             .{ "arrange", .arrangement },   .{ "playlist", .arrangement },  .{ "edit", .arrangement },
             .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
-            .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs }, .{ "lab", .specimen_lab }, .{ "specimen", .specimen_lab }, .{ "3magic", .magic }, .{ "alchemy", .magic },
+            .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs }, .{ "lab", .specimen_lab }, .{ "specimen", .specimen_lab }, .{ "station", .synth_station }, .{ "3magic", .magic }, .{ "alchemy", .magic },
             .{ "command_line", .cmdline },  .{ "console", .cmdline },       .{ "log", .syslog },          .{ "system_log", .syslog }, .{ "devtools", .inspector }, .{ "undo", .history }, .{ "undo_tree", .history }, .{ "timeline", .history },
             .{ "", .empty },
         };
@@ -114,7 +117,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .specimen_lab, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .history, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .specimen_lab, .synth_station, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .history, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };
@@ -176,6 +179,9 @@ pub const Node = struct {
     time_zoom: f32 = 0,
     /// D191: this panel's glass when it floats (auto = the app setting, D187).
     glass: Glass = .auto,
+    /// D196: this panel's own look and palette (theme ids; empty = same as the app / the look's).
+    look: Name = .{},
+    palette: Name = .{},
     live: bool = true,
 
     pub fn isSplit(n: *const Node) bool {

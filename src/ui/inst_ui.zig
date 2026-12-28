@@ -496,7 +496,7 @@ fn padRow(v: *View, did: []const u8, label: []const u8, tag: vw.Target, id: []co
         .custom = wg.drawBar,
         .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = color }),
     });
-    k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+    k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim }, .{ .value_of = tag });
 }
 
 const WaveCtx = struct { t: *const tk.Tokens, color: tk.Rgba, wave: ?[4]f32, u0: f32, u1: f32, alpha: f32, rev: bool };
@@ -786,7 +786,7 @@ fn devOf(p: *const core.Project, id: Id) ?*const core.Device {
     return &p.tracks.items[loc.track].devices.items[loc.device];
 }
 
-pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: @import("types.zig").Mods, clicks: u32) void {
+pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, y: f32, mods: @import("types.zig").Mods) void {
     switch (target) {
         .inst_pad => |ip| {
             const loc = p.findDevice(ip.dev) orelse return;
@@ -811,14 +811,14 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
         .rack_choke => |pid| {
             const pl = P.findPad(p, pid) orelse return;
             const pd = &p.tracks.items[pl.track].pads.items[pl.index];
-            const g: u8 = if (clicks >= 2) 0 else if (mods.shift) (pd.choke + 16) % 17 else (pd.choke + 1) % 17;
-            v.edit(.{ .set_pad = .{ .pad = pid, .choke = g } }, 0);
+            const g: u8 = if (mods.shift) (pd.choke + 16) % 17 else (pd.choke + 1) % 17;
+            v.drag_serial +%= 1;
+            v.edit(.{ .set_pad = .{ .pad = pid, .choke = g } }, v.dragKey(0xCC, pid));
         },
         .pad_param => |pp| {
             const pl = P.findPad(p, pp.pad) orelse return;
             const pd = &p.tracks.items[pl.track].pads.items[pl.index];
             const s = F.pad_specs[pp.param];
-            if (clicks >= 2) return v.edit(.{ .set_pad_param = .{ .pad = pp.pad, .param = pp.param, .value = s.def } }, 0);
             switch (s.scale) {
                 .toggle => return v.edit(.{ .set_pad_param = .{ .pad = pp.pad, .param = pp.param, .value = if (pd.p[pp.param] >= 0.5) 0 else 1 } }, 0),
                 .choice => return v.edit(.{ .set_pad_param = .{ .pad = pp.pad, .param = pp.param, .value = @mod(pd.p[pp.param] + 1, @as(f32, @floatFromInt(s.choices.len))) } }, 0),

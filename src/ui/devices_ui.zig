@@ -43,7 +43,7 @@ pub fn deviceName(d: *const core.Device) []const u8 {
         .eq => "EQ",
         .shaper => "Shaper",
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxui.kindName(d.kind),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxui.kindName(d.kind),
     };
 }
 
@@ -119,6 +119,7 @@ pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
         .drums => 980,
         .specimen => 860,
         .fm => 620,
+        .station => 1180,
     };
 }
 
@@ -133,6 +134,7 @@ pub fn minWidth(d: *const core.Device) f32 {
         .scope, .correlation, .width => 300,
         .spectrum, .loudness => 360,
         .sampler, .drums, .specimen, .fm => 520,
+        .station => 640,
     };
 }
 
@@ -381,7 +383,7 @@ fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) 
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxBody(v, DL, p, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
         }
     }
 }
@@ -427,7 +429,7 @@ pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => fxBody(v, DL, p, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
         }
     }
     k.finish();
@@ -649,7 +651,7 @@ fn shaperBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track
                 .custom = wg.drawBar,
                 .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
             });
-            k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+            k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim }, .{ .value_of = .{ .shaper_param = .{ .target = sel, .param = @intCast(i) } } });
             k.leaf(.{ .w = .fixed, .wv = 4 });
         }
     }
@@ -849,7 +851,7 @@ fn pluginBody(v: *View, L: Layout, tr: *const core.Track, dev: *const core.Devic
                     .custom = wg.drawBar,
                     .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = prm.value }),
                 });
-                k.text(k.fmt("{s}", .{prm.display}), .{ .face = .micro, .color = t.text_dim });
+                k.textOpts(k.fmt("{s}", .{prm.display}), .{ .face = .micro, .color = t.text_dim }, .{ .value_of = .{ .plugin_param = .{ .dev = dev.id, .index = i } } });
             }
         }
     }
@@ -940,7 +942,7 @@ pub fn beatsControls(v: *View, c: *const core.Clip, compact: bool) void {
     wg.button(k, t, LK.Opts{ .id = "clip_bar.tloop", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 1 } }, .role = "button", .name = "Transient Loop Mode", .value = k.fmt("\"{s}\"", .{@tagName(w.transient_loop)}), .actions = "[\"click\"]", .w = .fixed, .wv = if (compact) 58 else 66, .h = .fixed, .hv = 16 }, tloop_labels[@intFromEnum(w.transient_loop)], false, t.accent);
     if (compact) return;
     wg.button(k, t, LK.Opts{ .id = "clip_bar.tenv_down", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 2, .delta = -1 } }, .role = "button", .name = "Transient Envelope down", .actions = "[\"click\",\"double_click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
-    k.text(k.fmt("Env {d:.0}", .{w.transient_env}), .{ .face = .xs_medium, .color = t.text_primary });
+    k.textOpts(k.fmt("Env {d:.0}", .{w.transient_env}), .{ .face = .xs_medium, .color = t.text_primary }, .{ .value_of = .{ .clip_beats = .{ .clip = c.id, .what = 2 } } });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.tenv_up", .tag = .{ .clip_beats = .{ .clip = c.id, .what = 2, .delta = 1 } }, .role = "button", .name = "Transient Envelope up", .value = k.fmt("{{\"envelope\":{d:.0}}}", .{w.transient_env}), .actions = "[\"click\",\"double_click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
 }
 
@@ -967,7 +969,7 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     k.leaf(.{ .w = .fixed, .wv = 6 });
     k.text("Transpose", .{ .face = .micro, .color = t.text_dim });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_down", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = -1 } }, .role = "button", .name = "Transpose down", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "-", false, t.accent);
-    k.text(k.fmt("{d:>3} st{s}", .{ w.transpose, if (w.detune != 0) k.fmt(" {d:.0} ct", .{w.detune}) else "" }), .{ .face = .xs_medium, .color = if (w.on) t.text_primary else t.text_dim });
+    k.textOpts(k.fmt("{d:>3} st{s}", .{ w.transpose, if (w.detune != 0) k.fmt(" {d:.0} ct", .{w.detune}) else "" }), .{ .face = .xs_medium, .color = if (w.on) t.text_primary else t.text_dim }, .{ .value_of = .{ .clip_transpose = .{ .clip = cid, .delta = 0 } } });
     wg.button(k, t, LK.Opts{ .id = "clip_bar.transpose_up", .tag = .{ .clip_transpose = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Transpose up", .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
     loopControls(v, p, cid);
     // clip gain (Live: the Gain slider of the audio Clip View), ±1 dB; the waveform follows it
@@ -977,9 +979,9 @@ fn clipWarpBar(v: *View, p: *const core.Project) void {
     { // Live's Gain slider: drag (⇧ fine), click and type a value, double-click 0 dB
         const live = @import("live_hdr_ui.zig");
         var lb: [32]u8 = undefined;
-        const label = k.fmt("{s}", .{live.gainLabel(v, cid, c.gain_db, &lb)});
+        const label = k.fmt("{s}", .{live.gainLabel(c.gain_db, &lb)});
         const u = (c.gain_db - live.gain_min) / (live.gain_max - live.gain_min);
-        const typing = if (v.lh.gain_edit) |g| g.clip == cid else false;
+        const typing = vw.values.isEditing(v, .{ .clip_gain_bar = cid });
         wg.sliderLeaf(k, LK.Opts{ .id = "clip_bar.gain", .tag = .{ .clip_gain_bar = cid }, .role = "slider", .name = "Clip gain", .value = k.fmt("{{\"current\":{d:.2},\"min\":{d},\"max\":{d},\"unit\":\"dB\",\"editing\":{}}}", .{ c.gain_db, live.gain_min, live.gain_max, typing }), .actions = "[\"drag\",\"click\",\"double_click\",\"type\"]", .w = .fixed, .wv = 84, .h = .fixed, .hv = 16 }, t, u, label, if (typing) tk.withAlpha(t.accent, 70) else tk.withAlpha(t.text_dim, 200)); // the track fader's fill; a faint accent while typing
     }
     wg.button(k, t, LK.Opts{ .id = "clip_bar.gain_up", .tag = .{ .clip_gain_step = .{ .clip = cid, .delta = 1 } }, .role = "button", .name = "Clip gain up", .value = k.fmt("{{\"gain_db\":{d:.2}}}", .{c.gain_db}), .actions = "[\"click\"]", .w = .fixed, .wv = 16, .h = .fixed, .hv = 16 }, "+", false, t.accent);
@@ -1040,7 +1042,7 @@ pub fn loopControls(v: *View, p: *const core.Project, cid: core.Id) void {
         k.leaf(.{ .w = .fixed, .wv = 4 });
         k.text(nm, .{ .face = .micro, .color = t.text_dim });
         wg.button(k, t, LK.Opts{ .id = id2[0], .tag = .{ .clip_loop_step = .{ .clip = cid, .what = @intCast(w), .delta = -1 } }, .role = "button", .name = k.fmt("{s} earlier", .{nm}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "-", false, t.accent);
-        k.text(beatLabel(k, val, beat), .{ .face = .xs_medium, .color = t.text_primary });
+        k.textOpts(beatLabel(k, val, beat), .{ .face = .xs_medium, .color = t.text_primary }, .{ .value_of = .{ .clip_loop_step = .{ .clip = cid, .what = @intCast(w), .delta = 0 } } });
         wg.button(k, t, LK.Opts{ .id = id2[1], .tag = .{ .clip_loop_step = .{ .clip = cid, .what = @intCast(w), .delta = 1 } }, .role = "button", .name = k.fmt("{s} later", .{nm}), .actions = "[\"click\"]", .w = .fixed, .wv = 14, .h = .fixed, .hv = 16 }, "+", false, t.accent);
     }
 }
@@ -1078,13 +1080,43 @@ pub fn setSwitch(v: *View, p: *const core.Project, target: vw.Target, on: bool) 
     }
 }
 
-fn loopStep(v: *View, p: *const core.Project, cid: core.Id, what: u8, delta: i8) void {
+/// D193: the Start / Loop start / Loop end numbers as values: beats from 1 (audio), bar.beat.16th
+/// (MIDI clips, whose units are ticks).
+pub fn loopVal(p: *const core.Project, cid: core.Id, what: u8) ?vw.values.Val {
+    const lv = loopView(p, cid) orelse return null;
+    const names = [_][]const u8{ "Start", "Loop start", "Loop end" };
+    if (what >= names.len) return null;
+    const x: f64 = @floatFromInt(switch (what) {
+        0 => lv.offset,
+        1 => lv.lp.start,
+        else => lv.lp.end,
+    });
+    const def: f64 = if (what == 2) @floatFromInt(lv.offset + lv.span) else if (what == 1) @floatFromInt(lv.offset) else 0;
+    if (p.findClip(cid) == null) return .{ .x = x, .def = def, .min = 0, .max = 1e12, .unit = .bbs, .name = names[what], .bpb = p.beats_per_bar, .step = 1 };
+    const beat: f64 = @floatFromInt(beatUnits(p, cid));
+    return .{ .x = x / beat + 1, .def = def / beat + 1, .min = 1, .max = 1e9, .unit = .beat_pos, .name = names[what] };
+}
+
+pub fn setLoopVal(v: *View, p: *const core.Project, cid: core.Id, what: u8, x: f64, key: u64) void {
     const lv = loopView(p, cid) orelse return;
-    const d = beatUnits(p, cid) * delta;
-    var lp = lv.lp;
-    if (lp.end <= lp.start) lp = .{ .on = lp.on, .start = lv.offset, .end = lv.offset + lv.span };
+    const units: i64 = @intFromFloat(@round(if (p.findClip(cid) == null) x else (x - 1) * @as(f64, @floatFromInt(beatUnits(p, cid)))));
+    loopMove(v, p, cid, what, units - switch (what) {
+        0 => lv.offset,
+        1 => lv.lp.start,
+        else => lv.lp.end,
+    }, key);
+}
+
+fn loopStep(v: *View, p: *const core.Project, cid: core.Id, what: u8, delta: i8) void {
     const key = v.dragKey(0x10F, cid);
     v.drag_serial +%= 1;
+    loopMove(v, p, cid, what, beatUnits(p, cid) * delta, key);
+}
+
+fn loopMove(v: *View, p: *const core.Project, cid: core.Id, what: u8, d: i64, key: u64) void {
+    const lv = loopView(p, cid) orelse return;
+    var lp = lv.lp;
+    if (lp.end <= lp.start) lp = .{ .on = lp.on, .start = lv.offset, .end = lv.offset + lv.span };
     switch (what) {
         0 => { // the start marker (position): a trim that keeps the clip where it is
             const off = @max(0, lv.offset + d);
@@ -1159,7 +1191,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const prov = v.plugin_params orelse return;
             const prm = prov.get(prov.ctx, pr.dev, pr.index) orelse return;
             const r = (v.findNode(target) orelse return).rect;
-            const val = std.math.clamp((x - r.x) / r.w, 0, 1); // click sets, drag adjusts
+            const val = prm.value; // D193: a press never changes a value, a drag adjusts it
             v.req(.{ .plugin_param = .{ .device = pr.dev, .param = prm.id, .value = val, .gesture = .begin } });
             v.drag = .{ .plugin_param = .{ .dev = pr.dev, .param = prm.id, .x0 = x, .v0 = val, .w = r.w, .last = val } };
         },

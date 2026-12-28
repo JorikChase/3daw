@@ -38,6 +38,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     engine.addImport("dsp", dsp);
     engine.addImport("io", io);
     engine.addImport("plugins", plugins);
+    engine.addImport("synth", @import("../synth/build_part.zig").stub(b, core, target, optimize)); // D194: no engine in the browser yet
     // D139: no Ableton Link in a browser (no UDP multicast): the stub, `available = false`
     const link = M.mod(b, "src/link/root.zig", target, optimize);
     const lopts = b.addOptions();

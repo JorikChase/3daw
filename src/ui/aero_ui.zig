@@ -237,14 +237,14 @@ pub fn emitBackdrop(v: *View, e: *draw.Emitter, full: Rect) void {
     for (0..strips) |k| {
         const q = (@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(strips));
         const c = if (q < 0.5) tk.mix(a.sky[0], a.sky[1], q * 2) else tk.mix(a.sky[1], a.sky[2], (q - 0.5) * 2);
-        e.rect(.{ .x = 0, .y = full.y + @as(f32, @floatFromInt(k)) * sh, .w = full.w, .h = sh + 1 }, c, 0, full);
+        e.rect(.{ .x = full.x, .y = full.y + @as(f32, @floatFromInt(k)) * sh, .w = full.w, .h = sh + 1 }, c, 0, full);
     }
     const t = lifeT(v);
     if (a.shafts > 0) {
         const n_sh: usize = 5;
         for (0..n_sh) |k| {
             const kf: f32 = @floatFromInt(k);
-            const x = full.w * (0.12 + kf * 0.19) + @sin(t * 0.21 + kf) * 18;
+            const x = full.x + full.w * (0.12 + kf * 0.19) + @sin(t * 0.21 + kf) * 18;
             const w = full.w * 0.045 + kf * 6;
             const col = if (l.aero.backdrop == .abyss) (if (k % 2 == 0) hex("#50ffc8") else hex("#8c64ff")) else hex("#ffffff");
             const k_al: f32 = if (l.aero.backdrop == .abyss) 70 else 46;
@@ -372,6 +372,7 @@ fn seedFrom(v: *View, p: *const core.Project) void {
             if (g >= gene_budget) break;
             // D142: the Specimen Lab's own controls (branches, DNA, stars) are not bred here
             if (nd.kind == .specimen and i >= core.fx.specimen.n_classic) break;
+            if (nd.kind == .station and !(sp.automatable and core.station.inUse(&nd.fx, i))) continue;
             const vol = std.mem.eql(u8, sp.name, "Volume") or std.mem.eql(u8, sp.name, "Voices");
             if (vol) continue; // mutating the level or the voice count is not a sound change
             var gene: Gene = .{ .id = @intCast(i), .steps = switch (sp.scale) {

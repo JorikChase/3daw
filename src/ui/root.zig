@@ -28,6 +28,7 @@ pub const glass_slider = @import("glass_slider.zig");
 /// D59 / R14 §5 theme files (look + loader, hot reload, guard rails).
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");
+pub const panel_looks = @import("panel_looks.zig");
 pub const skin = @import("skin.zig");
 /// D65/D78 Alien Studio: animation clock + springs, backdrop/glass/orb editors.
 pub const anim = @import("anim.zig");

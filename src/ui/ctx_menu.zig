@@ -142,6 +142,8 @@ pub const Act = union(enum) {
     pr_color,
     browser_fold: bool,
     look: u8,
+    /// D196: the Layout & Look sheet on this panel (its own look and colours).
+    panel_look,
     /// D164 round 2: lab_ui.setLook (0 Classic … 6 cycle), 7 = Large.
     specimen_look: u8,
     menu_style: Style,
@@ -516,6 +518,8 @@ fn buildItems(v: *View) void {
     const cz = add(s, top, "Customize", .sub, null);
     const look = add(s, cz, "Look", .sub, null);
     for (looks, 0..) |l, k| _ = add(s, look, l.label, .{ .look = @intCast(k) }, std.mem.eql(u8, v.tok.look.id.slice(), l.id));
+    // D196: this panel's own look and colours, picked from pictures (the sheet, on this panel)
+    if (s.area != at.nil and av.tree(v).nodes[s.area].live and !av.tree(v).nodes[s.area].isSplit()) _ = add(s, look, "This panel's look…", .panel_look, null);
     const den = add(s, cz, "Density", .sub, null);
     const cur_d = currentDensity(v);
     for (densities, 0..) |d, k| _ = add(s, den, d.label, .{ .density = @intCast(k) }, cur_d == k);
@@ -691,6 +695,12 @@ fn run(v: *View, a: Act) void {
         .pr_fit => if (L.panel.w > 0 and v.bottom == .piano) zoom.prFitClip(v, piano.parts(L), p),
         .browser_fold => |on| v.ws.browser.open = @splat(on),
         .look => |k| v.req(.{ .set_look = .{ .id = looks[k].id } }),
+        .panel_look => {
+            const i = s.area;
+            const ll = @import("layout_look_ui.zig");
+            ll.open(v, .panels);
+            v.ll.sel = i;
+        },
         .specimen_look => |k| if (k == 7) @import("lab_ui.zig").toggleLarge(v) else @import("lab_ui.zig").setLook(v, k),
         .menu_style => |st| setStyle(v, st),
         .glass => |on| setGlass(v, on),

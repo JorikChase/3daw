@@ -249,7 +249,7 @@ test "live layout: clip gain slider drags, types a value, double-click resets" {
     try testing.expect(g1 > 4 and g1 < 8);
     // click without moving: type −7.5, Return
     try f.click(.{ .clip_gain_bar = cid }, .{});
-    try testing.expect(live.gainEditing(&f.v));
+    try testing.expect(view.values.editing(&f.v));
     try f.v.inject(.{ .text = .{ .text = "-7,5" } });
     try f.key(.enter, .{});
     try testing.expectApproxEqAbs(@as(f32, -7.5), f.p.tracks.items[f.idx(f.tracks[0])].clips.items[0].gain_db, 0.01);
@@ -265,8 +265,4 @@ test "live layout: clip gain slider drags, types a value, double-click resets" {
     try f.v.inject(.{ .pointer_up = .{ .x = c[0], .y = c[1] } });
     try f.frame();
     try testing.expectEqual(@as(f32, 0), f.p.tracks.items[f.idx(f.tracks[0])].clips.items[0].gain_db);
-    // the parser clamps and refuses junk
-    try testing.expectEqual(@as(?f32, 24), live.parseGain("+99"));
-    try testing.expectEqual(@as(?f32, null), live.parseGain(""));
-    try testing.expectEqual(@as(?f32, -70), live.parseGain("-200"));
 }

@@ -141,7 +141,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                 .custom = wg.drawBar,
                 .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u, .color = neon }),
             });
-            k.text(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim });
+            k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim }, .{ .value_of = .{ .fx_param = .{ .dev = dev.id, .param = @intCast(i) } } });
         }
     }
     var c: Ctx = .{ .t = t, .kind = dev.kind, .av = av, .fx = undefined, .neon = neon, .bypass = dev.bypass };

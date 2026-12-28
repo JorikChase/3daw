@@ -7,11 +7,15 @@ const std = @import("std");
 
 /// D100 live-devices: 64 (was 32) for the FM synth (Live Operator imports); the project file
 /// stores each kind's own count, so older files load unchanged.
-/// Per-device params (D164 phase 2: 128, room for the Specimen's 16 routes). Saved as one key per
-/// index, so projects saved with 64 load unchanged (the new params read as their 0 = inert).
-pub const max_params = 128;
+/// Per-device params. Saved as one key per index, so projects saved with fewer load unchanged (the
+/// new params read as their 0 = inert). D194: 1024 (was 128) for the Synth Station; the other kinds
+/// use, save and sync the first `common_params` at most.
+pub const max_params = 1024;
+pub const common_params = 128;
+const station = @import("station.zig");
 
-pub const Scale = enum { lin, log, choice, toggle };
+/// `step`: whole numbers without names.
+pub const Scale = enum { lin, log, choice, toggle, step };
 
 pub const Spec = struct {
     name: []const u8,
@@ -50,12 +54,14 @@ pub const Kind = enum {
     specimen,
     // ---- D100 live-devices: four-operator FM synth (Live Operator imports), dsp/fm.zig
     fm,
+    // ---- D194 Synth Station (core/station.zig; the engine is in src/synth)
+    station,
 };
 
 /// Native instruments: receive the track's notes (chain index 0, `Device.instrument`).
 pub fn isInstrument(k: Kind) bool {
     return switch (k) {
-        .sampler, .drums, .specimen, .fm => true,
+        .sampler, .drums, .specimen, .fm, .station => true,
         else => false,
     };
 }
@@ -818,6 +824,7 @@ pub fn specs(k: Kind) []const Spec {
         .drums => &drums_specs,
         .specimen => &specimen_specs,
         .fm => &fm_specs,
+        .station => &station.specs,
     };
 }
 
@@ -839,7 +846,7 @@ pub fn defaults(k: Kind) [max_params]f32 {
 pub fn clampReal(s: Spec, x: f32) f32 {
     const c = std.math.clamp(x, s.min, s.max);
     return switch (s.scale) {
-        .choice => @round(c),
+        .choice, .step => @round(c),
         .toggle => if (c >= 0.5) 1 else 0,
         else => c,
     };
@@ -875,8 +882,10 @@ pub fn formatSpec(s: Spec, x: f32, buf: []u8) []const u8 {
     return switch (s.scale) {
         .choice => s.choices[@intFromFloat(@min(@round(clampReal(s, x)), @as(f32, @floatFromInt(s.choices.len - 1))))],
         .toggle => if (x >= 0.5) "On" else "Off",
+        .step => std.fmt.bufPrint(buf, "{d:.0}", .{x}) catch "",
         else => blk: {
             if (std.mem.eql(u8, s.unit, ":1")) break :blk if (x >= 100) "∞:1" else std.fmt.bufPrint(buf, "{d:.1}:1", .{x}) catch "";
+            if (std.mem.eql(u8, s.unit, "vol")) break :blk if (x <= 0.001) "−∞ dB" else std.fmt.bufPrint(buf, "{d:.1} dB", .{60 * std.math.log10(x)}) catch "";
             if (std.mem.eql(u8, s.unit, "%")) break :blk std.fmt.bufPrint(buf, "{d:.0} %", .{x * 100}) catch "";
             if (std.mem.eql(u8, s.unit, "Hz") and x >= 1000) break :blk std.fmt.bufPrint(buf, "{d:.2} kHz", .{x / 1000}) catch "";
             if (std.mem.eql(u8, s.unit, "s")) break :blk if (x < 1) std.fmt.bufPrint(buf, "{d:.0} ms", .{x * 1000}) catch "" else std.fmt.bufPrint(buf, "{d:.2} s", .{x}) catch "";
@@ -892,6 +901,10 @@ pub const mcp_doc: []const u8 = blk: {
     var s: []const u8 = "Param index (ParamAddr.param; automation/modulation address the same index). ";
     for (std.meta.fields(Kind)) |f| {
         s = s ++ f.name ++ ": ";
+        if (std.mem.eql(u8, f.name, "station")) { // 965 params: listed by its own tool
+            s = s ++ "see the station_params tool; ";
+            continue;
+        }
         for (specs(@enumFromInt(f.value)), 0..) |sp, i| {
             if (sp.hidden) continue;
             s = s ++ std.fmt.comptimePrint("{d} {s}", .{ i, sp.name });
@@ -919,7 +932,7 @@ test "fx specs: defaults in range, norm round-trips, names unique per kind" {
             try testing.expect(s.def >= s.min and s.def <= s.max);
             try testing.expect(s.scale != .log or s.min > 0);
             try testing.expectApproxEqRel(clampReal(s, s.def), fromNorm(s, toNorm(s, s.def)), 1e-4);
-            for (ss[i + 1 ..]) |o| try testing.expect(!std.mem.eql(u8, s.name, o.name));
+            if (k != .station) for (ss[i + 1 ..]) |o| try testing.expect(!std.mem.eql(u8, s.name, o.name));
             // hidden state params trail the visible ones (panels slice [0..visibleCount])
             if (i >= visibleCount(k)) try testing.expect(s.hidden) else try testing.expect(!s.hidden);
         }

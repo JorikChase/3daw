@@ -167,6 +167,7 @@ const GpuWindow = struct {
         errdefer w.atlas.deinit(gpa);
         w.gpu = try gpu_mod.Gpu.init(w.os.surfaceSource(), @intFromFloat(sz.w * sz.scale), @intFromFloat(sz.h * sz.scale), opts.transparent, w.atlas.pixels, text.atlas_w, text.atlas_h, @as([*]const u32, @ptrCast(&tok.ramps))[0 .. tk.ramp_rows * 256], tk.ramp_rows, view_mod.View.max_instances);
         w.view = try view_mod.View.init(gpa, tok);
+        w.view.plook.loader = @import("panel_looks.zig").storeLoader(&w.themes); // D196
         w.view.resize(sz.w, sz.h, sz.scale);
         w.view.glyphs = w.atlas.glyphs();
         w.view.media = .{ .ctx = w, .get = lookup };
@@ -178,6 +179,7 @@ const GpuWindow = struct {
         w.view.plugin_params = opts.plugin_params;
         w.view.shape_eval = opts.shape_eval;
         w.view.shaper_scope = opts.shaper_scope;
+        w.view.station_live = opts.station_live;
         w.view.param_info = opts.param_info;
         w.setClear();
         return w;
@@ -506,9 +508,10 @@ const GpuWindow = struct {
     }
 
     /// Handles `Request.copy_text`.
-    pub fn copyToClipboard(_: *GpuWindow, s: []const u8) void {
+    pub fn copyToClipboard(w: *GpuWindow, s: []const u8) void {
         // tests (D166 guides usertest): TDAW_NO_CLIPBOARD=1 keeps the user's clipboard untouched
         if (std.c.getenv("TDAW_NO_CLIPBOARD") != null) return std.log.info("ui: copy to clipboard skipped (TDAW_NO_CLIPBOARD), {d} bytes", .{s.len});
+        if (w.opts.hidden) return; // an offscreen (test) run leaves the user's clipboard alone
         objc.copyToClipboard(s);
     }
 

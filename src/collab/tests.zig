@@ -146,7 +146,7 @@ fn randAddr(r: std.Random, p: *const P.Project) P.ParamAddr {
         .eq => P.params.eq(r.uintLessThan(u32, 8), r.uintLessThan(u32, 5)),
         .shaper => r.uintLessThan(u32, 3),
         .plugin => r.uintLessThan(u32, 4),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => r.uintLessThan(u32, 20), // some invalid
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => r.uintLessThan(u32, 20), // some invalid
     } };
 }
 
@@ -458,7 +458,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
         .move_warp_marker => .{ .move_warp_marker = .{ .marker = anyOf(r, p, "warp_markers"), .frame = r.intRangeAtMost(i64, -2, 40) * 4000, .tick = r.intRangeAtMost(i64, -2, 40) * 176_400 } },
         .remove_warp_marker => .{ .remove_warp_marker = .{ .marker = anyOf(r, p, "warp_markers") } },
         // ---- M5 FX
-        .set_fx_param => .{ .set_fx_param = .{ .device = anyOf(r, p, "devices"), .param = r.uintLessThan(u32, 21), .value = r.float(f32) * 400 - 200 } },
+        .set_fx_param => .{ .set_fx_param = .{ .device = anyOf(r, p, "devices"), .param = r.uintLessThan(u32, if (r.uintLessThan(u8, 6) == 0) 980 else 21), .value = r.float(f32) * 400 - 200 } },
         .set_sidechain => .{ .set_sidechain = .{ .device = anyCompressor(r, p), .track = if (r.uintLessThan(u8, 4) != 0) anyTrack(r, p) else P.none } },
         .add_goodizer => .{ .add_goodizer = .{ .track = anyTrack(r, p), .index = if (r.boolean()) r.uintLessThan(u32, 4) else null } },
         // ---- Linked clips + playlists

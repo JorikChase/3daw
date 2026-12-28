@@ -192,6 +192,9 @@ pub const Core = struct {
     live: std.ArrayList(LiveTake) = .empty,
     ui_live: std.ArrayList(T.RecLive) = .empty,
     live_params: std.ArrayList(T.ParamValue) = .empty,
+    /// D194: composed parameter names (`stationDesc`).
+    name_ring: [256][64]u8 = undefined,
+    name_at: u32 = 0,
     /// D110: live note-ons drained from the engine this frame (`status().live_notes`).
     live_notes: [64]T.LiveNote = undefined,
     live_mods: std.ArrayList(T.ModValue) = .empty,
@@ -1157,7 +1160,7 @@ pub const Core = struct {
             .shaper => if (addr.param == P.params.shaper_phase) d.shape.phase else d.shape.depth,
             .plugin => c.host.vt.pluginValue(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 break :blk core.fx.toNorm(ss[addr.param], d.fx[addr.param]);
@@ -1202,7 +1205,7 @@ pub const Core = struct {
         for (c.project.tracks.items) |t| for (t.devices.items) |d| switch (d.kind) {
             // M5 pitch: a tune device's three slots carry detected Hz, corrected Hz, target note
             // native instruments: level + per-kind values (engine.fx.processInst)
-            .compressor, .limiter, .multiband, .tune, .reverb, .sampler, .drums, .specimen, .fm => if (c.eng.slots.fxs.find(d.id)) |b| {
+            .compressor, .limiter, .multiband, .tune, .reverb, .sampler, .drums, .specimen, .fm, .station => if (c.eng.slots.fxs.find(d.id)) |b| {
                 c.fx_gr.append(c.gpa, .{ .dev = d.id, .gr = b.grDb() }) catch {};
             },
             else => {},
@@ -1312,10 +1315,11 @@ pub const Core = struct {
             .shaper => .{ .name = if (addr.param == P.params.shaper_phase) "Phase" else "Depth", .default = if (addr.param == P.params.shaper_phase) 0 else 1 },
             .plugin => c.host.vt.pluginDesc(c.host.ctx, d.id, addr.param),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => blk: {
                 const ss = core.fx.specs(P.fxKind(d.kind).?);
                 if (addr.param >= ss.len) break :blk null;
                 const sp = ss[addr.param];
+                if (d.kind == .station) break :blk c.stationDesc(d, addr.param);
                 const steps: u32 = switch (sp.scale) {
                     .choice => @intCast(sp.choices.len - 1),
                     .toggle => 1,
@@ -1324,6 +1328,25 @@ pub const Core = struct {
                 break :blk .{ .name = sp.name, .unit = sp.unit, .steps = steps, .default = core.fx.toNorm(sp, sp.def) };
             },
         };
+    }
+
+    /// D194: a station param's name depends on the types chosen ("Send 1 Delay Feedback"), so it is
+    /// composed into a ring of buffers that outlives a frame's worth of names.
+    fn stationDesc(c: *Core, d: *const core.Device, i: u32) T.ParamDesc {
+        const S = core.station;
+        const sp = S.specs[i];
+        const b = &c.name_ring[c.name_at % c.name_ring.len];
+        c.name_at +%= 1;
+        var out: T.ParamDesc = .{ .name = S.label(&d.fx, i, b), .unit = "", .default = core.fx.toNorm(sp, sp.def) };
+        if (S.dynOf(&d.fx, i)) |y| {
+            out.default = y.def;
+            if (y.kind == .int or y.kind == .sw) out.steps = @intFromFloat(@max(1, y.max - y.min));
+        } else switch (sp.scale) {
+            .choice, .step => out.steps = @intFromFloat(sp.max - sp.min),
+            .toggle => out.steps = 1,
+            else => {},
+        }
+        return out;
     }
 
     fn formatParam(ctx: ?*anyopaque, addr: P.ParamAddr, value: f32, buf: []u8) []const u8 {
@@ -1348,10 +1371,11 @@ pub const Core = struct {
             .shaper => std.fmt.bufPrint(buf, "{d:.0} %", .{value * 100}) catch "",
             .plugin => c.host.vt.pluginText(c.host.ctx, d.id, addr.param, value, buf) orelse (std.fmt.bufPrint(buf, "{d:.3}", .{value}) catch ""),
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => blk: {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => blk: {
                 const k = P.fxKind(d.kind).?;
                 const ss = core.fx.specs(k);
                 if (addr.param >= ss.len) break :blk "";
+                if (k == .station) break :blk core.station.text(&d.fx, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
                 break :blk core.fx.format(k, addr.param, core.fx.fromNorm(ss[addr.param], value), buf);
             },
         };
@@ -1365,6 +1389,11 @@ pub const Core = struct {
     pub fn shapeEval(_: ?*anyopaque, shape: *const P.Shape, u: f32) f32 {
         return @floatCast(dsp.shaper.evalCurve(shape, u));
     }
+    pub fn stationLive(ctx: ?*anyopaque, id: core.Id, out: *[T.StationLive.scope_len]f32, src: *[2][T.StationLive.n_src]f32) bool {
+        const c: *Core = @ptrCast(@alignCast(ctx.?));
+        return c.eng.stationLive(id, out, src);
+    }
+    pub const station_available = engine.graph.fx.station.available;
     pub fn shaperScope(ctx: ?*anyopaque, id: core.Id, out: *[2][T.shaper_scope_bins]f32) bool {
         const c: *Core = @ptrCast(@alignCast(ctx.?));
         comptime std.debug.assert(T.shaper_scope_bins == dsp.shaper.scope_bins);

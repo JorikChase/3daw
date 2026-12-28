@@ -86,8 +86,27 @@ pub fn handle(app: *App, r: mcp.InstRequest, a: std.mem.Allocator, s: *Stringify
                 .drums => try s.write(.{ .kind = "drums", .level = g[0], .last_pad = g[1] }),
                 .specimen => try s.write(.{ .kind = "specimen", .level = g[0], .centroid_hz = g[1], .lfo = g[2] }),
                 .fm => try s.write(.{ .kind = "fm", .level = g[0], .voices = g[1] }),
+                .station => try s.write(.{ .kind = "station", .available = @import("engine").graph.fx.station.available, .level = g[0], .voices = g[1], .last_key = g[2] }),
                 else => return error.BadValue,
             }
+        },
+        .station_params => {
+            const loc = app.project.findDevice(r.device) orelse return error.NotFound;
+            const d = &app.project.tracks.items[loc.track].devices.items[loc.device];
+            if (d.kind != .station) return error.BadValue;
+            const S = core.station;
+            const Row = struct { i: usize, name: []const u8, value: f32, text: []const u8, min: f32, max: f32, automatable: bool, choices: []const []const u8 };
+            var out: std.ArrayList(Row) = .empty;
+            for (S.specs, 0..) |sp, i| {
+                const nm = S.label(&d.fx, i, try a.alloc(u8, 96));
+                if (r.name.len > 0) {
+                    if (std.ascii.indexOfIgnoreCase(nm, r.name) == null and std.ascii.indexOfIgnoreCase(sp.name, r.name) == null) continue;
+                } else if (!S.inUse(&d.fx, i)) continue;
+                const ch = S.choicesOf(&d.fx, i);
+                try out.append(a, .{ .i = i, .name = nm, .value = d.fx[i], .text = S.text(&d.fx, i, d.fx[i], try a.alloc(u8, 64)), .min = sp.min, .max = sp.max, .automatable = sp.automatable, .choices = if (i >= S.route0 and i < S.wt0) &.{} else ch });
+                if (out.items.len >= 400) break;
+            }
+            try s.write(.{ .available = @import("engine").graph.fx.station.available, .total = S.n, .params = out.items });
         },
         .rack_load, .rack_swap, .rack_pad_set, .rack_state => return @import("rack_ctl.zig").handle(app, r, a, s),
     }
@@ -147,7 +166,7 @@ fn userPresets(app: *const App, a: std.mem.Allocator, kind: []const u8) ![]Prese
     var out: std.ArrayList(Preset) = .empty;
     var db: [std.fs.max_path_bytes]u8 = undefined;
     const base = userDir(app, &db) catch return out.items;
-    for ([_][]const u8{ "sampler", "drums", "specimen" }) |k| {
+    for ([_][]const u8{ "sampler", "drums", "specimen", "station" }) |k| {
         if (kind.len > 0 and !std.mem.eql(u8, kind, k)) continue;
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const dir_path = std.fmt.bufPrint(&pb, "{s}/{s}", .{ base, k }) catch continue;
@@ -211,9 +230,11 @@ pub fn presetLoad(app: *App, a: std.mem.Allocator, device: core.Id, name: []cons
     }
     // params: every param to the preset's value or its default
     const loc = app.project.findDevice(device) orelse return error.NotFound;
-    const cur = app.project.tracks.items[loc.track].devices.items[loc.device].fx;
     for (F.specs(fk), 0..) |sp, i| {
-        const v = F.clampReal(sp, valueOf(pr.params, sp.name) orelse sp.def);
+        // read again each time: a station's type change resets what depends on it
+        const cur = &app.project.tracks.items[loc.track].devices.items[loc.device].fx;
+        const def = if (want == .station) (if (core.station.dynOf(cur, i)) |y| y.def else sp.def) else sp.def;
+        const v = F.clampReal(sp, valueOf(pr.params, sp.name) orelse def);
         if (v != cur[i]) _ = try app.applyGrouped(.{ .set_fx_param = .{ .device = device, .param = @intCast(i), .value = v } }, key, false);
     }
     // zones: the old ones go
@@ -388,7 +409,7 @@ pub fn specimenImport(app: *App, a: std.mem.Allocator, device: core.Id, path: []
             const l = ap.project.findDevice(dev).?;
             return &ap.project.tracks.items[l.track].devices.items[l.device].fx;
         }
-        fn setAll(ap: *App, dev: core.Id, want: *const [F.max_params]f32, k: u64, count: usize) !void {
+        fn setAll(ap: *App, dev: core.Id, want: []const f32, k: u64, count: usize) !void {
             for (0..count) |i| if (fx(ap, dev)[i] != want[i]) {
                 _ = try ap.applyGrouped(.{ .set_fx_param = .{ .device = dev, .param = @intCast(i), .value = want[i] } }, k, false);
             };

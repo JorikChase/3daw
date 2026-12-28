@@ -298,7 +298,7 @@ fn deviceCore(d: DeviceJ) core.Device {
         if (d.kind == .compressor) nd.sidechain = d.sidechain;
         // D142: snapshot slots, clamped like the params (missing params take their defaults)
         if (d.kind == .specimen) if (d.slots) |sls| for (sls, &nd.slots) |sj, *sl| if (sj) |vals| {
-            sl.* = .{ .used = true, .fx = core.fx.defaults(k) };
+            sl.* = .{ .used = true, .fx = core.fx.defaults(k)[0..core.fx.common_params].* };
             for (vals[0..@min(vals.len, ss.len)], 0..) |x, i| sl.fx[i] = if (std.math.isFinite(x)) core.fx.clampReal(ss[i], x) else ss[i].def;
         };
     } else if (P.deviceSpecs(&nd)) |ss| { // D100: a Live MIDI effect the engine plays
@@ -733,7 +733,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.bypass, d.bypass);
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                     try testing.expectEqualDeep(c.fx, d.fx);
                     try testing.expectEqual(c.sidechain, d.sidechain);
                 },
@@ -1274,6 +1274,11 @@ test "json round trip: native instruments (sampler zones, drum pads, specimen pa
     // D142: a stored snapshot slot and a Lab param survive the file
     _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = sp, .param = core.fx.specimen.atonality, .value = 0.6 } });
     _ = try p.apply(gpa, .{ .specimen_slot = .{ .device = sp, .slot = 4, .op = .store } });
+    // D194: a station keeps every one of its params, the last too
+    const t4 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Station"), .kind = .midi } })).created;
+    const st = (try p.apply(gpa, .{ .set_instrument = .{ .track = t4, .kind = .station } })).created;
+    for ([_]struct { usize, f32 }{ .{ core.station.fxType(4), 1 }, .{ core.station.fxParam(4, 2), 0.7 }, .{ core.station.routeSrc(47), 17 }, .{ core.station.mpe, 1 } }) |x|
+        _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = st, .param = @intCast(x[0]), .value = x[1] } });
     const text = try toJson(gpa, &p);
     defer gpa.free(text);
     var r = try fromJson(gpa, text);

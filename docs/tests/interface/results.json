@@ -1,0 +1,167 @@
+{
+ "part": "interface",
+ "date": "2026-12-28",
+ "passed": 23,
+ "total": 23,
+ "checks": [
+  {
+   "step": "values",
+   "id": "volume.return_types",
+   "pass": true,
+   "detail": "Return over the value opens the field"
+  },
+  {
+   "step": "values",
+   "id": "volume.typed",
+   "pass": true,
+   "detail": "0.0 -> -6.0; Volume set: -6.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "volume.copied",
+   "pass": true,
+   "detail": "Copied -6.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "volume.reset",
+   "pass": true,
+   "detail": "0.0; Volume reset: 0.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "volume.pasted",
+   "pass": true,
+   "detail": "-6.0; Volume pasted: -6.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "volume.one_undo",
+   "pass": true,
+   "detail": "⌘Z: 0.0"
+  },
+  {
+   "step": "values",
+   "id": "tempo.return_types",
+   "pass": true,
+   "detail": "Return over the value opens the field"
+  },
+  {
+   "step": "values",
+   "id": "tempo.typed",
+   "pass": true,
+   "detail": "120.0 -> 98.0; Tempo set: 98 BPM"
+  },
+  {
+   "step": "values",
+   "id": "tempo.copied",
+   "pass": true,
+   "detail": "Copied 98 BPM"
+  },
+  {
+   "step": "values",
+   "id": "tempo.reset",
+   "pass": true,
+   "detail": "120.0; Tempo reset: 120 BPM"
+  },
+  {
+   "step": "values",
+   "id": "tempo.pasted",
+   "pass": true,
+   "detail": "98.0; Tempo pasted: 98 BPM"
+  },
+  {
+   "step": "values",
+   "id": "tempo.one_undo",
+   "pass": true,
+   "detail": "⌘Z: 120.0"
+  },
+  {
+   "step": "values",
+   "id": "compressor.return_types",
+   "pass": true,
+   "detail": "Return over the value opens the field"
+  },
+  {
+   "step": "values",
+   "id": "compressor.typed",
+   "pass": true,
+   "detail": "0.7 -> 0.6667; Threshold set: -20.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.copied",
+   "pass": true,
+   "detail": "Copied -20.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.reset",
+   "pass": true,
+   "detail": "0.7; Threshold reset: -18.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.pasted",
+   "pass": true,
+   "detail": "0.6667; Threshold pasted: -20.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.one_undo",
+   "pass": true,
+   "detail": "⌘Z: 0.7"
+  },
+  {
+   "step": "values",
+   "id": "toast.leaves",
+   "pass": true,
+   "detail": "the note goes by itself"
+  },
+  {
+   "step": "values",
+   "id": "clip.copy",
+   "pass": true,
+   "detail": "⌘C over a clip copies the clip, no value note"
+  },
+  {
+   "step": "looks",
+   "id": "app.unchanged",
+   "pass": true,
+   "detail": "the app look is still Classic"
+  },
+  {
+   "step": "looks",
+   "id": "bar.same_controls",
+   "pass": true,
+   "detail": "39 controls in the Console look too"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "ab": [],
+ "findings": [],
+ "shots": [
+  "01-value-volume-typing.png",
+  "02-value-volume-copied.png",
+  "03-value-tempo-typing.png",
+  "04-value-tempo-copied.png",
+  "05-value-compressor-typing.png",
+  "06-value-compressor-copied.png",
+  "07-panels-mixed.png",
+  "08-panels-mixed-2.png",
+  "09-panels-mixed-3.png",
+  "10-sheet-panels.png",
+  "11-sheet-panel-picked.png",
+  "12-panel-look-and-palette.png",
+  "13-panel-floating.png"
+ ],
+ "data": {
+  "wall_seconds": 28.2,
+  "app_log_tail": "info: 3DAW 38019db-20261228 starting; macOS 27.2.1; pid 76368\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.788 (build 788); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/b/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-76368/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:62083/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+ }
+}
