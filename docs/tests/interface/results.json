@@ -1,8 +1,8 @@
 {
  "part": "interface",
  "date": "2026-12-28",
- "passed": 17,
- "total": 17,
+ "passed": 23,
+ "total": 23,
  "checks": [
   {
    "step": "values",
@@ -78,6 +78,42 @@
   },
   {
    "step": "values",
+   "id": "compressor.return_types",
+   "pass": true,
+   "detail": "Return over the value opens the field"
+  },
+  {
+   "step": "values",
+   "id": "compressor.typed",
+   "pass": true,
+   "detail": "0.7 -> 0.6667; Threshold set: -20.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.copied",
+   "pass": true,
+   "detail": "Copied -20.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.reset",
+   "pass": true,
+   "detail": "0.7; Threshold reset: -18.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.pasted",
+   "pass": true,
+   "detail": "0.6667; Threshold pasted: -20.0 dB"
+  },
+  {
+   "step": "values",
+   "id": "compressor.one_undo",
+   "pass": true,
+   "detail": "⌘Z: 0.7"
+  },
+  {
+   "step": "values",
    "id": "toast.leaves",
    "pass": true,
    "detail": "the note goes by itself"
@@ -114,16 +150,18 @@
   "02-value-volume-copied.png",
   "03-value-tempo-typing.png",
   "04-value-tempo-copied.png",
-  "05-panels-mixed.png",
-  "06-panels-mixed-2.png",
-  "07-panels-mixed-3.png",
-  "08-sheet-panels.png",
-  "09-sheet-panel-picked.png",
-  "10-panel-look-and-palette.png",
-  "11-panel-floating.png"
+  "05-value-compressor-typing.png",
+  "06-value-compressor-copied.png",
+  "07-panels-mixed.png",
+  "08-panels-mixed-2.png",
+  "09-panels-mixed-3.png",
+  "10-sheet-panels.png",
+  "11-sheet-panel-picked.png",
+  "12-panel-look-and-palette.png",
+  "13-panel-floating.png"
  ],
  "data": {
-  "wall_seconds": 23.2,
-  "app_log_tail": "info: 3DAW 7769468-20261228 starting; macOS 27.2.1; pid 74067\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.784 (build 784); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/b/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-74067/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:52981/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
+  "wall_seconds": 28.2,
+  "app_log_tail": "info: 3DAW 38019db-20261228 starting; macOS 27.2.1; pid 76368\ninfo: resources: .\ninfo: plugin scan skipped (test run or --no-plugin-scan); using the cached catalog\ninfo: 3DAW 0.1.788 (build 788); bundle none (dev build); updates off from https://github.com/JorikChase/3daw/releases/latest/download/update.json; mic denied, responsible process /Users/iori/Library/Application Support/Claude/claude-code-fixed/b/claude.app/Contents/MacOS/claude\n3DAW: window open\n3DAW: --no-audio, offline-only\n3DAW: project /var/folders/sy/2lnvszh52_b90l6kf1kcn1m40000gn/T/3daw/session-76368/Untitled.3daw\n3DAW: MCP server at http://127.0.0.1:62083/mcp  (Ctrl-C to quit)\n3DAW: shutting down (signal)\n3DAW: shutdown complete\n"
  }
 }

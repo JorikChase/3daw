@@ -31,7 +31,9 @@ def values(S):
     tid = next(k.split(".")[2] for k in t if k.startswith("arrangement.track.") and k.endswith(".header.gain"))
     gain = f"arrangement.track.{tid}.header.gain"
     dev = S.call("device_add", track=int(tid), kind="compressor")["created"]
-    S.call("ui_click", id=f"arrangement.track.{tid}.header")
+    b = S.tree()[f"arrangement.track.{tid}.header"]["bounds"]  # [x, y, w, h] or a dict
+    x, y = (b["x"], b["y"]) if isinstance(b, dict) else b[:2]
+    S.call("ui_click", x=x + 40, y=y + 10)  # the name: the middle of the row is the I/O column
     time.sleep(0.5)
     t = S.tree()
     bars = [k for k, v in t.items() if v.get("name") == "Threshold" and v.get("role") == "slider"]
