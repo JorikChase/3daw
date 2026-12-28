@@ -116,6 +116,7 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
         // the track is what is selected now: S, C, Delete no longer reach a clip or time range elsewhere
         @import("arrsel_ui.zig").clearSel(v);
         v.pr.sel_clip = null;
+        if (src == .mixer) v.scrollToTrack(i); // the timeline shows the strip's track
     }
     v.sel_clip = null;
     if (p.tracks.items[i].role == .main or !lh.isSelected(v, id)) return true;

@@ -265,7 +265,7 @@ pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const text = d.text[0..d.len];
     const t = &v.tok;
     const full = Rect{ .w = L.w, .h = L.h };
-    const w = @min(e.measure(.xs_medium, text) + 16, L.w - 8);
+    const w = @min(e.measure(.xs_medium, text) + 18, L.w - 8);
     // under the pointer, or under the focused control; kept inside the window
     var ax = v.pointer[0] + 4;
     var ay = v.pointer[1] + 18;

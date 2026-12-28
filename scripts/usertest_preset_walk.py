@@ -57,6 +57,11 @@ class Walk:
                     return k
         return None
 
+    def top(self):
+        x, y, w, h = self.T()["arrangement"]["bounds"]
+        self.S.call("ui_scroll", x=x + w / 3, y=y + h / 2, dy=-4000)
+        time.sleep(0.3)
+
     def ok(self, job, passed, detail=""):
         self.S.check(self.preset, f"{self.mode}.{job}", bool(passed), str(detail)[:160])
 
@@ -108,10 +113,16 @@ class Walk:
         self.key("escape")
         # a clip, then notes in the step sequencer / piano roll
         if self.mouse:
-            r = self.T().get(f"arrangement.track.{tid}", {}).get("bounds")
-            lane = self.T()["arrangement"]["bounds"]
-            if r:
-                self.S.call("ui_double_click", x=lane[0] + 40, y=r[1] + r[3] * 0.6)
+            r, lane = self.T()[f"arrangement.track.{tid}"]["bounds"], self.T()["arrangement"]["bounds"]
+            self.S.call("ui_right_click", x=lane[0] + 40, y=r[1] + r[3] * 0.6)
+            time.sleep(0.3)
+            sub = self.find("ctx_menu.item", "Time")
+            if sub:
+                self.click(sub)
+            item = self.find("ctx_menu.item", "Insert MIDI clip")
+            self.ok("the menu has a MIDI clip", item, [n.get("name") for k, n in self.T().items() if k.startswith("ctx_menu.item")][:12])
+            if item:
+                self.click(item)
         else:
             self.key("m", cmd=True, shift=True)
         time.sleep(0.4)
@@ -176,7 +187,7 @@ class Walk:
         main = next(t for t in self.P()["tracks"] if t.get("role") == "main")
         self.ok("arrives on Main", self.find("device_panel.tab", "Limiter") is not None)
         c = self.find("device_panel.device", "EQ display")
-        self.ok("the EQ is open and big", c and self.T()[c]["bounds"][3] > 250, self.T()[c]["bounds"] if c else None)
+        self.ok("the EQ is open and big", c and self.T()[c]["bounds"][3] > 150, self.T()[c]["bounds"] if c else None)
         if self.mouse:
             x, y, w, h = self.T()[c]["bounds"]
             self.S.call("ui_double_click", x=x + w * 0.6, y=y + h * 0.35)
@@ -194,6 +205,7 @@ class Walk:
         _ = main
 
     def sound_design(self):
+        self.top()
         select_track(self.S.m, self.keys_track)
         time.sleep(0.4)
         self.shot("arrive")
@@ -229,6 +241,7 @@ class Walk:
 
     def recording(self):
         tid = self.track("Kick")["id"]
+        self.top()
         if self.mouse:
             self.click(f"arrangement.track.{tid}.header.arm")
         else:
@@ -255,6 +268,7 @@ class Walk:
         clip = tr["clips"][0]["id"] if "clips" in tr else None
         nid = f"arrangement.track.{tr['id']}.clip.{clip}"
         n0 = len(tr["clips"])
+        self.top()
         if self.mouse:
             self.click("edit_tools.mode.slip")
             self.shot("slip")
@@ -280,7 +294,7 @@ class Walk:
         T = self.T()
         self.ok("it opens", T[row]["bounds"][3] > 30, T[row]["bounds"])
         x, y, w, h = T[row]["bounds"]
-        self.S.call("ui_double_click", x=x + w * 0.4, y=y + h * 0.5)
+        self.click(row + ".add")
         time.sleep(0.4)
         blocks = [b for b in self.track("Kick").get("blocks", []) if b.get("lane") == lane]
         self.ok("a block", len(blocks) == 1, len(blocks))

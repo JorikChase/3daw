@@ -543,6 +543,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         }
         if (t.look.skinned()) { // instrument looks (Console, Terminal, Field, Minimal, 3die): same rects and nodes
             mixerStripSkinned(v, e, tr, ti, col, sw, body);
+            if (@import("live_hdr_ui.zig").isSelected(v, tr.id)) pickedStrip(e, t, col, body);
             @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
             x += sw + 2;
             continue;
@@ -578,6 +579,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         const lower = mixLower(v, e, tr, col, false);
         const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
         View.meterPub(e, t, lower.meter, m, col);
+        if (@import("live_hdr_ui.zig").isSelected(v, tr.id)) pickedStrip(e, t, col, body);
         @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
         x += sw + 2;
     }
@@ -620,6 +622,17 @@ fn writeMixer(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.Tree
             }
         }
     }
+}
+
+/// The selected track's strip: a line around it in the text colour, so it shows on every look.
+fn pickedStrip(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, clip: Rect) void {
+    const w: f32 = 1.5;
+    for ([_]Rect{
+        .{ .x = r.x, .y = r.y, .w = r.w, .h = w },
+        .{ .x = r.x, .y = r.y + r.h - w, .w = r.w, .h = w },
+        .{ .x = r.x, .y = r.y, .w = w, .h = r.h },
+        .{ .x = r.x + r.w - w, .y = r.y, .w = w, .h = r.h },
+    }) |l| e.rect(l, t.text_primary, 0, clip);
 }
 
 const MixWindow = struct { first: usize = 0, fit: usize = std.math.maxInt(usize), pin_main: bool = false };

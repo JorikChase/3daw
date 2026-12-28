@@ -447,3 +447,21 @@ test "Mastering selects Main and the next preset goes back to the track before i
         try testing.expect(std.mem.indexOf(u8, js, id) != null);
     }
 }
+
+test "the keys come back to the timeline: after a preset switch, and with Esc in the browser" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const sel = @import("arrsel_ui.zig");
+    _ = try av.apply(&f.v, av.tree(&f.v).find("browser").?, .focus);
+    try testing.expect(sel.keyPanel(&f.v) == .browser);
+    try f.key(.escape, .{});
+    try testing.expect(sel.keyPanel(&f.v) == .arrangement);
+    _ = try av.apply(&f.v, av.tree(&f.v).find("browser").?, .focus);
+    try f.key(.digit2, .{ .ctrl = true, .alt = true });
+    try testing.expect(sel.keyPanel(&f.v) == .arrangement);
+    // a small window: the step sequencer gives way before the timeline does
+    f.v.resize(1024, 640, 2);
+    try f.frame();
+    try f.frame();
+    try testing.expect(f.v.layout().arr.h >= 100);
+}

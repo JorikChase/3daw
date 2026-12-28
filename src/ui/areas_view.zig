@@ -458,6 +458,15 @@ pub fn arrive(v: *View, p: *const core.Project) void {
     };
 }
 
+/// Give the arrangement the keyboard, where one is shown.
+pub fn focusMain(v: *View) void {
+    const t = tree(v);
+    for (t.nodes[0..t.n_nodes], 0..) |*n, i| if (n.live and n.visible and n.kind == .area and n.editor == .arrangement) {
+        t.focus = @intCast(i);
+        return;
+    };
+}
+
 pub fn switchTo(v: *View, k: usize) void {
     if (k >= v.ws.list.items.len or k == v.ws.active) return;
     v.ws.arrived = true;
@@ -470,6 +479,7 @@ pub fn switchTo(v: *View, k: usize) void {
     v.ws.menu.open = false;
     v.ws.preview = .none;
     sync(v);
+    focusMain(v); // the keys start in the timeline, not in a panel used last time
     v.ws.saved_serial +%= 0; // the tree serial differs per tab; prefs compare a combined key
 }
 

@@ -1418,6 +1418,15 @@ pub const View = struct {
         if (v.bottom == .piano) v.bottom = .devices;
     }
 
+    /// Scroll the arrangement up or down, only as far as needed to show track `ti`.
+    pub fn scrollToTrack(v: *View, ti: usize) void {
+        const L = v.layout();
+        if (live_hdr.dockOff(v, ti) != null) return;
+        const top = v.rowTop(L, ti);
+        const view_h = L.arr.h - live_hdr.reserve(v, L);
+        if (top < v.scroll_y) v.scroll_y = top else if (top + L.track_h > v.scroll_y + view_h) v.scroll_y = @max(0, @min(top, top + L.track_h - view_h));
+    }
+
     pub fn revealTrack(v: *View, p: *const core.Project, id: Id) bool {
         const ti = p.trackIndex(id) orelse return false;
         v.sel_track = id;
@@ -2665,6 +2674,7 @@ pub const View = struct {
                 };
             },
             .escape => {
+                if (arrsel.keyPanel(v) == .browser) av.focusMain(v); // Esc leaves the browser: the keys are the timeline's again
                 arrsel.clearSel(v);
                 v.focus = .none;
                 v.focus_visible = false;
