@@ -285,8 +285,7 @@ test "D160 mixer panel: Main stays at the right, the wheel and the selection rea
     _ = f.frame();
     try testing.expect(f.v.findNode(.{ .strip_title = ids[29] }) != null and f.v.findNode(.{ .strip_title = main }) != null);
     const r = f.v.findNode(.{ .strip_title = main }).?.rect;
-    try v.inject(.{ .pointer_move = .{ .x = r.x + 5, .y = r.y + 5 } });
-    _ = f.frame();
+    // the scroll's own place counts, not where the pointer was last
     try testing.expect(@import("editors_ui.zig").mixerWheel(v, r.x + 5, r.y + 5, 0, -3000, .{}));
     _ = f.frame();
     try testing.expect(f.v.findNode(.{ .strip_title = ids[0] }) != null);

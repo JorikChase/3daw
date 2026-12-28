@@ -15,8 +15,9 @@ Q = 705600
 
 
 class Walk:
-    def __init__(self, S, mode, keys_track):
+    def __init__(self, S, mode, keys_track, small=False):
         self.S, self.mode, self.keys_track = S, mode, keys_track
+        self.small = small
         self.mouse = mode == "mouse"
 
     # ---- small helpers
@@ -61,6 +62,15 @@ class Walk:
         x, y, w, h = self.T()["arrangement"]["bounds"]
         self.S.call("ui_scroll", x=x + w / 3, y=y + h / 2, dy=-4000)
         time.sleep(0.3)
+
+    def reveal(self, nid):
+        """Scroll the timeline down until the control shows, as a person would."""
+        x, y, w, h = self.T()["arrangement"]["bounds"]
+        for _ in range(12):
+            if self.T().get(nid, {}).get("states", {}).get("visible"):
+                return
+            self.S.call("ui_scroll", x=x + w / 3, y=y + h / 2, dy=30)
+            time.sleep(0.15)
 
     def ok(self, job, passed, detail=""):
         self.S.check(self.preset, f"{self.mode}.{job}", bool(passed), str(detail)[:160])
@@ -130,23 +140,31 @@ class Walk:
         self.ok("new clip", len(clips()) == 1, len(clips()))
         self.shot("new-clip")
         cell = self.find("step_seq.cell")
-        self.ok("steps follow the new clip", cell is not None, cell)
+        if self.small:
+            self.ok("the steps give way to the timeline", self.T()["arrangement"]["bounds"][3] > 200, self.T()["arrangement"]["bounds"])
+        else:
+            self.ok("steps follow the new clip", cell is not None, cell)
         if cell:
             self.click(cell)
-            notes = clips()[0].get("notes") if clips() else None
-            self.ok("a step makes a note", notes and len(notes) == 1, notes if notes is None else len(notes))
+            notes = next(t for t in self.P()["tracks"] if t["id"] == tid)["notes"]
+            self.ok("a step makes a note", len(notes) == 1, len(notes))
         self.shot("step")
 
     def mixing(self):
         T = self.T()
         tid = self.track("Bass")["id"]
         if self.mouse:
+            if f"mixer.track.{tid}.title" not in self.T():  # a small window: scroll the strips
+                x, y, w, h = self.T()["area.mixer"]["bounds"]
+                self.S.call("ui_scroll", x=x + w / 2, y=y + h / 2, dy=-600)
+                time.sleep(0.3)
             self.click(f"mixer.track.{tid}.title")
         else:
+            self.key("escape")  # nothing but the track: the arrows walk the tracks
             for _ in range(12):
                 if tid in self.selected():
                     break
-                self.key("down", 0.15)
+                self.key("up", 0.15)
         self.ok("select a track", self.selected() == [tid], self.selected())
         self.key("s")
         self.ok("S solos the chosen track", self.track("Bass").get("solo") and not self.track("Keys").get("solo"))
@@ -222,10 +240,10 @@ class Walk:
         self.key("t", 0.6, cmd=True, alt=True)
         self.ok("the big editor opens the Synth Station", self.find("station_rack") is not None or self.find("station.") is not None)
         self.shot("station")
-        ids = [k for k, n in self.T().items() if k.startswith("station.") and n.get("role") in ("knob", "slider") and (n.get("states") or {}).get("visible")]
+        ids = [k for k, n in self.T().items() if "station" in k and ".param." in k and n.get("role") == "slider" and (n.get("states") or {}).get("visible")]
         self.ok("its knobs are there", ids, len(ids))
         if ids:
-            nid = next((k for k in ids if "cutoff" in k or "Cutoff" in str(self.T()[k].get("name"))), ids[0])
+            nid = next((k for k in ids if "Volume" in str(self.T()[k].get("name"))), ids[0])
             self.S.call("ui_hover", id=nid)
             v0 = str(self.T()[nid].get("value"))
             if self.mouse:
@@ -233,7 +251,7 @@ class Walk:
                 self.drag((x, y), (x, y + 40))
             else:
                 self.key("enter")
-                self.type("900 Hz")
+                self.type("-6 dB")
                 self.key("enter")
             self.ok("a knob turns", str(self.T()[nid].get("value")) != v0, f"{nid}: {v0} -> {self.T()[nid].get('value')}")
             self.shot("station-knob")
@@ -242,6 +260,7 @@ class Walk:
     def recording(self):
         tid = self.track("Kick")["id"]
         self.top()
+        self.reveal(f"arrangement.track.{tid}.header.arm")
         if self.mouse:
             self.click(f"arrangement.track.{tid}.header.arm")
         else:
@@ -277,6 +296,7 @@ class Walk:
             self.click(item)
             self.shot("clip-list")
             self.ok("a clip from the list is selected", True)
+        self.reveal(nid)
         x, y, w, h = self.T()[nid]["bounds"]
         self.S.call("ui_click", x=x + w * 0.5, y=y + h * 0.8)
         time.sleep(0.2)
@@ -290,10 +310,12 @@ class Walk:
         row = f"arrangement.track.{tr['id']}.row.{lane}"
         self.ok("the tool has a row", row in self.T(), row)
         self.shot("row")
+        self.reveal(row + ".name")
         self.click(row + ".name")
         T = self.T()
         self.ok("it opens", T[row]["bounds"][3] > 30, T[row]["bounds"])
         x, y, w, h = T[row]["bounds"]
+        self.reveal(row + ".add")
         self.click(row + ".add")
         time.sleep(0.4)
         blocks = [b for b in self.track("Kick").get("blocks", []) if b.get("lane") == lane]
@@ -324,7 +346,7 @@ def main():
             t = U.band(S)
             if a.theme:
                 S.call("ui_theme_set", id=a.theme)
-            W = Walk(S, mode, t)
+            W = Walk(S, mode, t, small=int(a.size.split("x")[1]) < 700)
             for i, p in enumerate(U.PRESETS):
                 if a.only and p not in a.only.split(","):
                     continue

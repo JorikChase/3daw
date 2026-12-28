@@ -670,8 +670,9 @@ fn mixWindow(v: *View, p: *const core.Project, sw: f32, w: f32) MixWindow {
 /// The wheel over a mixer panel scrolls its strips, one at a time.
 pub fn mixerWheel(v: *View, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
     if (mods.cmd or mods.alt) return false;
-    const i = av.areaUnderPointer(v) orelse return false;
-    _ = .{ x, y };
+    var sol: at.Solution = .{};
+    av.solve(v, &sol);
+    const i = av.tree(v).areaAt(&sol, x, y) orelse return false;
     if (av.tree(v).nodes[i].editor != .mixer) return false;
     v.ws.mix_wheel += if (@abs(dx) > @abs(dy)) dx else dy;
     const k = @trunc(v.ws.mix_wheel / 30);
