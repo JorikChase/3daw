@@ -809,7 +809,12 @@ pub fn mixDrag(v: *View, y: f32, mods: T.Mods) void {
 pub fn toolDevice(v: *const View, i: u16) ?Id {
     const n = &av.tree(v).nodes[i];
     if (n.tool_dev != 0) return n.tool_dev;
-    if (v.sel_device) |d| return d;
+    if (v.sel_device) |d| {
+        // a device chosen earlier on another track no longer counts once a track is selected
+        const q = v.project orelse return d;
+        const loc = q.findDevice(d) orelse return null;
+        if (v.sel_track == null or q.tracks.items[loc.track].id == v.sel_track.?) return d;
+    }
     // nothing chosen yet: the selected track's first device, so a layout
     // with a big editor never opens empty
     const p = v.project orelse return null;

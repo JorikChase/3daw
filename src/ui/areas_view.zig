@@ -119,6 +119,11 @@ pub const State = struct {
     active: usize = 0,
     /// The shown workspace was just switched to (`arrive`).
     arrived: bool = false,
+    /// The track selected before a preset that selects Main (Mastering); back on it afterwards.
+    before_main: ?core.Id = null,
+    /// A track was just added here: the highest id before it. The new one gets selected and shown.
+    new_track_after: ?core.Id = null,
+    new_track_wait: u8 = 0,
     /// Areas hosting the legacy editors in the active tree.
     detail: u16 = nil,
     arr: u16 = nil,
@@ -436,12 +441,46 @@ pub fn liveStyle(v: *const View) bool {
 pub fn arrive(v: *View, p: *const core.Project) void {
     if (!v.ws.arrived or v.ll.ws_from != null) return;
     v.ws.arrived = false;
-    if (!std.mem.eql(u8, cur(v).base.select, "main")) return;
+    const is_main = for (p.tracks.items) |*t| {
+        if (t.role == .main and v.sel_track != null and v.sel_track.? == t.id) break true;
+    } else false;
+    if (!std.mem.eql(u8, cur(v).base.select, "main")) {
+        // back from Mastering: the track worked on before it, not Main
+        if (v.ws.before_main) |id| if (is_main and p.trackIndex(id) != null) {
+            if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, id, .{}) else v.sel_track = id;
+            v.sel_device = null;
+        };
+        v.ws.before_main = null;
+        return;
+    }
+    if (!is_main) v.ws.before_main = v.sel_track;
     for (p.tracks.items) |*t| if (t.role == .main) {
         if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, t.id, .{}) else v.sel_track = t.id;
         v.sel_clip = null;
         v.sel_device = null;
     };
+}
+
+/// A track is about to be added by the user: once it exists it is selected and scrolled into
+/// view (`showNewTrack`), so the next key or browser item goes to it.
+pub fn expectTrack(v: *View, p: *const core.Project) void {
+    var top: core.Id = 0;
+    for (p.tracks.items) |*t| top = @max(top, t.id);
+    v.ws.new_track_after = top;
+    v.ws.new_track_wait = 0;
+}
+
+pub fn showNewTrack(v: *View, p: *const core.Project) void {
+    const top = v.ws.new_track_after orelse return;
+    for (p.tracks.items) |*t| if (t.id > top) {
+        v.ws.new_track_after = null;
+        _ = v.revealTrack(p, t.id);
+        @import("arrsel_ui.zig").clearSel(v);
+        if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, t.id, .{});
+        return;
+    };
+    v.ws.new_track_wait +|= 1;
+    if (v.ws.new_track_wait > 120) v.ws.new_track_after = null; // refused
 }
 
 pub fn switchTo(v: *View, k: usize) void {

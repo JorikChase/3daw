@@ -302,7 +302,7 @@ fn treeName(v: *const View, p: *const core.Project, tgt: vw.Target, out: *[96]u8
         const rs = at_role + rk.len;
         const re = std.mem.indexOfScalarPos(u8, json, rs, '"') orelse rs;
         const role = json[rs..re];
-        for ([_][]const u8{ "clip", "midi_clip", "note", "grid", "lane", "track", "track_header", "area", "panel", "region", "window", "group", "list", "editor", "scroll_area", "ruler", "toolbar" }) |skip|
+        for ([_][]const u8{ "clip", "midi_clip", "device", "note", "grid", "lane", "track", "track_header", "area", "panel", "region", "window", "group", "list", "editor", "scroll_area", "ruler", "toolbar" }) |skip|
             if (std.mem.eql(u8, role, skip)) return null;
     }
     const nk = "\"name\":\"";

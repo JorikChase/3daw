@@ -2643,7 +2643,7 @@ pub const View = struct {
             .home => v.req(.{ .transport = .{ .locate = 0 } }),
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
-            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
+            .t => if (mods.cmd) v.addAudioTrack(p),
             .g => _ = trackorg.groupKey(v, p, mods), // D121
             .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
@@ -2683,6 +2683,7 @@ pub const View = struct {
     }
 
     pub fn addAudioTrack(v: *View, p: *const core.Project) void {
+        av.expectTrack(v, p);
         v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0);
     }
 
@@ -2791,7 +2792,8 @@ pub const View = struct {
         var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot, .glass_knob = glass_knob };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
-        @import("areas_view.zig").arrive(v, p); // D160
+        av.arrive(v, p); // D160
+        av.showNewTrack(v, p);
         plooks.tick(v); // D196: the look under the pointer in the Layout & Look sheet
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)

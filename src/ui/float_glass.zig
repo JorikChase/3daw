@@ -96,7 +96,11 @@ pub fn kit(v: anytype, solid: tk.Rgba, radius: f32) Kit {
 
 pub fn drawKit(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const Kit = @ptrCast(@alignCast(ctx));
-    if (c.glass and panelRaw(e, r, c.radius, c.edge)) return;
+    if (c.glass and panelRaw(e, r, c.radius, c.edge)) {
+        // dialogs are all labels and values: filled like `list`
+        e.rect(r.inset(1.5), tk.withAlpha(c.solid, veil_alpha), @max(0, radiusFor(c.edge, c.radius) - 1.5), clip);
+        return end(e);
+    }
     e.rect(r, c.solid, c.radius, clip);
 }
 

@@ -1127,8 +1127,15 @@ fn arrAction(v: *View, p: *const core.Project, op: []const u8) bool {
     if (std.mem.startsWith(u8, op, "loop_")) return loopAction(v, p, op["loop_".len..]);
     if (eq(u8, op, "deactivate") or eq(u8, op, "insert_midi_clip")) {
         if (eq(u8, op, "insert_midi_clip")) {
-            if (!has_range) return false;
-            send(v, .{ .op = .insert_midi_clip, .tracks = trs, .range = r });
+            if (has_range) {
+                send(v, .{ .op = .insert_midi_clip, .tracks = trs, .range = r });
+            } else if (barForNewClip(v, p)) |b| {
+                const one = v.batch.allocator().dupe(Id, &b.track) catch return true;
+                send(v, .{ .op = .insert_midi_clip, .tracks = one, .range = b.range });
+            } else {
+                av.say(v, "Select a MIDI track (or a time range on one) for a new MIDI clip", .{});
+                return true;
+            }
             // D166 UX review: the new clip opens in the Clip View, as in Live
             var top: core.Id = 0;
             for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| {
@@ -1512,10 +1519,36 @@ pub fn exclusive(v: *View, p: *const core.Project, what: enum { solo, arm }, id:
     }
 }
 
+/// Every "add MIDI track": before the returns and Main, then selected and in view.
+pub fn addMidiTrack(v: *View, p: *const core.Project) void {
+    av.expectTrack(v, p);
+    v.edit(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi, .index = mixer.newTrackIndex(p) } }, 0);
+}
+
+/// ⇧⌘M without a time range: one bar at the insert marker of the selected MIDI track, or in the
+/// first free bar after it (it never covers a clip).
+fn barForNewClip(v: *View, p: *const core.Project) ?struct { track: [1]Id, range: A.Range } {
+    const id = v.sel_track orelse return null;
+    const tr = &p.tracks.items[p.trackIndex(id) orelse return null];
+    if (tr.kind != .midi or tr.role != .normal) return null;
+    const bar = core.time.bars(1, p.beats_per_bar);
+    const from = if (v.arr.on) @min(v.arr.t0, v.arr.t1) else v.arr.start_marker orelse 0;
+    var t0 = @divFloor(@max(0, from), bar) * bar;
+    var again = true;
+    while (again) {
+        again = false;
+        for (tr.midi_clips.items) |c| if (c.start < t0 + bar and c.start + c.length > t0) {
+            t0 = @divFloor(c.start + c.length + bar - 1, bar) * bar;
+            again = true;
+        };
+    }
+    return .{ .track = .{id}, .range = .{ .start = t0, .end = t0 + bar } };
+}
+
 fn trackAction(v: *View, p: *const core.Project, op: []const u8) bool {
     const eq = std.mem.eql;
     if (eq(u8, op, "add_midi")) {
-        v.edit(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi, .index = mixer.newTrackIndex(p) } }, 0);
+        addMidiTrack(v, p);
         return true;
     }
     if (eq(u8, op, "add_return")) {
