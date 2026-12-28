@@ -119,6 +119,8 @@ pub const State = struct {
     active: usize = 0,
     /// The shown workspace was just switched to (`arrive`).
     arrived: bool = false,
+    /// The track selected before a preset that selects Main (Mastering); back on it afterwards.
+    before_main: ?core.Id = null,
     /// Areas hosting the legacy editors in the active tree.
     detail: u16 = nil,
     arr: u16 = nil,
@@ -436,11 +438,32 @@ pub fn liveStyle(v: *const View) bool {
 pub fn arrive(v: *View, p: *const core.Project) void {
     if (!v.ws.arrived or v.ll.ws_from != null) return;
     v.ws.arrived = false;
-    if (!std.mem.eql(u8, cur(v).base.select, "main")) return;
+    const is_main = for (p.tracks.items) |*t| {
+        if (t.role == .main and v.sel_track != null and v.sel_track.? == t.id) break true;
+    } else false;
+    if (!std.mem.eql(u8, cur(v).base.select, "main")) {
+        // back from Mastering: the track worked on before it, not Main
+        if (v.ws.before_main) |id| if (is_main and p.trackIndex(id) != null) {
+            if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, id, .{}) else v.sel_track = id;
+            v.sel_device = null;
+        };
+        v.ws.before_main = null;
+        return;
+    }
+    if (!is_main) v.ws.before_main = v.sel_track;
     for (p.tracks.items) |*t| if (t.role == .main) {
         if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, t.id, .{}) else v.sel_track = t.id;
         v.sel_clip = null;
         v.sel_device = null;
+    };
+}
+
+/// Give the arrangement the keyboard, where one is shown.
+pub fn focusMain(v: *View) void {
+    const t = tree(v);
+    for (t.nodes[0..t.n_nodes], 0..) |*n, i| if (n.live and n.visible and n.kind == .area and n.editor == .arrangement) {
+        t.focus = @intCast(i);
+        return;
     };
 }
 
@@ -456,6 +479,7 @@ pub fn switchTo(v: *View, k: usize) void {
     v.ws.menu.open = false;
     v.ws.preview = .none;
     sync(v);
+    focusMain(v); // the keys start in the timeline, not in a panel used last time
     v.ws.saved_serial +%= 0; // the tree serial differs per tab; prefs compare a combined key
 }
 

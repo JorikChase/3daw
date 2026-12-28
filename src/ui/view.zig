@@ -797,7 +797,7 @@ pub fn emitWidthBox(v: *View, e: *draw.Emitter, r: Rect, id: Id, w: f32, bg: tk.
         const tx = if (centred) r.x + (r.w - e.measure(.micro, s)) / 2 else r.x + 3;
         e.text(.micro, s, tx, r.y + r.h / 2 + 3.5, ink, r.intersect(clip));
     }
-    v.node(.{ .width = id }, r, clip);
+    v.node(.{ .width = id }, if (r.h < 12) .{ .x = r.x, .y = r.y, .w = r.w, .h = 12 } else r, clip); // D96: ≥ 12 pt
 }
 
 pub const DeviceParts = struct { title: Rect, bypass: Rect, add_eq: Rect, graph: Rect, bar: Rect };
@@ -1418,6 +1418,15 @@ pub const View = struct {
         if (v.bottom == .piano) v.bottom = .devices;
     }
 
+    /// Scroll the arrangement up or down, only as far as needed to show track `ti`.
+    pub fn scrollToTrack(v: *View, ti: usize) void {
+        const L = v.layout();
+        if (live_hdr.dockOff(v, ti) != null) return;
+        const top = v.rowTop(L, ti);
+        const view_h = L.arr.h - live_hdr.reserve(v, L);
+        if (top < v.scroll_y) v.scroll_y = top else if (top + L.track_h > v.scroll_y + view_h) v.scroll_y = @max(0, @min(top, top + L.track_h - view_h));
+    }
+
     pub fn revealTrack(v: *View, p: *const core.Project, id: Id) bool {
         const ti = p.trackIndex(id) orelse return false;
         v.sel_track = id;
@@ -1830,8 +1839,11 @@ pub const View = struct {
         }
 
         if (v.new_track_after) |top| for (p.tracks.items) |tr| if (tr.id > top and tr.role == .normal) {
-            v.sel_track = tr.id; // D166: the track this view just added
             v.new_track_after = null;
+            _ = v.revealTrack(p, tr.id); // D166: the track this view just added, in view
+            arrsel.clearSel(v); // and nothing else, so S, C, ⇧⌘M mean this track
+            v.pr.sel_clip = null;
+            if (av.liveStyle(v)) live_hdr.selectHeader(v, p, tr.id, .{});
             break;
         };
         if (v.new_midi_after) |top| for (p.tracks.items) |*tr| for (tr.midi_clips.items) |c| if (c.id > top) {
@@ -2649,7 +2661,7 @@ pub const View = struct {
             .home => v.req(.{ .transport = .{ .locate = 0 } }),
             .l => if (mods.cmd and mods.shift) shaper.addLaneForSelection(v, p) else if (mods.cmd) v.req(.{ .transport = .toggle_loop }),
             .z => if (mods.cmd) v.req(if (mods.shift) .redo else .undo),
-            .t => if (mods.cmd) v.edit(.{ .add_track = .{ .name = trackName(nextTrackNumber(p)), .color = defaultTrackColor(p.tracks.items.len), .index = mixer.newTrackIndex(p) } }, 0),
+            .t => if (mods.cmd) v.addAudioTrack(p),
             .g => _ = trackorg.groupKey(v, p, mods), // D121
             .tab => if (mods.shift and !mods.cmd) v.toggleBottom() else if (!mods.cmd) states.focusNext(v), // Shift+Tab: collapse / restore the bottom area; Tab: next control
             .delete, .backspace => {
@@ -2668,6 +2680,7 @@ pub const View = struct {
                 };
             },
             .escape => {
+                if (arrsel.keyPanel(v) == .browser) av.focusMain(v); // Esc leaves the browser: the keys are the timeline's again
                 arrsel.clearSel(v);
                 v.focus = .none;
                 v.focus_visible = false;
@@ -2797,7 +2810,7 @@ pub const View = struct {
         var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot, .glass_knob = glass_knob };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
-        @import("areas_view.zig").arrive(v, p); // D160
+        av.arrive(v, p); // D160
         plooks.tick(v); // D196: the look under the pointer in the Layout & Look sheet
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)

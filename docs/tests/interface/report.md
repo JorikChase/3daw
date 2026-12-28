@@ -1,6 +1,7 @@
 # Interface: values, looks, palettes and workflow presets
 
-Steps 1 to 4 of the interface work (D193, D196, D191, D160). Real app, offscreen, no sound: `scripts/usertest_interface.py`,
+The interface work (D193, D196, D191, D160), the whole-interface pass and the
+[design guide](../../ux/design-guide.md). Real app, offscreen, no sound: `scripts/usertest_interface.py`,
 **36/36 checks pass** ([list](checks.md)). Unit tests: `values_test.zig`, `panel_looks_test.zig`,
 `layout_look_test.zig`. The sheet and the presets were also checked in a 1024 × 640 window.
 
@@ -96,7 +97,42 @@ Also found: in the mixer panel the volume number touched the Width bar; the rows
 The three navbar commits on `claude/default-look-de9b73` are already in `main` in a later form
 (`presence_ui.openDrop`, list menu as default, the D170 radial), so there was nothing to bring over.
 
+## Step 5: the main jobs in every preset
+
+`scripts/usertest_preset_walk.py` does the main jobs of each preset in the real app, by mouse and again
+by keys, in a large (1440 × 900) and a small (1024 × 640) window. Results:
+
+| Window | Mouse | Keys |
+|---|---|---|
+| 1440 × 900 | 44/44 | 34/34 |
+| 1024 × 640 | 43/43 | 33/33 |
+
+The first small-window run had five misses. One was a real fault, now fixed: over MCP the mixer
+scrolled only if the pointer was already there. The others were the script clicking controls that
+were scrolled out of view.
+
+Also looked at by eye in Classic, Studio Light and Vantage HUD.
+
+| Found, most annoying first | Now |
+|---|---|
+| Clicking a track left a clip or time range selected on another track, so `S` and `C` acted on that other track | a clicked track is the only thing selected |
+| After `⌘F` or a preset switch the keys stayed in the browser or another panel | `Esc` in the browser and every preset switch give them back to the timeline |
+| `⇧⌘M` did nothing without a time range | one bar on the selected MIDI track, at the insert marker or the next free place; otherwise it says what is missing |
+| A new track could be out of view | it is selected and scrolled to |
+| After Mastering, Main stayed selected in the next preset | back to the track from before |
+| The mixer did not show which strip is selected | a light line around it; the timeline scrolls to that track |
+| Fader, mute, solo, pan, volume and inserts in the mixer had no name for tooltips and MCP; pan, width and volume were 8 pt targets | all named, 12 pt high, and tested |
+| The Export dialog was hard to read over bright clips | the same 85 % fill as the menus |
+| Small window: Production left the timeline 110 pt | the step sequencer gives way; the timeline has 277 pt |
+| The large device editor kept showing a device of another track | it follows the selected track |
+| The Missing plug-ins dialog said "Their clips play silence" when no audio was missing | that sentence shows only for missing audio files |
+| Tooltips cut short names ("Bas…") | whole names |
+
 ## Choices I made
+
+- `⇧⌘M` without a range makes one bar and never covers a clip.
+- Dialogs are now mostly filled, like menus. Floating panels keep their Clear glass.
+- In a small window Production drops the step sequencer before it squeezes the timeline.
 
 - Double-click always resets, so it no longer opens typing. A plain click on track volume, pan or
   clip gain still types, as in Live. Return away from a value keeps "go to the start".
@@ -115,29 +151,25 @@ The three navbar commits on `claude/default-look-de9b73` are already in `main` i
 - Picking a new look returns to that look's own colours; pick colours after the look.
 - The sheet's undo is separate from the project's, so ⌘Z outside the sheet never changes the layout.
 - The presets keep the app's look instead of bringing one each, and keep Live's headers and gestures.
-- Menus stay glass (D187) but mostly filled; dialogs and floating panels keep their Clear glass.
+- Menus stay glass (D187) but mostly filled.
 - A big device editor with nothing selected shows the selected track's first device; the rack then
   shows that device as a narrow card.
 - In a small window a side panel that would be squeezed below its minimum is left out.
 
 ## Tests
 
-Full suite with main merged in, run three times to the end:
-
-| Run | Result |
-|---|---|
-| 1 | 1196 passed, 21 skipped, 1 failed |
-| 2 | 1197 passed, 21 skipped, 0 failed |
-| 3, after the last preset change | 1196 passed, 21 skipped, 1 failed |
-
-Both failures are the same test, "link engine: alone, Play starts at once and the transport is the
-session's beat" (`src/engine/link_tests.zig:95`), which compares the transport with the real Link
-clock. This branch changes nothing in `src/engine` or `src/link`, and the engine tests run on their
-own passed 7 times out of 7. So it looks like timing while the whole suite runs in parallel, but
-that cause is not proven, and the test was not changed.
+- Interface tests (`zig build test-ui`): 463/463, before the last merge of main.
+- Preset walk: see step 5. It ran on the build before the mixer scroll fix.
+- **Not run yet on this state:** the full suite, `usertest_interface.py` and `usertest_click_through.py`.
+  The Mac was out of memory with several builds at once. The last full suite was after step 4: one
+  failure, the Link timing test, fixed in main since.
 
 ## Not finished
 
-- Steps 5 and 6: the whole-interface pass and the design guide.
+- Small window (1024 × 640): Recording shows one whole track above Main. Giving the timeline more room
+  pushed the mixer out at 800 × 500, so I left it.
+- For the Synth Station (not changed here): in a narrow big editor the scene button B is cut off, and
+  in Vantage HUD the dot on a lit device tab is hard to see.
+- Organism: in a small window the line "seed: …" runs under the orb.
 - In a small window longer look names are cut in the Panels part; the full name shows on pointing.
 - The web build was not opened in a browser.

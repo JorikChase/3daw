@@ -379,3 +379,98 @@ test "D188 / click-through 2: a sample dragged onto a Session slot shows there a
     try testing.expect(f.lastReq(.slot_drop).?.track == null);
     try testing.expectEqual(f.scenes[1], f.lastReq(.slot_drop).?.scene);
 }
+
+test "a track picked in the header or the mixer is what S acts on, not a clip selected elsewhere" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const c = (try f.p.apply(f.gpa, .{ .add_midi_clip = .{ .track = f.keys, .start = 0, .length = core.time.bars(1, 4) } })).created;
+    try f.frame();
+    @import("arrsel_ui.zig").selectClip(&f.v, &f.p, c);
+    try f.frame();
+    try testing.expect(f.v.arr.on);
+    const h = f.v.findNode(.{ .track_header = f.vox }).?.rect;
+    try f.ev(.{ .pointer_down = .{ .x = h.x + 40, .y = h.y + 8 } });
+    try f.ev(.{ .pointer_up = .{ .x = h.x + 40, .y = h.y + 8 } });
+    try f.frame();
+    try testing.expectEqual(f.vox, f.v.sel_track.?);
+    try testing.expect(!f.v.arr.on);
+    try f.key(.s, .{});
+    try testing.expect(f.p.tracks.items[f.p.trackIndex(f.vox).?].solo);
+    try testing.expect(!f.p.tracks.items[f.p.trackIndex(f.keys).?].solo);
+}
+
+test "a new MIDI track is selected; ⇧⌘M without a range asks for one bar in free space on it" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    f.v.sel_track = f.vox;
+    try f.key(.t, .{ .cmd = true, .shift = true });
+    try f.frame();
+    const id = f.v.sel_track.?;
+    const tr = &f.p.tracks.items[f.p.trackIndex(id).?];
+    try testing.expect(id != f.vox and tr.kind == .midi);
+    try testing.expect(f.p.tracks.items[f.p.tracks.items.len - 1].role == .main); // before Main
+    const bar = core.time.bars(1, f.p.beats_per_bar);
+    try f.key(.m, .{ .cmd = true, .shift = true });
+    const a = f.lastReq(.arrange).?;
+    try testing.expect(a.op == .insert_midi_clip);
+    try testing.expectEqual(@as(core.Tick, 0), a.range.start);
+    try testing.expectEqual(bar, a.range.end);
+    // that bar is taken: the next one goes after it (the new clip's editor had the keys)
+    _ = try f.p.apply(f.gpa, .{ .add_midi_clip = .{ .track = id, .start = 0, .length = bar } });
+    try f.frame();
+    av.tree(&f.v).focus = av.tree(&f.v).find("main").?;
+    f.v.arr.on = false;
+    try f.key(.m, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(bar, f.lastReq(.arrange).?.range.start);
+    // an audio track: says so, adds nothing
+    const n = f.countReq(.arrange);
+    f.v.sel_track = f.vox;
+    try f.key(.m, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(n, f.countReq(.arrange));
+}
+
+test "Mastering selects Main and the next preset goes back to the track before it; every mixer control has a name" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    f.v.sel_track = f.vox;
+    try f.key(.digit4, .{ .ctrl = true, .alt = true });
+    try f.frame();
+    try testing.expectEqual(core.project.TrackRole.main, f.p.tracks.items[f.p.trackIndex(f.v.sel_track.?).?].role);
+    try f.key(.digit3, .{ .ctrl = true, .alt = true });
+    try f.frame();
+    try testing.expectEqual(f.vox, f.v.sel_track.?);
+    const js = try f.tree();
+    defer f.gpa.free(js);
+    for ([_][]const u8{ "title", "mute", "solo", "pan", "width", "gain", "fader", "insert_add" }) |part| {
+        var b: [64]u8 = undefined;
+        const id = try std.fmt.bufPrint(&b, "\"mixer.track.{d}.{s}\"", .{ f.vox, part });
+        try testing.expect(std.mem.indexOf(u8, js, id) != null);
+    }
+}
+
+test "the keys come back to the timeline: after a preset switch, and with Esc in the browser" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const sel = @import("arrsel_ui.zig");
+    _ = try av.apply(&f.v, av.tree(&f.v).find("browser").?, .focus);
+    try testing.expect(sel.keyPanel(&f.v) == .browser);
+    try f.key(.escape, .{});
+    try testing.expect(sel.keyPanel(&f.v) == .arrangement);
+    _ = try av.apply(&f.v, av.tree(&f.v).find("browser").?, .focus);
+    try f.key(.digit2, .{ .ctrl = true, .alt = true });
+    try testing.expect(sel.keyPanel(&f.v) == .arrangement);
+    // a small window: the step sequencer gives way before the timeline does
+    f.v.resize(1024, 640, 2);
+    try f.frame();
+    try f.frame();
+    try testing.expect(f.v.layout().arr.h >= 100);
+}
+
+test "Missing plug-ins: the note speaks of silent clips only when audio files are missing" {
+    const note = @import("missing_ui.zig").note;
+    var buf: [192]u8 = undefined;
+    try testing.expectEqualStrings("1 plug-in is not installed: it passes audio through and keeps its settings.", note(&buf, 0, 1));
+    try testing.expectEqualStrings("3 plug-ins are not installed: they pass audio through and keep their settings.", note(&buf, 0, 3));
+    try testing.expectEqualStrings("Their clips play silence until found. 12 plug-ins are not installed: they pass audio through and keep their settings.", note(&buf, 2, 12));
+    try testing.expectEqualStrings("Their clips play silence until found. Found files are copied into the project.", note(&buf, 2, 0));
+}

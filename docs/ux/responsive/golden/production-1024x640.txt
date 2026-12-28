@@ -12,8 +12,7 @@ transport.tempo 76 31 50 20
 transport.meter 828 6 180 14
 area.browser 0 56 240 373
 area.patterns 0 430 240 190
-area.main 241 68 783 110
-area.steps 241 179 783 170
+area.main 241 72 783 277
 area.detail 241 350 783 270
 transport.live_bar 0 26 1024 30
 transport.project_name 472 0 80 26

@@ -543,6 +543,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         }
         if (t.look.skinned()) { // instrument looks (Console, Terminal, Field, Minimal, 3die): same rects and nodes
             mixerStripSkinned(v, e, tr, ti, col, sw, body);
+            if (@import("live_hdr_ui.zig").isSelected(v, tr.id)) pickedStrip(e, t, col, body);
             @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
             x += sw + 2;
             continue;
@@ -564,7 +565,7 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         const pc = pr.x + pr.w / 2;
         const px = pc + tr.pan * pr.w / 2;
         e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1, @abs(px - pc)), .h = pr.h - 2 }, t.accent, 1, col);
-        v.node(.{ .pan = tr.id }, pr, col);
+        v.node(.{ .pan = tr.id }, .{ .x = pr.x, .y = pr.y - 2, .w = pr.w, .h = 12 }, col); // D96: ≥ 12 pt
         // D155: Width right under Pan
         vw.emitWidthBox(v, e, .{ .x = x + 6, .y = col.y + 53, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.surface_inset, t.accent, t.text_secondary, false, col);
         // gain: value + bar; meter
@@ -574,13 +575,64 @@ fn mixer(v: *View, e: *draw.Emitter, p: *const core.Project, i: u16, r: Rect) vo
         e.rect(gr, t.surface_inset, 2, col);
         const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
         e.rect(.{ .x = gr.x + 1, .y = gr.y + 1, .w = (gr.w - 2) * u, .h = gr.h - 2 }, t.text_secondary, 1, col);
-        v.node(.{ .gain = tr.id }, gr, col);
+        v.node(.{ .gain = tr.id }, .{ .x = gr.x, .y = gr.y - 2, .w = gr.w, .h = 12 }, col);
         const lower = mixLower(v, e, tr, col, false);
         const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
         View.meterPub(e, t, lower.meter, m, col);
+        if (@import("live_hdr_ui.zig").isSelected(v, tr.id)) pickedStrip(e, t, col, body);
         @import("collab_ui.zig").emitStrip(v, e, tr, col, body);
         x += sw + 2;
     }
+}
+
+/// The strips as drawn (scrolled, Main pinned), each control at its own place.
+fn writeMixer(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter, area_id: []const u8, r: Rect) !void {
+    const p = v.project orelse return;
+    const F = std.fmt.bufPrint;
+    const put = View.put;
+    for (v.tm.strips[0..v.tm.n_strips]) |st| {
+        if (st.src != .mixer or !r.contains(st.r.x + 1, st.r.y + 1)) continue;
+        const tr = &p.tracks.items[p.trackIndex(st.id) orelse continue];
+        const col = Rect{ .x = st.r.x, .y = st.r.y, .w = st.r.w, .h = r.y + r.h - 4 - st.r.y };
+        var gb: [64]u8 = undefined;
+        var vb: [96]u8 = undefined;
+        const group = try F(&gb, "mixer.track.{d}", .{tr.id});
+        try put(w, first, filter, .{ .id = group, .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = col, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2},\"width\":{d:.2},\"xfade\":\"{s}\"}}", .{ tr.gain_db, tr.pan, tr.width, @tagName(tr.xfade) }) });
+        var ib: [64]u8 = undefined;
+        try put(w, first, filter, .{ .id = try F(&ib, "{s}.title", .{group}), .parent = group, .role = "button", .name = tr.name.slice(), .rect = st.r, .visible = true, .actions = "[\"click\",\"drag\"]" });
+        const drag = "[\"drag\",\"double_click\"]";
+        const click = "[\"click\"]";
+        for (v.nodes.items) |n| {
+            if (!col.contains(n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2)) continue; // the track header has the same targets
+            switch (n.target) {
+                .mute => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.mute", .{group}), .parent = group, .role = "toggle", .name = "Mute", .rect = n.rect, .visible = true, .extra = if (tr.mute) ",\"checked\":true" else ",\"checked\":false", .actions = click }),
+                .solo => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.solo", .{group}), .parent = group, .role = "toggle", .name = "Solo", .rect = n.rect, .visible = true, .extra = if (tr.solo) ",\"checked\":true" else ",\"checked\":false", .actions = click }),
+                .pan => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.pan", .{group}), .parent = group, .role = "slider", .name = "Pan", .rect = n.rect, .visible = true, .value = try F(&vb, "{{\"current\":{d:.2},\"min\":-1,\"max\":1}}", .{tr.pan}), .actions = drag }),
+                .width => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.width", .{group}), .parent = group, .role = "slider", .name = "Width", .rect = n.rect, .visible = true, .value = try F(&vb, "{{\"current\":{d:.2},\"min\":0,\"max\":2}}", .{tr.width}), .actions = drag }),
+                .gain => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.gain", .{group}), .parent = group, .role = "slider", .name = "Volume", .rect = n.rect, .visible = true, .value = try F(&vb, "{{\"current\":{d:.1},\"unit\":\"dB\"}}", .{tr.gain_db}), .actions = drag }),
+                .mix_fader => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.fader", .{group}), .parent = group, .role = "slider", .name = "Volume", .rect = n.rect, .visible = true, .value = try F(&vb, "{{\"current\":{d:.1},\"unit\":\"dB\"}}", .{tr.gain_db}), .actions = drag }),
+                .mix_insert => |dev| for (tr.devices.items) |*d| if (d.id == dev) {
+                    try put(w, first, filter, .{ .id = try F(&ib, "mixer.insert.{d}", .{dev}), .parent = group, .role = "button", .name = devices.deviceName(d), .rect = n.rect, .visible = true, .actions = click });
+                },
+                .mix_insert_add => |id| if (id == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.insert_add", .{group}), .parent = group, .role = "button", .name = "Add a device", .rect = n.rect, .visible = true, .actions = click }),
+                // Live's crossfader: A/B keys on track strips, the crossfader on Main
+                .mix_xfade => |xa| if (xa.track == tr.id) try put(w, first, filter, .{ .id = try F(&ib, "{s}.xfade_{s}", .{ group, @tagName(xa.side) }), .parent = group, .role = "toggle", .name = if (xa.side == .a) "Crossfader A" else "Crossfader B", .rect = n.rect, .visible = true, .extra = if (tr.xfade == xa.side) ",\"checked\":true" else ",\"checked\":false", .actions = click }),
+                .mix_crossfader => |id| if (id == tr.id) try put(w, first, filter, .{ .id = "mixer.main.crossfader", .parent = group, .role = "slider", .name = "Crossfader", .rect = n.rect, .visible = true, .value = try F(&vb, "{d:.2}", .{p.crossfader}), .actions = drag }),
+                else => {},
+            }
+        }
+    }
+}
+
+/// The selected track's strip: a line around it in the text colour, so it shows on every look.
+fn pickedStrip(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, clip: Rect) void {
+    const w: f32 = 1.5;
+    for ([_]Rect{
+        .{ .x = r.x, .y = r.y, .w = r.w, .h = w },
+        .{ .x = r.x, .y = r.y + r.h - w, .w = r.w, .h = w },
+        .{ .x = r.x, .y = r.y, .w = w, .h = r.h },
+        .{ .x = r.x + r.w - w, .y = r.y, .w = w, .h = r.h },
+    }) |l| e.rect(l, t.text_primary, 0, clip);
 }
 
 const MixWindow = struct { first: usize = 0, fit: usize = std.math.maxInt(usize), pin_main: bool = false };
@@ -618,8 +670,9 @@ fn mixWindow(v: *View, p: *const core.Project, sw: f32, w: f32) MixWindow {
 /// The wheel over a mixer panel scrolls its strips, one at a time.
 pub fn mixerWheel(v: *View, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) bool {
     if (mods.cmd or mods.alt) return false;
-    const i = av.areaUnderPointer(v) orelse return false;
-    _ = .{ x, y };
+    var sol: at.Solution = .{};
+    av.solve(v, &sol);
+    const i = av.tree(v).areaAt(&sol, x, y) orelse return false;
     if (av.tree(v).nodes[i].editor != .mixer) return false;
     v.ws.mix_wheel += if (@abs(dx) > @abs(dy)) dx else dy;
     const k = @trunc(v.ws.mix_wheel / 30);
@@ -651,14 +704,14 @@ fn mixerStripSkinned(v: *View, e: *draw.Emitter, tr: *const core.Track, ti: usiz
     const px = pc + tr.pan * pr.w / 2;
     e.rect(.{ .x = @min(pc, px), .y = pr.y + 1, .w = @max(1.5, @abs(px - pc)), .h = pr.h - 2 }, c, 0, col);
     e.rect(.{ .x = pc - 0.5, .y = pr.y - 1, .w = 1, .h = pr.h + 2 }, t.text_dim, 0, col);
-    v.node(.{ .pan = tr.id }, pr, col);
+    v.node(.{ .pan = tr.id }, .{ .x = pr.x, .y = pr.y - 2, .w = pr.w, .h = 12 }, col); // D96: ≥ 12 pt
     vw.emitWidthBox(v, e, .{ .x = col.x + 6, .y = col.y + 53, .w = sw - 12, .h = 8 }, tr.id, tr.width, t.look.display_well, c, t.text_secondary, false, col); // D155
     var gb: [16]u8 = undefined;
     _ = skin.readout(e, t, col.x + 6, col.y + 64.5, 8, std.fmt.bufPrint(&gb, "{d:.1}", .{tr.gain_db}) catch "", t.text_primary, col);
     const gr = Rect{ .x = col.x + 6, .y = col.y + 76, .w = sw - 12, .h = 8 };
     const u = std.math.clamp((tr.gain_db - vw.gain_min) / (vw.gain_max - vw.gain_min), 0, 1);
     if (@import("glass_slider.zig").enabled(t)) @import("glass_slider.zig").slider(e, t, gr, u, .{}, col) else skin.bar(e, t, gr, u, c, col); // D123
-    v.node(.{ .gain = tr.id }, gr, col);
+    v.node(.{ .gain = tr.id }, .{ .x = gr.x, .y = gr.y - 2, .w = gr.w, .h = 12 }, col);
     const meter_r = mixLower(v, e, tr, col, true).meter;
     const m: T.Meter = if (ti < v.status.meters.len) v.status.meters[ti] else .{};
     if (t.look.control.meter == .led) {
@@ -809,7 +862,12 @@ pub fn mixDrag(v: *View, y: f32, mods: T.Mods) void {
 pub fn toolDevice(v: *const View, i: u16) ?Id {
     const n = &av.tree(v).nodes[i];
     if (n.tool_dev != 0) return n.tool_dev;
-    if (v.sel_device) |d| return d;
+    if (v.sel_device) |d| {
+        // a device chosen earlier on another track no longer counts once a track is selected
+        const q = v.project orelse return d;
+        const loc = q.findDevice(d) orelse return null;
+        if (v.sel_track == null or q.tracks.items[loc.track].id == v.sel_track.?) return d;
+    }
     // nothing chosen yet: the selected track's first device, so a layout
     // with a big editor never opens empty
     const p = v.project orelse return null;
@@ -978,34 +1036,7 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
         .overview => try put(w, first, filter, .{ .id = "overview", .parent = area_id, .role = "scrollbar", .name = "Song overview", .rect = r, .visible = true, .actions = "[\"click\",\"drag\"]" }),
         .session => try @import("session_ui.zig").writeTree(v, w, first, filter, area_id, r),
         .mixer => {
-            const p = v.project orelse return;
-            const sw = zoomed(v, i, 78);
-            var x = r.x + 4;
-            for (p.tracks.items, 0..) |*tr, ti| {
-                if (@import("mixer_ui.zig").hidden(v, p, ti)) continue; // D121
-                if (x + sw > r.x + r.w) break;
-                var vb: [64]u8 = undefined;
-                var b2w: [96]u8 = undefined;
-                try put(w, first, filter, .{ .id = try F(&idb, "mixer.track.{d}", .{tr.id}), .parent = area_id, .role = "group", .name = tr.name.slice(), .rect = .{ .x = x, .y = r.y + av.header_h + 4, .w = sw, .h = r.h - av.header_h - 8 }, .visible = true, .value = try F(&vb, "{{\"gain_db\":{d:.1},\"pan\":{d:.2},\"width\":{d:.2},\"xfade\":\"{s}\"}}", .{ tr.gain_db, tr.pan, tr.width, @tagName(tr.xfade) }) });
-                try put(w, first, filter, .{ .id = try F(&vb, "mixer.track.{d}.width", .{tr.id}), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "slider", .name = "Width", .rect = .{ .x = x + 6, .y = r.y + av.header_h + 4 + 55, .w = sw - 12, .h = 12 }, .visible = true, .value = try F(&b2w, "{{\"current\":{d:.2},\"min\":0,\"max\":2}}", .{tr.width}), .actions = "[\"drag\",\"double_click\"]" });
-                for (v.tm.strips[0..v.tm.n_strips]) |st| if (st.id == tr.id and st.src == .mixer) { // D121 drag to reorder
-                    var tb: [64]u8 = undefined;
-                    try put(w, first, filter, .{ .id = try F(&tb, "mixer.track.{d}.title", .{tr.id}), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "button", .name = tr.name.slice(), .rect = st.r, .visible = true, .actions = "[\"click\",\"drag\"]" });
-                };
-                // Live's crossfader: A/B keys on track strips, the crossfader on Main
-                for (v.nodes.items) |n| switch (n.target) {
-                    .mix_xfade => |xa| if (xa.track == tr.id) {
-                        var ib: [64]u8 = undefined;
-                        try put(w, first, filter, .{ .id = try F(&ib, "mixer.track.{d}.xfade_{s}", .{ tr.id, @tagName(xa.side) }), .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "toggle", .name = if (xa.side == .a) "Crossfader A" else "Crossfader B", .rect = n.rect, .visible = true, .extra = if (tr.xfade == xa.side) ",\"checked\":true" else ",\"checked\":false", .actions = "[\"click\"]" });
-                    },
-                    .mix_crossfader => |id| if (id == tr.id) {
-                        var cb: [32]u8 = undefined;
-                        try put(w, first, filter, .{ .id = "mixer.main.crossfader", .parent = try F(&idb, "mixer.track.{d}", .{tr.id}), .role = "slider", .name = "Crossfader", .rect = n.rect, .visible = true, .value = try F(&cb, "{d:.2}", .{p.crossfader}), .actions = "[\"drag\",\"double_click\"]" });
-                    },
-                    else => {},
-                };
-                x += sw + 2;
-            }
+            try writeMixer(v, w, first, filter, area_id, r);
         },
         .magic => try @import("magic_ui.zig").writeTree(v, w, first, filter, area_id, .{ .x = r.x, .y = r.y + av.header_h, .w = r.w, .h = @max(0, r.h - av.header_h) }),
         .synth_station => try vw.station.writeTree(v, w, first, filter, area_id, 0),

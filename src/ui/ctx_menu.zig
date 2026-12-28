@@ -680,7 +680,7 @@ fn run(v: *View, a: Act) void {
     switch (a) {
         .sub => {},
         .add_track => v.addAudioTrack(p),
-        .add_midi_track => v.edit(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } }, 0),
+        .add_midi_track => @import("arrsel_ui.zig").addMidiTrack(v, p),
         .add_return => v.req(.add_return),
         .fit_song => zoom.fitSong(v, L, p),
         .add_eq, .add_shaper => if (v.sel_track) |tr| {

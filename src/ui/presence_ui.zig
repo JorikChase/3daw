@@ -265,7 +265,7 @@ pub fn emitDwell(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) 
     const text = d.text[0..d.len];
     const t = &v.tok;
     const full = Rect{ .w = L.w, .h = L.h };
-    const w = @min(e.measure(.xs_medium, text) + 16, L.w - 8);
+    const w = @min(e.measure(.xs_medium, text) + 18, L.w - 8);
     // under the pointer, or under the focused control; kept inside the window
     var ax = v.pointer[0] + 4;
     var ay = v.pointer[1] + 18;
@@ -302,7 +302,7 @@ fn treeName(v: *const View, p: *const core.Project, tgt: vw.Target, out: *[96]u8
         const rs = at_role + rk.len;
         const re = std.mem.indexOfScalarPos(u8, json, rs, '"') orelse rs;
         const role = json[rs..re];
-        for ([_][]const u8{ "clip", "midi_clip", "note", "grid", "lane", "track", "track_header", "area", "panel", "region", "window", "group", "list", "editor", "scroll_area", "ruler", "toolbar" }) |skip|
+        for ([_][]const u8{ "clip", "midi_clip", "device", "note", "grid", "lane", "track", "track_header", "area", "panel", "region", "window", "group", "list", "editor", "scroll_area", "ruler", "toolbar" }) |skip|
             if (std.mem.eql(u8, role, skip)) return null;
     }
     const nk = "\"name\":\"";

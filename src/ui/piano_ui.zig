@@ -1228,7 +1228,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
     const s = &v.pr;
     const P = parts(L);
     switch (target) {
-        .add_midi_track => v.edit(.{ .add_track = .{ .name = core.Name.from("MIDI"), .color = 0x9b7bff, .kind = .midi } }, 0),
+        .add_midi_track => @import("arrsel_ui.zig").addMidiTrack(v, p),
         .area_editor => |ed| v.bottom = ed,
         .pr_tool => |tl| s.tool = tl,
         .pr_root => s.root = (s.root + if (mods.shift) @as(u8, 11) else 1) % 12,

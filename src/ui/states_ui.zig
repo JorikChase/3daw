@@ -291,6 +291,9 @@ pub fn treeId(v: *const View, t: Target, buf: []u8) []const u8 {
         .takes_toggle, .take_lane, .take_btn, .link_badge => @import("takes_ui.zig").treeId(v, t, buf),
         .mix_xfade => |a| F(buf, "mixer.track.{d}.xfade_{s}", .{ a.track, @tagName(a.side) }) catch "",
         .mix_crossfader => "mixer.main.crossfader",
+        .mix_fader => |id| F(buf, "mixer.track.{d}.fader", .{id}) catch "",
+        .mix_insert => |id| F(buf, "mixer.insert.{d}", .{id}) catch "",
+        .mix_insert_add => |id| F(buf, "mixer.track.{d}.insert_add", .{id}) catch "",
         .warp_marker => |id| F(buf, "arrangement.warp_marker.{d}", .{id}) catch "",
         .clip_offline => |id| if (p.findClip(id)) |loc| F(buf, "arrangement.track.{d}.clip.{d}.offline", .{ p.tracks.items[loc.track].id, id }) catch "" else "",
         .cv => |h| switch (h.part) { // Clip View editor handles (clip_view_ui.writeTree)

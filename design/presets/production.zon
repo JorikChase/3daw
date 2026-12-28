@@ -20,7 +20,7 @@
             } },
             .{ .id = "right", .kind = .column, .children = .{
                 .{ .id = "overview", .kind = .bar, .size = 16, .editor = "overview", .toggle = "view.overview", .source = "ours" },
-                .{ .id = "main", .kind = .area, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .min = 110, .toggle = "view.main.swap", .source = "ours" },
+                .{ .id = "main", .kind = .area, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .min = 220, .toggle = "view.main.swap", .source = "ours" },
                 .{ .id = "steps", .kind = .area, .editor = "step_seq", .size = 170, .min = 120, .collapse = .hide, .toggle = "view.steps", .source = "ours" },
                 .{ .id = "detail", .kind = .area, .editor = "clip", .alt_editors = .{ "clip", "device_chain" }, .size = 270, .min = 72, .collapse = .strip, .toggle = "view.detail.swap", .source = "ours" },
             } },
