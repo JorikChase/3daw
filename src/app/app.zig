@@ -37,6 +37,7 @@ pub const app_version: []const u8 = @import("app_build").version;
 pub const plugins = @import("plugins");
 pub const ui = @import("ui");
 pub const Summaries = @import("summaries.zig").Summaries;
+const Heard = @import("heard_ctl.zig").Heard;
 pub const audiofile = @import("audiofile.zig");
 pub const sounds_ctl = @import("sounds_ctl.zig");
 pub const reverse_ctl = @import("reverse_ctl.zig");
@@ -260,6 +261,8 @@ pub const App = struct {
     /// The window (null = headless: ui_* MCP tools answer Unsupported).
     win: ?*ui.Window = null,
     summaries: Summaries,
+    /// D192: clip waveforms after the tools.
+    heard: Heard,
     /// R: background renders of reversed samples (reverse_ctl.zig).
     reverser: reverse_ctl.Reverse,
     /// D173 ⌘J with audio: the background render (consolidate_ctl.zig).
@@ -282,7 +285,7 @@ pub const App = struct {
         e.applySetup(st.setup) catch {}; // no device yet: only stored
         const folder = try gpa.dupe(u8, opt.project_folder);
         errdefer gpa.free(folder);
-        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .reverser = .{ .gpa = gpa }, .consolidator = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
+        app.* = .{ .gpa = gpa, .io = io, .media = media, .engine = e, .folder = folder, .summaries = Summaries.init(gpa), .heard = .{ .gpa = gpa }, .reverser = .{ .gpa = gpa }, .consolidator = .{ .gpa = gpa }, .sounds = sounds_ctl.SoundCtl.init(gpa, io, opt.sound_sources), .samples = sounds_ctl.SoundCtl.init(gpa, io, &.{}) };
         app.samples_folder = opt.samples_folder;
         app.panels_dir = opt.panels_dir;
         app.pal = palette.Palette.init(app);
@@ -366,6 +369,7 @@ pub const App = struct {
         app.pal.deinit();
         app.undockEditor();
         if (app.win) |w| w.deinit();
+        app.heard.deinit(); // joins a render reading MediaStore buffers
         app.summaries.deinit(); // joins builds reading MediaStore buffers
         app.engine.destroy(); // before any MediaStore (and frees plugin instances)
         link_ctl.deinit(app); // after the engine: the audio thread reads it
@@ -808,6 +812,7 @@ pub const App = struct {
         // MediaIds restart in the new project: drop summaries keyed by the old ids (joins
         // builds still reading the old store).
         app.summaries.reset();
+        app.heard.reset();
         if (app.win) |w| if (@hasField(ui.Window, "media")) w.media.clearRetainingCapacity();
         // ids restart in the new project: drop view state keyed by the old ones (UX audit F11)
         if (app.win) |w| if (@hasField(ui.Window, "view")) w.view.forgetProject();
@@ -2147,6 +2152,7 @@ pub const App = struct {
             .assets_dir = wo.assets_dir,
             .summaries = app.summaries.provider(),
             .onsets = app.summaries.onsetProvider(),
+            .heard = app.heard.provider(),
             .response = .{ .call = appcore.Core.eqResponse },
             .eq_provider = app.core.eqc.provider(),
             .tune_provider = app.core.tunec.provider(),
@@ -2668,7 +2674,8 @@ pub const App = struct {
         app.consolidator.poll(app);
         const w = app.win orelse return;
         app.summaries.sync(&app.project, app.media);
-        app.summaries_ready.store(app.summaries.allReady(&app.project), .release);
+        app.heard.sync(&app.project, app.media);
+        app.summaries_ready.store(app.summaries.allReady(&app.project) and app.heard.settled.load(.acquire), .release);
         history_ctl.syncView(app, &w.view); // R27 H3: the History panel's graph
         const reqs = w.frameWith(&app.project, app.uiStatus(), app.uiPresence(w));
         for (reqs) |r| app.handleRequest(r) catch |e| {

@@ -98,6 +98,9 @@ pub fn logPos(f: f32) f32 {
 pub const Options = struct {
     /// Worker threads for level 0 (1 = calling thread only).
     threads: u32 = 1,
+    /// `channels` are a piece cut out of longer audio: carry the sound on past the edges for the
+    /// spectrum, so a cut does not show as a click.
+    cut: bool = false,
 };
 
 /// Builds the summary. `channels` are deinterleaved and equally long; they are mixed to mono.
@@ -119,7 +122,7 @@ pub fn build(gpa: std.mem.Allocator, channels: []const []const f32, sample_rate:
     const fft = try gpa.create(Fft);
     defer gpa.destroy(fft);
     fft.* = Fft.init();
-    const ctx: Ctx = .{ .fft = fft, .x = mono, .sr = @floatCast(sample_rate), .out = l0 };
+    const ctx: Ctx = .{ .fft = fft, .x = mono, .sr = @floatCast(sample_rate), .out = l0, .cut = opts.cut };
     const nt: usize = @max(1, @min(opts.threads, 32, n0 / 64 + 1));
     if (nt == 1) {
         ctx.run(0, n0);
@@ -255,6 +258,14 @@ const Ctx = struct {
     x: []const f32,
     sr: f32,
     out: []Slice,
+    cut: bool = false,
+
+    fn past(c: Ctx, p: isize) f32 {
+        const len: isize = @intCast(c.x.len);
+        if (!c.cut or len < 2 * nfft) return 0;
+        // turned about the edge sample: value and slope go on without a step
+        return if (p < 0) 2 * c.x[0] - c.x[@intCast(-p)] else 2 * c.x[@intCast(len - 1)] - c.x[@intCast(2 * (len - 1) - p)];
+    }
 
     fn run(c: Ctx, from: usize, to: usize) void {
         var re: [nfft]f32 = undefined;
@@ -281,7 +292,7 @@ const Ctx = struct {
             const start: isize = centre - @as(isize, nfft / 2);
             for (0..nfft) |j| {
                 const p = start + @as(isize, @intCast(j));
-                re[j] = if (p >= 0 and p < len) c.x[@intCast(p)] * c.fft.win[j] else 0;
+                re[j] = if (p >= 0 and p < len) c.x[@intCast(p)] * c.fft.win[j] else c.past(p) * c.fft.win[j];
                 im[j] = 0;
             }
             c.fft.run(&re, &im);
@@ -417,4 +428,23 @@ test "mip pyramid: halves to one slice, keeps max peak; stereo mixdown; threads 
     try testing.expectEqualSlices(u32, s.levels[0].spectrum, p.levels[0].spectrum);
     try testing.expectEqual(@as(usize, 0), s.levelFor(100));
     try testing.expectEqual(@as(usize, 2), s.levelFor(1024));
+}
+
+test "summary: a piece cut out of a tone has no click at its edges" {
+    const gpa = std.testing.allocator;
+    const x = try gpa.alloc(f32, 1 << 15);
+    defer gpa.free(x);
+    for (x, 0..) |*o, i| o.* = 0.6 * @sin(@as(f32, @floatFromInt(i)) * 0.0144 + 1.1);
+    var plain = try build(gpa, &.{x}, 48_000, .{});
+    defer plain.deinit(gpa);
+    var cut = try build(gpa, &.{x}, 48_000, .{ .cut = true });
+    defer cut.deinit(gpa);
+    const n = cut.levels[0].words.len / 2;
+    for ([_]usize{ 0, n - 1 }) |i| {
+        const mid = cut.get(0, n / 2);
+        try std.testing.expect(plain.get(0, i).high > mid.high + 2);
+        try std.testing.expect(cut.get(0, i).high <= mid.high + 1);
+    }
+    // inside, nothing changes
+    try std.testing.expectEqualSlices(u32, plain.levels[0].words[16 .. n * 2 - 16], cut.levels[0].words[16 .. n * 2 - 16]);
 }

@@ -890,6 +890,26 @@ pub const SummaryProvider = struct {
     level: *const fn (ctx: ?*anyopaque, media: core.MediaId, k: u32) ?SummaryLevel,
 };
 
+/// D192: a track's audio after its shaper tools, summarised in pieces of song time.
+pub const HeardPiece = struct {
+    /// New for every new picture.
+    gen: u64,
+    sample_rate: f64,
+    hop: u32,
+    levels: u32,
+    ctx: *const anyopaque,
+    /// Valid until the end of the frame.
+    level: *const fn (ctx: *const anyopaque, k: u32) SummaryLevel,
+};
+
+pub const HeardProvider = struct {
+    ctx: ?*anyopaque = null,
+    /// Song samples per piece.
+    piece_frames: i64,
+    /// null = no tool acts there, or the picture is not ready yet (ask again next frame).
+    get: *const fn (ctx: ?*anyopaque, track: core.Id, k: u32) ?HeardPiece,
+};
+
 /// Clip view: the detected transients (onsets) of a media, source frames sorted, first = 0
 /// (the app runs `dsp.stretch.detectOnsets`, the engine's Beats detector, on the summary worker).
 /// Null while not ready (or none known: the web build); the UI asks again next frame.
@@ -973,4 +993,6 @@ pub const Options = struct {
     param_info: ?ParamInfo = null,
     shaper_scope: ?ShaperScope = null,
     station_live: ?StationLive = null,
+    /// D192: clips as they sound after the tools (null: always the plain waveform).
+    heard: ?HeardProvider = null,
 };

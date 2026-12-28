@@ -133,6 +133,16 @@ fn audioBody(in: VOut) -> vec4f {
     let c = select(col * 0.85, min(col * 1.15 + vec3f(0.06), vec3f(1.0)), yc <= rms + 0.5 * pitch);
     return vec4f(c * a, a);
   }
+  if (((in.kind >> 10u) & 1u) == 1u) { // D192: only the outline (the edge follows the neighbours)
+    let ds = abs(in.prm.y - in.prm.x) / w.x;
+    let ia = u32(in.prm.z) + u32(clamp(s - ds, 0.0, f32(len - 1u)));
+    let ib = u32(in.prm.z) + u32(clamp(s + ds, 0.0, f32(len - 1u)));
+    let pa = min(f32(summ[ia * 2u] & 255u) / 255.0 * amp, 1.0) * hh;
+    let pb = min(f32(summ[ib * 2u] & 255u) / 255.0 * amp, 1.0) * hh;
+    let inner = min(peak, min(pa, pb)) - 1.25;
+    let a = clamp(peak - ypx + 0.5, 0.0, 1.0) * clamp(ypx - inner + 0.5, 0.0, 1.0) * wa;
+    return vec4f(in.color.rgb * a, a);
+  }
   let ap = clamp(peak - ypx + 0.5, 0.0, 1.0);
   let ar = clamp(rms - ypx + 0.5, 0.0, 1.0);
   acc = over(acc, col * 0.78, ap * wa);
