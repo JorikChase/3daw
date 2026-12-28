@@ -9,6 +9,7 @@ pub const view = @import("view.zig");
 pub const prim = @import("prim.zig");
 pub const look = @import("look.zig");
 pub const theme = @import("theme.zig");
+pub const panel_looks = @import("panel_looks.zig");
 pub const skin = @import("skin.zig");
 pub const layout = @import("layout/kit.zig");
 pub const panels = @import("layout/panels.zig");
