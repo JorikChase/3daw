@@ -152,6 +152,4 @@ which needs to be the only one on the network; another session was running tests
 
 ## Seen, not changed
 
-- With an area maximised, the dividers of the hidden areas are still drawn: a vertical line crosses
-  the full-size panel (`emitChrome` in `src/ui/areas_view.zig`).
 - `zig build ports` is broken on `main`, see above.
