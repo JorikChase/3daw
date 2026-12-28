@@ -70,10 +70,12 @@ fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Comp
     if (S.owner == b and S.tag == target.result.os.tag) return S.lib;
     const m = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true });
     const x86 = target.result.cpu.arch == .x86_64;
+    // rand: each engine draws from its own generator (synth_shim.cpp), never the process's, which the
+    // engine would seed with the time and share between threads
     const cxx: []const []const u8 = if (x86)
-        &.{ "-std=c++20", "-fno-char8_t", "-fexceptions", "-frtti", "-fno-sanitize=undefined", "-w", "-msse4.1" }
+        &.{ "-std=c++20", "-fno-char8_t", "-fexceptions", "-frtti", "-fno-sanitize=undefined", "-w", "-Drand=tdaw_rand", "-Dsrand=tdaw_srand", "-msse4.1" }
     else
-        &.{ "-std=c++20", "-fno-char8_t", "-fexceptions", "-frtti", "-fno-sanitize=undefined", "-w" };
+        &.{ "-std=c++20", "-fno-char8_t", "-fexceptions", "-frtti", "-fno-sanitize=undefined", "-w", "-Drand=tdaw_rand", "-Dsrand=tdaw_srand" };
     const c: []const []const u8 = &.{ "-O3", "-w", "-fno-sanitize=undefined" };
 
     var cpp: std.ArrayList([]const u8) = .empty;
@@ -87,7 +89,7 @@ fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Comp
     var euro: std.ArrayList([]const u8) = .empty;
     inline for (.{ "/plaits/dsp/speech", "/plaits/dsp/physical_modelling", "/plaits/dsp/engine", "/clouds/dsp", "/clouds/dsp/pvoc", "/stmlib/dsp" }) |d|
         sources(b, &euro, er ++ d, &.{});
-    inline for (.{ "/plaits/dsp/voice.cc", "/plaits/resources.cc", "/clouds/resources.cc", "/stmlib/utils/random.cc" }) |f| euro.append(a, er ++ f) catch @panic("OOM");
+    inline for (.{ "/plaits/dsp/voice.cc", "/plaits/resources.cc", "/clouds/resources.cc" }) |f| euro.append(a, er ++ f) catch @panic("OOM");
     const infra = surge ++ "/libs/sst/sst-plugininfra";
     sources(b, &cpp, infra ++ "/libs/tinyxml/src", &.{});
     inline for (.{ infra ++ "/libs/strnatcmp/strnatcmp.cpp", infra ++ "/src/cpufeatures.cpp", surge ++ "/libs/airwindows/src/AirWinBaseClass_pluginRegistry.cpp", surge ++ "/libs/fmt/src/format.cc", surge ++ "/libs/r8brain-free-src/r8bbase.cpp", surge ++ "/libs/pffft/fft_convolve.cpp", "src/synth/shim/support.cpp", "src/synth/shim/synth_shim.cpp" }) |f|

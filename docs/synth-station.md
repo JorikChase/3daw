@@ -76,5 +76,7 @@ of range or a sound that does not end. None of the engine's factory content is i
   the control thread; the audio thread cross-fades to it. Everything else is applied per block.
 - The engine works in blocks of 32 samples. The device reports 32 samples of latency, which 3DAW
   compensates; a note's start is placed to that grid.
-- Random parts are seeded per note from its place in the song, so realtime and offline renders are
-  bit-identical.
+- Random parts draw from a generator of the engine's own, seeded per note from its place in the song
+  (never the process's `rand`, which the engine would seed with the time), so realtime and offline
+  renders from the same start are bit-identical. Exception: after a stop in realtime, the noise inside
+  the tape and spring effects goes on from where it was instead of starting over.

@@ -28,5 +28,6 @@ apply() {
 }
 apply surge-1.4.1-3daw surge
 apply sst-basic-blocks-3daw surge/libs/sst/sst-basic-blocks
+apply eurorack-3daw surge/libs/eurorack/eurorack
 touch deps/.ready # last: build_part.zig takes a half-fetched folder as not there
 echo "src/synth/deps ready: Surge XT $SURGE_TAG ($SURGE_REV)"

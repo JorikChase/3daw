@@ -408,6 +408,62 @@ test "station: every oscillator and effect type runs, finite and bounded, and al
     };
 }
 
+test "station: every type sounds the same built later and beside another station" {
+    if (!station.available) return error.SkipZigTest;
+    const n_osc = S.osc_types.len;
+    const n_fx = S.fx_types.len;
+    const n_ws: usize = @intFromFloat(F.specs(.station)[S.at(0, S.s.shaper)].max + 1);
+    const total = n_osc + n_fx + n_ws;
+    const first = try gpa.alloc(u64, total);
+    defer gpa.free(first);
+    var l: [6400]f32 = undefined;
+    var rr: [6400]f32 = undefined;
+    var bad: usize = 0;
+    for (0..2) |pass| {
+        // the engine once took its seed from the clock's second: cross one
+        if (pass == 1) try testing.io.sleep(.fromMilliseconds(1100), .awake);
+        for (0..total) |i| {
+            var r = try Rig.init();
+            defer r.deinit();
+            var what: []const u8 = undefined;
+            if (i < n_osc) {
+                if (!S.oscAvailable(i)) continue;
+                what = "oscillator";
+                r.set(S.oscType(0, 0), @floatFromInt(i));
+                r.set(S.at(0, S.s.drift), 0.5);
+            } else if (i < n_osc + n_fx) {
+                if (i == n_osc or !S.fxAvailable(i - n_osc)) continue;
+                what = "effect";
+                r.set(S.fxType(6), @floatFromInt(i - n_osc));
+                for (0..12) |k| r.p[S.fxParam(6, k)] = 0.6;
+            } else {
+                what = "shaper";
+                r.set(S.at(0, S.s.shaper), @floatFromInt(i - n_osc - n_fx));
+                r.set(S.at(0, S.s.drive), 12);
+            }
+            r.build();
+            var other = try Rig.init();
+            defer other.deinit();
+            other.set(S.oscType(0, 0), 9);
+            if (pass == 1) other.build();
+            const on: dsp.inst.Ev = .{ .offset = 0, .kind = .on, .key = 50, .value = 0.8, .note_id = 1, .tick = 0 };
+            var h: std.hash.Wyhash = .init(0);
+            for (0..3) |k| {
+                if (pass == 1) other.run(if (k == 0) &.{on} else &.{}, &l, &rr);
+                r.run(if (k == 0) &.{on} else &.{}, &l, &rr);
+                h.update(std.mem.sliceAsBytes(&l));
+                h.update(std.mem.sliceAsBytes(&rr));
+            }
+            const v = h.final();
+            if (pass == 0) first[i] = v else if (first[i] != v) {
+                std.debug.print("\n[station] {s} type {d} differs when built later\n", .{ what, i });
+                bad += 1;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 test "station: cost per voice and to build an engine" {
     if (!station.available) return error.SkipZigTest;
     var r = try Rig.init();

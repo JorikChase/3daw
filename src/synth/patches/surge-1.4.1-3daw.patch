@@ -489,6 +489,58 @@ index d01d26c..cfbd30c 100644
                      if (storage->wtGenPublishToken[idx] == req.publishToken)
                      {
                          req.generateTarget->wt.BuildWT(gen.samples.get(), gen.header,
+diff --git a/src/common/dsp/effects/chowdsp/spring_reverb/SpringReverbProc.cpp b/src/common/dsp/effects/chowdsp/spring_reverb/SpringReverbProc.cpp
+index a78b4c8..5c099ea 100644
+--- a/src/common/dsp/effects/chowdsp/spring_reverb/SpringReverbProc.cpp
++++ b/src/common/dsp/effects/chowdsp/spring_reverb/SpringReverbProc.cpp
+@@ -36,7 +36,7 @@ namespace chowdsp
+ {
+ SpringReverbProc::SpringReverbProc()
+ {
+-    std::random_device rd;
++    auto rd = [] { return (unsigned)rand(); }; // 3DAW: the engine's own generator
+     auto gen01 = std::minstd_rand(rd());
+     std::uniform_real_distribution<float> distro01(0.0f, 1.0f);
+     urng01 = std::bind(distro01, gen01);
+diff --git a/src/common/dsp/effects/chowdsp/tape/ChewProcessor.cpp b/src/common/dsp/effects/chowdsp/tape/ChewProcessor.cpp
+index b433414..d0f59f3 100644
+--- a/src/common/dsp/effects/chowdsp/tape/ChewProcessor.cpp
++++ b/src/common/dsp/effects/chowdsp/tape/ChewProcessor.cpp
+@@ -27,7 +27,7 @@ namespace chowdsp
+ 
+ ChewProcessor::ChewProcessor()
+ {
+-    std::random_device rd;
++    auto rd = [] { return (unsigned)rand(); }; // 3DAW: the engine's own generator
+     auto gen02 = std::minstd_rand(rd());
+     std::uniform_real_distribution<float> distro02(0.0f, 2.0f);
+     urng02 = std::bind(distro02, gen02);
+diff --git a/src/common/dsp/effects/chowdsp/tape/DegradeNoise.h b/src/common/dsp/effects/chowdsp/tape/DegradeNoise.h
+index 7586d0f..f9a3129 100644
+--- a/src/common/dsp/effects/chowdsp/tape/DegradeNoise.h
++++ b/src/common/dsp/effects/chowdsp/tape/DegradeNoise.h
+@@ -34,7 +34,7 @@ class DegradeNoise
+   public:
+     DegradeNoise()
+     {
+-        std::random_device rd;
++        auto rd = [] { return (unsigned)rand(); }; // 3DAW: the engine's own generator
+         auto gen = std::minstd_rand(rd());
+         std::uniform_real_distribution<float> distro(-0.5f, 0.5f);
+         urng = std::bind(distro, gen);
+diff --git a/src/common/dsp/effects/chowdsp/tape/DegradeProcessor.cpp b/src/common/dsp/effects/chowdsp/tape/DegradeProcessor.cpp
+index d53b4fb..482204b 100644
+--- a/src/common/dsp/effects/chowdsp/tape/DegradeProcessor.cpp
++++ b/src/common/dsp/effects/chowdsp/tape/DegradeProcessor.cpp
+@@ -26,7 +26,7 @@ namespace chowdsp
+ 
+ DegradeProcessor::DegradeProcessor()
+ {
+-    std::random_device rd;
++    auto rd = [] { return (unsigned)rand(); }; // 3DAW: the engine's own generator
+     auto gen = std::minstd_rand(rd());
+     std::uniform_real_distribution<float> distro(-0.5f, 0.5f);
+     urng = std::bind(distro, gen);
 diff --git a/src/common/dsp/oscillators/AliasOscillator.h b/src/common/dsp/oscillators/AliasOscillator.h
 index c266874..7bdcc8f 100644
 --- a/src/common/dsp/oscillators/AliasOscillator.h

@@ -1,5 +1,5 @@
 diff --git a/include/sst/basic-blocks/dsp/RNG.h b/include/sst/basic-blocks/dsp/RNG.h
-index 289b7ec..43dcd34 100644
+index 289b7ec..9c90811 100644
 --- a/include/sst/basic-blocks/dsp/RNG.h
 +++ b/include/sst/basic-blocks/dsp/RNG.h
 @@ -35,7 +35,7 @@ namespace sst::basic_blocks::dsp
@@ -11,3 +11,12 @@ index 289b7ec..43dcd34 100644
            pm1(-1.f, 1.f), z1(0.f, 1.f), gauss(0.f, .33333f), u32(0, 0xFFFFFFFF), b(.5), tern(-1, 1)
      {
      }
+@@ -46,7 +46,7 @@ struct RNG
+     {
+     }
+ 
+-    void reseedWithClock() { g.seed(std::chrono::system_clock::now().time_since_epoch().count()); }
++    void reseedWithClock() { g.seed(1); }
+     void reseed(uint32_t seed) { g.seed(seed); }
+     void reseedForDisplay() { dg.seed(525600 + 8675309); }
+ 

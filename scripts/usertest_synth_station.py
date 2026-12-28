@@ -104,8 +104,11 @@ def run(S):
     # ---------------------------------------------------------------- played: scope, spectrum, live rings
     clip = m.call("midi_clip_add", track=t, start=0, length=16 * Q)["created"]
     m.call("notes_add", clip=clip, notes=[{"key": k, "tick": 0, "length": 16 * Q, "velocity": 0.8} for k in (45, 57, 64)])
+    m.call("engine_advance", samples=96_000)  # the preset's preview note plays out first
+    q = m.call("instrument_readout", device=dev)
+    S.check("play", "preview.ended", q.get("voices") == 0, q)
     m.call("transport_play")
-    adv = m.call("engine_advance", samples=36_000)
+    m.call("engine_advance", samples=36_000)
     time.sleep(0.4)
     S.shot("playing")
     ro = m.call("instrument_readout", device=dev)

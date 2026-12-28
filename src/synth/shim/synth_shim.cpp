@@ -29,8 +29,35 @@ struct Route
 };
 } // namespace
 
+/// The engine's code draws random numbers from C's `rand` (renamed `tdaw_rand` by build_part.zig) and
+/// from a static generator in the Eurorack code: both process-wide, the first seeded with the time. Here
+/// they are per engine, so a sound depends on its notes only: same live, offline and beside others.
+struct Rand
+{
+    uint32_t c{1}, word{0x21};
+};
+static thread_local Rand *rand_now = nullptr;
+static thread_local Rand rand_none;
+
+struct UseRand
+{
+    Rand *before;
+    explicit UseRand(Rand &r) : before(rand_now) { rand_now = &r; }
+    ~UseRand() { rand_now = before; }
+};
+
+extern "C" int tdaw_rand(void)
+{
+    Rand &r = rand_now ? *rand_now : rand_none;
+    r.c = (uint32_t)((uint64_t)r.c * 48271u % 2147483647u);
+    return (int)(r.c % ((uint32_t)RAND_MAX + 1u));
+}
+extern "C" void tdaw_srand(unsigned) {}
+extern "C" uint32_t *tdaw_rand_word(void) { return rand_now ? &rand_now->word : &rand_none.word; }
+
 struct tdaw_synth
 {
+    Rand rnd;
     Layer layer;
     std::unique_ptr<SurgeSynthesizer> s;
     Route routes[max_routes];
@@ -67,6 +94,7 @@ tdaw_synth *tdaw_synth_create(double fs)
     try
     {
         auto t = std::make_unique<tdaw_synth>();
+        UseRand use(t->rnd);
         t->s = std::make_unique<SurgeSynthesizer>(&t->layer, SurgeStorage::skipPatchLoadDataPathSentinel);
         auto &s = *t->s;
         s.setSamplerate((float)fs);
@@ -149,6 +177,7 @@ void tdaw_synth_param_text(tdaw_synth *t, int id, float v, char *out, int cap)
 
 void tdaw_synth_osc_type(tdaw_synth *t, int scene, int osc, int type)
 {
+    UseRand use(t->rnd);
     auto &o = t->s->storage.getPatch().scene[scene & 1].osc[std::clamp(osc, 0, n_oscs - 1)];
     o.queue_type = std::clamp(type, 0, n_osc_types - 1);
     t->s->loadOscalgos();
@@ -156,6 +185,7 @@ void tdaw_synth_osc_type(tdaw_synth *t, int scene, int osc, int type)
 
 void tdaw_synth_fx_type(tdaw_synth *t, int slot, int type)
 {
+    UseRand use(t->rnd);
     if (slot < 0 || slot >= n_fx_slots)
         return;
     auto &s = *t->s;
@@ -166,6 +196,7 @@ void tdaw_synth_fx_type(tdaw_synth *t, int slot, int type)
 
 bool tdaw_synth_wavetable(tdaw_synth *t, int scene, int osc, const float *data, int frames, int size)
 {
+    UseRand use(t->rnd);
     if (frames < 1 || frames >= max_subtables || size < 2 || size > max_wtable_size)
         return false;
     auto &o = t->s->storage.getPatch().scene[scene & 1].osc[std::clamp(osc, 0, n_oscs - 1)];
@@ -179,6 +210,7 @@ bool tdaw_synth_wavetable(tdaw_synth *t, int scene, int osc, const float *data, 
 
 bool tdaw_synth_route(tdaw_synth *t, int slot, int src, int index, int src_scene, int dst)
 {
+    UseRand use(t->rnd);
     if (slot < 0 || slot >= max_routes || src <= 0 || src >= n_modsources || !t->param(dst))
         return false;
     auto &s = *t->s;
@@ -199,6 +231,7 @@ bool tdaw_synth_route(tdaw_synth *t, int slot, int src, int index, int src_scene
 
 void tdaw_synth_seal(tdaw_synth *t)
 {
+    UseRand use(t->rnd);
     auto &s = *t->s;
     snap(s);
     // enough string / twist voices for every voice up front: the pools never grow while playing
@@ -247,6 +280,7 @@ static void activate(Parameter *p)
 
 void tdaw_synth_set(tdaw_synth *t, int id, float v)
 {
+    UseRand use(t->rnd);
     auto *p = t->param(id);
     if (!p || !std::isfinite(v))
         return;
@@ -326,6 +360,7 @@ void tdaw_synth_set01(tdaw_synth *t, int id, float v)
 
 void tdaw_synth_sync(tdaw_synth *t, int id, bool on)
 {
+    UseRand use(t->rnd);
     if (auto *p = t->param(id))
         if (p->can_temposync())
             p->temposync = on;
@@ -333,6 +368,7 @@ void tdaw_synth_sync(tdaw_synth *t, int id, bool on)
 
 void tdaw_synth_route_depth(tdaw_synth *t, int slot, float d)
 {
+    UseRand use(t->rnd);
     if (slot < 0 || slot >= max_routes || !t->routes[slot].r)
         return;
     t->routes[slot].r->depth = t->param(t->routes[slot].dst)->set_modulation_f01(std::clamp(d, -1.f, 1.f));
@@ -340,20 +376,25 @@ void tdaw_synth_route_depth(tdaw_synth *t, int slot, float d)
 
 void tdaw_synth_macro(tdaw_synth *t, int i, float v)
 {
+    UseRand use(t->rnd);
     if (i >= 0 && i < n_customcontrollers)
         t->s->setMacroParameter01(i, std::clamp(v, 0.f, 1.f));
 }
 
 void tdaw_synth_mpe(tdaw_synth *t, bool on)
 {
+    UseRand use(t->rnd);
     t->mpe = on;
     t->s->mpeEnabled = on;
 }
 
 void tdaw_synth_seed(tdaw_synth *t, uint32_t seed)
 {
+    UseRand use(t->rnd);
     auto &st = t->s->storage;
     st.rngGen.g.seed(seed % 2147483646u + 1u);
+    t->rnd.c = (seed ^ 0x5bd1e995u) % 2147483646u + 1u;
+    t->rnd.word = seed * 2654435761u + 0x21u;
     for (int sc = 0; sc < n_scenes; ++sc)
         for (int m : {ms_random_bipolar, ms_random_unipolar})
             if (auto *r = static_cast<RandomModulationSource *>(st.getPatch().scene[sc].modsources[m]))
@@ -365,17 +406,20 @@ void tdaw_synth_seed(tdaw_synth *t, uint32_t seed)
 
 void tdaw_synth_note_on(tdaw_synth *t, int ch, int key, float vel, int id)
 {
+    UseRand use(t->rnd);
     const int v = std::clamp((int)std::lround(vel * 127.f), 1, 127);
     t->s->playNote((char)(ch & 15), (char)std::clamp(key, 0, 127), (char)v, 0, id);
 }
 
 void tdaw_synth_note_off(tdaw_synth *t, int ch, int key, float vel, int id)
 {
+    UseRand use(t->rnd);
     t->s->releaseNote((char)(ch & 15), (char)std::clamp(key, 0, 127), (char)std::clamp((int)std::lround(vel * 127.f), 0, 127), id);
 }
 
 void tdaw_synth_expr(tdaw_synth *t, int kind, int ch, int key, int id, float v)
 {
+    UseRand use(t->rnd);
     if (!std::isfinite(v))
         return;
     SurgeVoice::NoteExpressionType k;
@@ -404,6 +448,7 @@ void tdaw_synth_expr(tdaw_synth *t, int kind, int ch, int key, int id, float v)
 
 void tdaw_synth_midi(tdaw_synth *t, uint8_t status, uint8_t a, uint8_t b)
 {
+    UseRand use(t->rnd);
     const char ch = (char)(status & 15);
     a &= 127;
     b &= 127;
@@ -438,8 +483,10 @@ void tdaw_synth_midi(tdaw_synth *t, uint8_t status, uint8_t a, uint8_t b)
 
 void tdaw_synth_reset(tdaw_synth *t)
 {
+    UseRand use(t->rnd);
     t->s->stopSound();
     t->s->masterfade = 1.f;
+    tdaw_synth_seed(t, 1);
     snap(*t->s);
 }
 
@@ -447,6 +494,7 @@ int tdaw_synth_voices(const tdaw_synth *t) { return t->s->storage.activeVoiceCou
 
 void tdaw_synth_block(tdaw_synth *t, double ppq, double bpm, bool playing, float *l, float *r)
 {
+    UseRand use(t->rnd);
     // denormals off, whatever the calling thread's mode: the same bits live and offline
     sst::plugininfra::cpufeatures::FPUStateGuard fpu;
     auto &s = *t->s;
