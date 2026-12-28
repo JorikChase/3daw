@@ -1,7 +1,7 @@
-# Synth Station: report (steps 1 to 4, and the presets)
+# Synth Station: report (steps 1 to 5, and the presets)
 
 Engine, embedding, presets, the modular panel with its patch view, three designs and saved layouts.
-The HUD look (step 5) is not started. Guide:
+The HUD look has its own study: [docs/ux/hud-look-study.md](../../ux/hud-look-study.md). Guide:
 [docs/synth-station.md](../../synth-station.md).
 
 ## Sound (measured in code, `src/engine/station_tests.zig`)
@@ -37,6 +37,17 @@ chain; the pad moves two macros; a named layout is still there after quitting an
 
 The panel's own tests (`src/ui/station_test.zig`) draw every design at three sizes with every fifth
 preset, and check that each patch edit is one undo step.
+
+## HUD look (`scripts/usertest_hud_look.py`, offscreen, no sound)
+
+7 of 7 checks pass: the look is listed, has no contrast warnings, moves none of the app's controls, and
+is still when nothing changes; the look and Motion ▸ Off are still there after a restart.
+
+| | |
+|---|---|
+| ![page](../hud-look/shots/07-station-page.png) Page | ![patch](../hud-look/shots/08-station-patch.png) Patch |
+| ![play](../hud-look/shots/09-station-play.png) Play | ![app](../hud-look/shots/01-arrangement-devices.png) The whole app |
+| ![one panel](../hud-look/shots/06-one-panel-in-classic.png) One panel, the app in Classic | ![light](../hud-look/shots/11-station-light-colours.png) The look in light colours |
 
 ## Tests
 
@@ -84,12 +95,19 @@ Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1202
   slot. Moving those along would need a new kind of edit.
 - **Layouts are per user**, in the workspace's preferences, not in the project; the rack keeps its own
   choice of design.
+- **The HUD look is a look of the app**, not a fourth design of the station: it works everywhere and on
+  any panel, and the three designs keep their targets.
+- **Violet is its main colour**, since red already means record and yellow and cyan are the usual
+  choice for this style.
+- **No interface sounds and no glitch effects**: both would be taken for faults in an audio tool.
+- **Motion is a setting for the whole app** (Layouts ▸ Motion), so it also covers Alien Studio.
 - **Filter cables follow a measurement of the engine**: in the serial routings "Both" sounds the same
   as "Filter 1", so no cable past filter 1 is drawn. A test holds this.
 
 ## Not finished
 
-- Step 5: the HUD study and look.
+- The HUD look was not tried with colour-blind viewers or by people using it. Four of the eight
+  sources for its study could not be opened.
 - No editor for the step-sequencer, drawn (MSEG) and formula LFO shapes; they are hidden from the
   list. The drawn ones should reuse the timeline's curve editor (`claude/timeline-tools-6f5d08`, not
   merged yet), and their points need storage beside the parameters: only 59 of the 1024 are free.

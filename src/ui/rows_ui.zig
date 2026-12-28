@@ -45,7 +45,7 @@ pub const stack_h: f32 = 13;
 const strip_h: f32 = 13;
 pub const max_rows = 64;
 
-pub const Part = enum(u8) { name, on, fold, value, amount, loop, add, split, copy, whole, over, strip, body, block, block_body, stretch_l, stretch_r, trim_l, trim_r, point, bar, tool, tan_l, tan_r, scale_l, scale_r, scale_t, scale_b };
+pub const Part = enum(u8) { name, on, fold, value, amount, loop, add, split, copy, whole, over, heard, strip, body, block, block_body, stretch_l, stretch_r, trim_l, trim_r, point, bar, tool, tan_l, tan_r, scale_l, scale_r, scale_t, scale_b };
 
 /// `lane`: the tool (shaper lane or device id; the track's id for `.fold`).
 pub const Hit = struct { part: Part, idx: u8 = 0, over: bool = false, lane: Id, block: Id = none };
@@ -53,6 +53,8 @@ pub const Hit = struct { part: Part, idx: u8 = 0, over: bool = false, lane: Id, 
 pub const State = struct {
     /// Rows of every track folded away (⇧O).
     all_hidden: bool = false,
+    /// Step 3: clips are drawn as they sound after the tools (⌥O).
+    heard: bool = true,
     /// Tracks whose rows are folded into one line.
     hidden: std.AutoHashMapUnmanaged(Id, void) = .empty,
     /// Extra height per track index, from `computeHeights`.
@@ -201,7 +203,7 @@ pub fn rowsOf(tr: *const core.Track, buf: *[max_rows]Row) []Row {
     return buf[0..n];
 }
 
-fn anyTool(tr: *const core.Track) bool {
+pub fn anyTool(tr: *const core.Track) bool {
     if (tr.lanes.items.len > 0) return true;
     for (tr.devices.items) |*d| if (d.kind == .shaper) return true;
     return false;
@@ -480,7 +482,7 @@ fn xAt(v: *const View, L: Layout, t: f64) f32 {
     return @floatCast(std.math.clamp(@as(f64, L.lanes.x) + t / tpq_f * v.ppq - v.scroll_x, -1e6, 1e6));
 }
 
-const Head = struct { on: Rect, name: Rect, rate: Rect, fold: Rect, value: Rect, pos: Rect, add: Rect, split: Rect, copy: Rect, loop: Rect, whole: Rect, amount: Rect, over: Rect, scale_x: f32 };
+const Head = struct { on: Rect, name: Rect, rate: Rect, fold: Rect, value: Rect, pos: Rect, add: Rect, split: Rect, copy: Rect, loop: Rect, whole: Rect, amount: Rect, over: Rect, heard: Rect, scale_x: f32 };
 
 fn head(L: Layout, rr: Rect) Head {
     const x = L.headers.x + 10;
@@ -502,6 +504,7 @@ fn head(L: Layout, rr: Rect) Head {
         .whole = .{ .x = x + h2 + 4, .y = y + 63, .w = h2, .h = 15 },
         .amount = .{ .x = x, .y = y + 82, .w = h2, .h = 15 },
         .over = .{ .x = x + h2 + 4, .y = y + 82, .w = h2, .h = 15 },
+        .heard = .{ .x = x, .y = y + 101, .w = w, .h = 15 },
         .scale_x = x,
     };
 }
@@ -960,6 +963,7 @@ fn emitHead(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     fit(e, .micro, std.fmt.bufPrint(&ab, "Amount {d:.0} %", .{amount * 100}) catch "", H.amount.x + 5, H.amount.y + 10.5, skin.legibleAt(t, t.text_primary, tk.mix(t.surface_inset, kc, 0.35), 4.5), H.amount.w - 6, hc);
     N.node(v, .amount, lv.id, H.amount, hc);
     N.btn(v, e, .over, lv.id, H.over, "Over audio", v.rows.over, true, kc, hc);
+    N.btn(v, e, .heard, lv.id, H.heard, "Waveform after tools", v.rows.heard, true, kc, hc);
     // what the top and the bottom of the curve mean
     {
         const c = cur orelse ro.cur orelse loopCur(v, p, lv);
@@ -969,7 +973,7 @@ fn emitHead(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
         const u = c.unit(p.tempo_bpm);
         const hi = units.text(u, 1, 1, &b1);
         const lo = units.text(u, 0, 1, &b2);
-        fit(e, .micro, std.fmt.bufPrint(&b3, "Top {s}, bottom {s}", .{ hi, lo }) catch "", H.scale_x, H.amount.y + 27, t.text_secondary, L.headers.w - 20, hc);
+        fit(e, .micro, std.fmt.bufPrint(&b3, "Top {s}, bottom {s}", .{ hi, lo }) catch "", H.scale_x, H.heard.y + 27, t.text_secondary, L.headers.w - 20, hc);
     }
 }
 
@@ -1208,6 +1212,7 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             select(v, h.lane, none);
         },
         .over => s.over = !s.over,
+        .heard => s.heard = !s.heard,
         .strip, .body => {
             const c = curOf(v, p, h.lane, none);
             if (h.part == .body and c != null) return curveDown(v, L, p, h, &c.?, x, y, mods); // the endless curve
@@ -1644,6 +1649,11 @@ fn setPointY(v: *View, p: *const core.Project, y: f32) void {
 
 pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool {
     const s = &v.rows;
+    if (key == .o and mods.alt and !mods.cmd and !mods.shift and !mods.ctrl) {
+        s.heard = !s.heard;
+        vw.av.say(v, "Clips show the {s}", .{if (s.heard) "sound after the tools" else "original audio"});
+        return true;
+    }
     if (key == .o and !mods.cmd and !mods.alt and !mods.ctrl) {
         if (mods.shift) {
             s.all_hidden = !s.all_hidden;
@@ -1806,7 +1816,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 
 pub fn kind(h: Hit) @import("states_ui.zig").Kind {
     return switch (h.part) {
-        .name, .on, .fold, .loop, .add, .split, .copy, .whole, .over => .button,
+        .name, .on, .fold, .loop, .add, .split, .copy, .whole, .over, .heard => .button,
         .tool => if (cbar.isSlider(h.idx)) .value else .button,
         .value, .amount => .value,
         .block, .point, .tan_l, .tan_r, .scale_t, .scale_b => .grab,
@@ -1897,10 +1907,11 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
                         .{ .value, "Value (click to type)", H.value, "textfield" },  .{ .add, "Add a block", H.add, "button" },               .{ .split, "Split the block", H.split, "button" },
                         .{ .copy, "Copy the block after itself", H.copy, "button" }, .{ .loop, "Loop length", H.loop, "button" },             .{ .whole, "Repeat through the whole song", H.whole, "button" },
                         .{ .amount, "Amount", H.amount, "slider" },                  .{ .over, "Show over the audio (O)", H.over, "toggle" },
+                        .{ .heard, "Draw the audio as it sounds after the tools (\u{2325}O)", H.heard, "toggle" },
                     };
                     for (parts) |q| {
                         const n = v.findNode(.{ .row = .{ .part = q[0], .lane = lv.id } });
-                        try put(w, first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ rid, @tagName(q[0]) }), .parent = rid, .role = q[3], .name = q[1], .rect = q[2], .visible = n != null and live.fullVis(q[2], hcl), .extra = if (q[0] == .over) (if (v.rows.over) ",\"checked\":true" else ",\"checked\":false") else "", .actions = "[\"click\"]" });
+                        try put(w, first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ rid, @tagName(q[0]) }), .parent = rid, .role = q[3], .name = q[1], .rect = q[2], .visible = n != null and live.fullVis(q[2], hcl), .extra = if (q[0] == .over or q[0] == .heard) (if (if (q[0] == .over) v.rows.over else v.rows.heard) ",\"checked\":true" else ",\"checked\":false") else "", .actions = "[\"click\"]" });
                     }
                 }
             }

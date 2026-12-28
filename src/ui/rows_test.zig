@@ -488,3 +488,65 @@ test "D198 spline: a tangent handle sets the slope, double-click makes it automa
         try testing.expectApproxEqAbs(@as(f32, @floatCast(P.curves.eval(&shp, u))), @import("shaper_ui.zig").eval(&f.v, &shp, u), 1e-6);
     }
 }
+
+const FakeHeard = struct {
+    asked: u32 = 0,
+    ready: bool = true,
+    mg: view.MediaGpu = .{ .sample_rate = 48_000, .hop = 256, .levels = 1, .len = blk: {
+        var l: [32]u32 = @splat(0);
+        l[0] = 2048;
+        break :blk l;
+    } },
+    orig: view.MediaGpu = .{ .sample_rate = 48_000, .hop = 256, .levels = 1, .len = blk: {
+        var l: [32]u32 = @splat(0);
+        l[0] = 11250;
+        break :blk l;
+    } },
+    fn heard(ctx: *anyopaque, _: core.Id, k: u32) ?view.MediaGpu {
+        const s: *FakeHeard = @ptrCast(@alignCast(ctx));
+        s.asked += 1;
+        return if (s.ready and k == 0) s.mg else null; // no tool acts in the later pieces
+    }
+    fn media(ctx: *anyopaque, _: core.MediaId) ?*const view.MediaGpu {
+        const s: *FakeHeard = @ptrCast(@alignCast(ctx));
+        return &s.orig;
+    }
+};
+
+test "D192 heard: tools' tracks show the sound after them with the original as an outline; off by the button and Option-O" {
+    const flag = @import("heard_ui.zig").outline_flag;
+    var f = try F.init();
+    defer f.deinit();
+    var fake: FakeHeard = .{};
+    f.v.media = .{ .ctx = &fake, .get = FakeHeard.media };
+    f.v.heard = .{ .ctx = &fake, .piece = 1 << 19, .get = FakeHeard.heard };
+    _ = try f.p.apply(f.gpa, .{ .add_clip = .{ .track = f.track, .media = 1, .start = 0, .length = 16 * bar } });
+    const Count = struct {
+        fn of(v: *const view.View) u32 {
+            var n: u32 = 0;
+            for (v.instances[0..v.n_instances]) |i| {
+                const k = i.kind & 0xff;
+                if (k == @intFromEnum(@import("draw.zig").Kind.audio_clip) and i.kind & flag != 0) n += 1;
+            }
+            return n;
+        }
+    };
+    try f.frame();
+    try testing.expectEqual(@as(u32, 0), fake.asked); // no tools: the plain waveform
+    const lane = (try f.p.apply(f.gpa, .{ .add_shaper_lane = .{ .track = f.track, .target = .volume } })).created;
+    try f.frame();
+    try testing.expect(fake.asked > 0);
+    try testing.expect(Count.of(&f.v) > 0);
+    // not ready: the original, no outline
+    fake.ready = false;
+    try f.frame();
+    try testing.expectEqual(@as(u32, 0), Count.of(&f.v));
+    fake.ready = true;
+    try f.click(.{ .part = .name, .lane = lane }, .{}, 1);
+    try f.click(.{ .part = .heard, .lane = lane }, .{}, 1);
+    try testing.expect(!f.v.rows.heard);
+    try testing.expectEqual(@as(u32, 0), Count.of(&f.v));
+    try f.key(.o, .{ .alt = true });
+    try testing.expect(f.v.rows.heard);
+    try testing.expect(Count.of(&f.v) > 0);
+}

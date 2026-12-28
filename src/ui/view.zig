@@ -20,6 +20,7 @@ pub const panels = @import("layout/panels.zig");
 const automation = @import("automation_ui.zig");
 const takes = @import("takes_ui.zig");
 pub const rows = @import("rows_ui.zig"); // D192
+const heard_ui = @import("heard_ui.zig"); // D192 step 3
 const mixer = @import("mixer_ui.zig");
 pub const pui = @import("params_ui.zig");
 pub const presence = @import("presence_ui.zig");
@@ -53,7 +54,7 @@ pub const live_br = @import("live_browser_ui.zig");
 pub const states = @import("states_ui.zig");
 /// D59 / D76: theme-driven drawing (Console look) of shared pieces and of the main view.
 pub const skin = @import("skin.zig");
-const console = @import("console_ui.zig");
+pub const console = @import("console_ui.zig");
 const live_ui = @import("live_ui.zig");
 /// D27/D68 area tree, workspace presets, floating/detached areas (docs/workspaces/README.md).
 pub const area_tree = @import("area_tree.zig");
@@ -1007,6 +1008,8 @@ pub const View = struct {
     tok: tk.Tokens,
     glyphs: ?draw.Glyphs = null,
     media: ?MediaLookup = null,
+    /// D192: the clips after the track's tools (heard_ui.zig).
+    heard: ?heard_ui.Lookup = null,
     response: ?T.ResponseFn = null,
     /// EQ v2: per-band curves and analyzer frames from the app (eq_ui.zig).
     eq_provider: ?T.EqProvider = null,
@@ -3398,7 +3401,7 @@ pub const View = struct {
                 .three_band => .audio_band3,
                 .spectrogram => .audio_spectrogram,
             };
-            shapedAudio(v, e, body, prm, body.intersect(lc), col, kind, t.waveform_alpha, framed, c);
+            heard_ui.emit(v, e, L, p, tr, c, .{ .body = body, .prm = prm, .col = col, .kind = kind, .framed = framed }, body.intersect(lc)); // D192
         };
     }
 

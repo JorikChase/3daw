@@ -87,7 +87,9 @@ pub const ToolColor = struct {
 /// pre-theme drawing in every panel; the others share the instrument drawing (skin.zig and the
 /// console_* files), which reads every other look option (frames, knob, bar, viz, tabs, wells).
 /// `die` = D79 3die (R17): the instrument drawing plus the 3die extras (`Die`).
-pub const Skin = enum { studio, console, terminal, field, minimal, die };
+/// `hud` = D195 Vantage HUD: the instrument drawing, and the Synth Station's own HUD drawing
+/// (station_hud.zig).
+pub const Skin = enum { studio, console, terminal, field, minimal, die, hud };
 
 /// How a title sits on a module / header / clip.
 pub const TabStyle = enum {
