@@ -47,6 +47,8 @@ pub const Sizes = struct {
     bottom: vw.Bottom = .devices,
     /// R20: the workspace's default edit mode (Edit + Mix starts in Slip).
     edit_default: @import("edit_ui.zig").EditMode = .grid,
+    /// Track header parts shown: in/out, sends, returns, mixer (live_hdr_ui).
+    show: [4]bool = .{ true, true, true, true },
 };
 
 pub const Ws = struct {
@@ -66,7 +68,7 @@ pub const Ws = struct {
     configs: [9]?*@import("edit_ui.zig").Config = @splat(null),
 };
 
-pub const Ref = struct { id: []const u8, label: []const u8, path: []const u8, user: bool };
+pub const Ref = struct { id: []const u8, label: []const u8, path: []const u8, user: bool, order: u8 = 0, about: []const u8 = "" };
 
 pub const MenuItem = struct {
     label: [48]u8 = undefined,
@@ -115,6 +117,8 @@ pub const State = struct {
     gpa: std.mem.Allocator,
     list: std.ArrayList(*Ws) = .empty,
     active: usize = 0,
+    /// The shown workspace was just switched to (`arrive`).
+    arrived: bool = false,
     /// Areas hosting the legacy editors in the active tree.
     detail: u16 = nil,
     arr: u16 = nil,
@@ -179,7 +183,11 @@ pub fn newWs(gpa: std.mem.Allocator, src: *const wsp.Workspace, user: bool) !*Ws
     w.base = try deepCopy(w.arena.allocator(), src.*);
     w.tree = try wsp.toTree(&w.base);
     w.keys = try wsp.keymap(gpa, &w.base);
-    if (src.view) |vs| applySizes(&w.sizes, vs);
+    if (src.view) |vs| applySizes(&w.sizes, vs) else for (src.sections) |sec| if (std.mem.eql(u8, sec.editor, "arrangement")) { // D160
+        for ([_][]const u8{ "mixer.io", "mixer.sends", "mixer.returns" }, 0..) |id, k| if (std.mem.eql(u8, sec.id, id)) {
+            w.sizes.show[k] = sec.visible;
+        };
+    };
     return w;
 }
 
@@ -190,6 +198,7 @@ fn applySizes(s: *Sizes, vs: wsp.ViewSizes) void {
     s.bottom_collapsed = vs.bottom_collapsed;
     if (vs.ppq > 0) s.ppq = vs.ppq;
     if (vs.piano_ppq > 0) s.pr_ppq = vs.piano_ppq;
+    for (&s.show, 0..) |*b, k| b.* = vs.hidden >> @intCast(k) & 1 == 0;
 }
 
 /// Deep copy of a ZON value (strings and slices) into `a`.
@@ -413,8 +422,26 @@ pub fn hosts(v: *const View, i: u16) bool {
 
 // ------------------------------------------------------------------ workspaces
 
+/// The workspace has Live's headers, dock and control row (D117), itself or as the user's copy.
+pub fn liveStyle(v: *const View) bool {
+    const w = cur(v);
+    return w.id.eql(wsp.live_default_id) or std.mem.eql(u8, w.base.headers, "live");
+}
+
+/// D160, each frame: a workspace that wants the Main track selected gets it on arriving.
+pub fn arrive(v: *View, p: *const core.Project) void {
+    if (!v.ws.arrived or v.ll.ws_from != null) return;
+    v.ws.arrived = false;
+    if (!std.mem.eql(u8, cur(v).base.select, "main")) return;
+    for (p.tracks.items) |*t| if (t.role == .main) {
+        if (liveStyle(v)) @import("live_hdr_ui.zig").selectHeader(v, p, t.id, .{}) else v.sel_track = t.id;
+        v.sel_clip = null;
+    };
+}
+
 pub fn switchTo(v: *View, k: usize) void {
     if (k >= v.ws.list.items.len or k == v.ws.active) return;
+    v.ws.arrived = true;
     saveSizes(v, cur(v));
     v.ws.active = k;
     loadSizes(v, cur(v));
@@ -437,6 +464,7 @@ pub fn saveSizes(v: *const View, w: *Ws) void {
         .pr_ppq = v.pr.ppq,
         .bottom = v.bottom,
         .edit_default = v.edit_default,
+        .show = v.lh.show,
     };
 }
 
@@ -460,6 +488,7 @@ pub fn restoreSizes(v: *View, w: *Ws) void {
     v.bottom = w.sizes.bottom;
     v.ws.last_bottom = v.bottom;
     v.edit_default = w.sizes.edit_default;
+    v.lh.show = w.sizes.show;
     v.fitSizes();
 }
 
@@ -486,6 +515,7 @@ fn applySections(v: *View, w: *Ws) void {
     v.header_w = w.sizes.header_w;
     v.track_scale = w.sizes.track_scale;
     v.edit_default = .grid;
+    v.lh.show = w.sizes.show;
     for (w.base.sections) |sec| {
         if (std.mem.eql(u8, sec.editor, "arrangement") and std.mem.eql(u8, sec.id, "track_height") and sec.size > 0)
             v.track_scale = sec.size / v.tok.track_h;
@@ -617,7 +647,7 @@ pub fn rescan(v: *View) void {
             const src = readFileZ(a, path) catch continue;
             const ws = wsp.parse(a, src, null) catch continue;
             // a user file with a shipped id overrides nothing: it is listed as the user's copy
-            st.library.append(v.gpa, .{ .id = ws.id, .label = ws.label, .path = path, .user = user }) catch {};
+            st.library.append(v.gpa, .{ .id = ws.id, .label = ws.label, .path = path, .user = user, .order = ws.order, .about = ws.about }) catch {};
         }
     }
 }
@@ -678,6 +708,8 @@ pub fn saveUser(v: *View, label_in: []const u8) ![]const u8 {
     var base = w.base;
     base.id = id;
     base.label = label;
+    base.order = 0;
+    if (liveStyle(v)) base.headers = "live"; // a copy of Arrange + Session keeps its headers
     const ws = try wsp.fromTree(a, &w.tree, &base, sizesOut(v, w));
     _ = mkdir((try a.dupeZ(u8, dir)).ptr, 0o755);
     var aw: std.Io.Writer.Allocating = .init(a);
@@ -734,21 +766,31 @@ pub const Entry = struct {
     open: ?usize = null,
     lib: ?usize = null,
     active: bool = false,
+    /// D160: 1–6 = the workflow presets in order.
+    order: u8 = 0,
+    about: []const u8 = "",
 };
 
-/// Every workspace, built-in and the user's: the Live default first, then the open ones in
-/// order, then the presets on disk not open yet (a user workspace saved earlier, …).
+/// Every workspace, built-in and the user's: the Live default first, then the six workflow
+/// presets (D160), then the other open ones in order, then the presets on disk not open yet (a user workspace saved earlier, …).
 pub fn entries(v: *const View, out: []Entry) []Entry {
     var n: usize = 0;
     const def = findWs(v, wsp.live_default_id);
     if (def) |k| {
         const w = v.ws.list.items[k];
-        out[0] = .{ .label = w.label.slice(), .id = w.id.slice(), .user = w.user, .open = k, .active = k == v.ws.active };
+        out[0] = .{ .label = w.label.slice(), .id = w.id.slice(), .user = w.user, .open = k, .active = k == v.ws.active, .about = "Everything in one place, as in Live" };
         n = 1;
     }
+    for (1..n_workflows + 1) |o| for (v.ws.list.items, 0..) |w, k| {
+        if (n == out.len or w.base.order != o) continue;
+        out[n] = .{ .label = w.label.slice(), .id = w.id.slice(), .user = w.user, .open = k, .active = k == v.ws.active, .order = w.base.order, .about = w.base.about };
+        n += 1;
+        break;
+    };
     for (v.ws.list.items, 0..) |w, k| {
         if (n == out.len) return out[0..n];
         if (def != null and def.? == k) continue;
+        if (w.base.order > 0 and w.base.order <= n_workflows) continue;
         out[n] = .{ .label = w.label.slice(), .id = w.id.slice(), .user = w.user, .open = k, .active = k == v.ws.active };
         n += 1;
     }
@@ -763,6 +805,23 @@ pub fn entries(v: *const View, out: []Entry) []Entry {
         n += 1;
     }
     return out[0..n];
+}
+
+/// D160: Production, Mixing, Mastering, Sound design, Recording, Editing.
+pub const n_workflows = 6;
+
+/// ⌃⌥1 = the Live default, ⌃⌥2–7 = the workflow presets. False when there is no such preset.
+pub fn showWorkflow(v: *View, n: usize) bool {
+    if (n == 0) return openDefault(v);
+    for (v.ws.list.items, 0..) |w, k| if (w.base.order == n) {
+        switchTo(v, k);
+        return true;
+    };
+    for (v.ws.library.items) |r| if (r.order == n) {
+        _ = openPreset(v, r.id) catch return false;
+        return true;
+    };
+    return false;
 }
 
 /// Show a workspace from `entries` (switch to it, or open the preset first).
@@ -875,6 +934,14 @@ pub fn resetAll(v: *View) void {
     v.req(.{ .set_look = .{ .id = wsp.live_default_look } });
 }
 
+fn hiddenBits(show: [4]bool) u8 {
+    var b: u8 = 0;
+    for (show, 0..) |s, k| if (!s) {
+        b |= @as(u8, 1) << @intCast(k);
+    };
+    return b;
+}
+
 fn sizesOut(v: *const View, w: *const Ws) wsp.ViewSizes {
     _ = w;
     return .{
@@ -885,6 +952,7 @@ fn sizesOut(v: *const View, w: *const Ws) wsp.ViewSizes {
         .bottom_collapsed = v.bottom_collapsed,
         .ppq = v.ppq,
         .piano_ppq = v.pr.ppq,
+        .hidden = hiddenBits(v.lh.show),
     };
 }
 
@@ -926,6 +994,7 @@ pub fn writePrefs(v: *View, out: *std.Io.Writer) !void {
             .bottom_collapsed = w.sizes.bottom_collapsed,
             .ppq = w.sizes.ppq,
             .piano_ppq = w.sizes.pr_ppq,
+            .hidden = hiddenBits(w.sizes.show),
         };
         list[k] = try wsp.fromTree(a, &w.tree, &w.base, sz);
     }
@@ -982,6 +1051,7 @@ pub fn readPrefs(v: *View, src: [:0]const u8) bool {
     v.ws.detail = nil;
     v.ws.arr = nil;
     v.ws.bar = nil;
+    v.lh.show = w.sizes.show;
     v.fitSizes(); // saved in another window size (polish pass)
     sync(v);
     // D122: a file from before the Live default whose active workspace is the old default
@@ -1005,6 +1075,7 @@ pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void 
             defer arena.deinit();
             if (readFileZ(arena.allocator(), pp)) |src| {
                 if (readPrefs(v, src)) {
+                    openShipped(v); // presets newer than the file (D160), and a picture for every one
                     v.ws.saved_key = prefsKey(v);
                     return;
                 }
@@ -1229,6 +1300,11 @@ pub fn keyDown(v: *View, key: T.Key, mods: T.Mods) bool {
         const n = v.ws.list.items.len;
         switchTo(v, if (key == .right) (v.ws.active + 1) % n else (v.ws.active + n - 1) % n);
         return true;
+    }
+    // D160: ⌃⌥1–7: the Live default and the six workflow presets
+    if (mods.ctrl and mods.alt and !mods.cmd and !mods.shift) {
+        const digits = [_]T.Key{ .digit1, .digit2, .digit3, .digit4, .digit5, .digit6, .digit7 };
+        for (digits, 0..) |d, n| if (d == key and showWorkflow(v, n)) return true;
     }
     // D191: ⌘⌥⇧W opens the Layout & Look sheet
     if (@import("layout_look_ui.zig").isChord(key, mods)) {

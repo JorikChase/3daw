@@ -2777,6 +2777,7 @@ pub const View = struct {
         var e = draw.Emitter{ .out = v.instances, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .plot_data = &v.plot, .glass_knob = glass_knob };
         const t = &v.tok;
         const full = Rect{ .w = L.w, .h = L.h };
+        @import("areas_view.zig").arrive(v, p); // D160
         plooks.tick(v); // D196: the look under the pointer in the Layout & Look sheet
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)

@@ -95,6 +95,8 @@ pub const ViewSizes = struct {
     bottom_collapsed: bool = false,
     ppq: f32 = 0,
     piano_ppq: f32 = 0,
+    /// Header parts switched off (bits: in/out, sends, returns, mixer).
+    hidden: u8 = 0,
     focus: []const u8 = "",
     maximized: []const u8 = "",
 };
@@ -108,6 +110,14 @@ pub const Workspace = struct {
     theme: ?Theme = null,
     /// D78: a theme id this workspace switches to while it is the active tab ("" = keep).
     look: []const u8 = "",
+    /// Ours (D160): "live" = the Live-style track headers, dock and control row (D117).
+    headers: []const u8 = "",
+    /// Ours (D160): "main" = the Main track is selected on arriving (Mastering).
+    select: []const u8 = "",
+    /// Ours (D160): place among the workflow presets (1–6, also ⌃⌥2–7); 0 = the others.
+    order: u8 = 0,
+    /// Ours (D160): what it is for, in a few words (under its picture).
+    about: []const u8 = "",
     root: Node,
     sections: []const Section = &.{},
     toggles: []const Toggle = &.{},

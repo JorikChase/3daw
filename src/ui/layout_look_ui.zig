@@ -59,6 +59,8 @@ pub const State = struct {
     ws_from: ?usize = null,
     /// The card just clicked or undone: it previews again only after the pointer left it.
     hold: ?u32 = null,
+    /// Where the pointer was when the part opened: a card appearing under it is not a wish yet.
+    still: ?[2]f32 = null,
 };
 
 /// What a click does (`Target.ll` = op << 16 | value).
@@ -93,6 +95,7 @@ pub fn open(v: *View, tab: ?Tab) void {
     v.ll.cursor = null;
     v.ll.drag = nil;
     if (v.ll.sel == nil or !validArea(v, v.ll.sel)) v.ll.sel = defaultPanel(v);
+    v.ll.still = v.pointer;
     v.dialog = .layout_look;
 }
 
@@ -317,7 +320,10 @@ pub fn run(v: *View, c: u32) void {
         else => {},
     }
     switch (opOf(c)) {
-        .tab => setTab(st, @enumFromInt(@min(val, 2))),
+        .tab => {
+            setTab(st, @enumFromInt(@min(val, 2)));
+            st.still = v.pointer;
+        },
         .ws => {
             var eb: [64]av.Entry = undefined;
             const es = av.entries(v, &eb);
@@ -437,6 +443,11 @@ pub fn tick(v: *View) void {
         .ll => |x| x,
         else => null,
     };
+    if (st.still) |q| if (q[0] == v.pointer[0] and q[1] == v.pointer[1]) {
+        c = null;
+    } else {
+        st.still = null;
+    };
     if (st.hold != c) st.hold = null;
     if (st.hold != null) c = null;
     if (v.focus_visible and st.tab == .looks and v.plook.draft == null) if (st.cursor) |k| {
@@ -455,6 +466,7 @@ pub fn tick(v: *View) void {
     } else if (st.ws_from) |k| {
         st.ws_from = null;
         av.switchTo(v, k);
+        v.ws.arrived = false;
     }
     // looks and colours
     const app_id = Name.from(plooks.appTok(v).look.id.slice());
@@ -485,6 +497,7 @@ pub fn endPreview(v: *View) void {
     if (v.ll.ws_from) |k| {
         v.ll.ws_from = null;
         av.switchTo(v, k);
+        v.ws.arrived = false;
     }
 }
 
@@ -797,6 +810,11 @@ fn layoutsPart(v: *View, inner: f32, card_w: f32, one_row: bool) void {
             k.text(e.label, .{ .face = .micro, .color = if (active) t.text_primary else t.text_secondary });
             if (e.user) k.text("yours", .{ .face = .micro, .color = t.accent });
             k.end();
+            if (!one_row) {
+                k.box(.{ .w = .grow, .clip = true });
+                k.text(if (e.about.len > 0) e.about else " ", .{ .face = .micro, .color = t.text_dim });
+                k.end();
+            }
             k.end();
         }
         k.end();

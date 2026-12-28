@@ -216,7 +216,7 @@ fn gridLabel(v: *const View, bpb: u32, buf: []u8) []const u8 {
 // ------------------------------------------------------------------ pointer
 
 pub fn bodySelects(v: *const View) bool {
-    return v.arr.body_selects orelse av.cur(v).id.eql("arrange_session");
+    return v.arr.body_selects orelse av.liveStyle(v);
 }
 
 /// Clip title strip height (view.zig draws a 13 pt strip on every arrangement clip).

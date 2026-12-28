@@ -241,3 +241,30 @@ test "D191 look swatches match design/themes" {
     }
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "D160 the six workflow presets: ⌃⌥2–7, first in the list, Live's headers; reset, save as mine" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    const v = &f.v;
+    const main = try core.project.ensureMain(&f.p, f.gpa);
+    _ = f.frame();
+    const names = [_][]const u8{ "arrange_session", "production", "mixing", "mastering", "sound_design", "recording", "editing" };
+    const keys = [_]T.Key{ .digit1, .digit2, .digit3, .digit4, .digit5, .digit6, .digit7 };
+    var eb: [64]av.Entry = undefined;
+    for (av.entries(v, &eb)[0..names.len], names) |e, n| try testing.expectEqualStrings(n, e.id);
+    for (keys, names) |k, n| {
+        f.key(k, .{ .ctrl = true, .alt = true });
+        try testing.expectEqualStrings(n, av.cur(v).id.slice());
+        try testing.expect(@import("live_hdr_ui.zig").on(v));
+        if (std.mem.eql(u8, n, "mastering")) try testing.expectEqual(main, v.sel_track.?);
+    }
+    // a changed preset goes back; a copy is yours and keeps the headers
+    f.key(.digit3, .{ .ctrl = true, .alt = true });
+    try testing.expect(!v.lh.show[0]);
+    const m = av.tree(v).find("mixer").?;
+    _ = try av.apply(v, m, .{ .set_editor = .history });
+    try av.resetActive(v);
+    try testing.expectEqual(at.Editor.mixer, av.tree(v).nodes[av.tree(v).find("mixer").?].editor);
+    f.key(.digit1, .{ .ctrl = true, .alt = true });
+    try testing.expect(v.lh.show[0]); // In/Out hidden for mixing only
+}

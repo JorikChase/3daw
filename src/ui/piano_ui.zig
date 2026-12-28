@@ -616,7 +616,7 @@ pub fn toolbarItems(v: *View, w: f32, c: ?ClipLoc, embedded: bool) void {
         k.text(cl.tr.name.slice(), .{ .face = .sm, .color = t.text_dim });
         k.leaf(.{ .w = .fixed, .wv = 6 });
         k.text(if (cl.clip.name.len > 0) cl.clip.name.slice() else "MIDI clip", .{ .face = .sm, .color = t.text_secondary });
-    } else k.text("Double-click a MIDI clip to edit it", .{ .face = .sm, .color = t.text_dim });
+    } else k.text(if (w >= 680) "Double-click a MIDI clip to edit it" else "No clip", .{ .face = .sm, .color = t.text_dim });
 }
 
 pub fn emit(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {

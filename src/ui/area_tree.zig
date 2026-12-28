@@ -404,20 +404,40 @@ pub const Tree = struct {
             nv += 1;
         }
         if (nv == 0) return;
+        // a small window: a panel that would be squeezed below its minimum is left out (the last
+        // one first) instead of shown as a sliver; it comes back when there is room
+        var got: [max_children]f32 = @splat(0);
+        while (t.squeeze(vis[0..nv], extent, sizer, out, &got)) |j| {
+            t.layout(vis[j], .{ .x = r.x, .y = r.y }, sizer, out, false);
+            std.mem.copyForwards(u16, vis[j .. nv - 1], vis[j + 1 .. nv]);
+            nv -= 1;
+        }
+        var pos: f32 = if (horiz) r.x else r.y;
+        for (vis[0..nv], 0..) |k, j| {
+            if (j > 0) pos += t.gapBetween(vis[j - 1], k);
+            const kr: Rect = if (horiz) .{ .x = pos, .y = r.y, .w = got[j], .h = r.h } else .{ .x = r.x, .y = pos, .w = r.w, .h = got[j] };
+            t.layout(k, kr, sizer, out, true);
+            pos += got[j];
+        }
+    }
+
+    /// Sizes of the shown children along the split. Returns one to leave out (then ask again).
+    fn squeeze(t: *const Tree, vis: []const u16, extent: f32, sizer: ?Sizer, out: *Solution, got: *[max_children]f32) ?usize {
+        const nv = vis.len;
+        got.* = @splat(0);
         var gaps: f32 = 0;
         for (1..nv) |j| gaps += t.gapBetween(vis[j - 1], vis[j]);
         const avail = @max(0, extent - gaps);
         // wanted fixed sizes (null = grow)
         var want: [max_children]?f32 = undefined;
         var reserve: f32 = 0; // grow nodes keep their minimum
-        for (vis[0..nv], 0..) |k, j| {
+        for (vis, 0..) |k, j| {
             want[j] = t.fixedSize(k, avail, sizer);
             if (want[j] == null) reserve += t.nodes[k].min;
         }
         // fixed nodes in order, each clamped to what is left after the others' wishes
-        var got: [max_children]f32 = @splat(0);
         var sum_fixed: f32 = 0;
-        for (vis[0..nv], 0..) |k, j| {
+        for (vis, 0..) |k, j| {
             const w = want[j] orelse continue;
             var others: f32 = 0;
             for (0..nv) |m| if (m != j) {
@@ -435,18 +455,18 @@ pub const Tree = struct {
         const rest = @max(0, avail - sum_fixed);
         var grow_left = rest;
         var grow_seen: f32 = 0;
-        for (vis[0..nv], 0..) |_, j| if (want[j] == null) {
+        for (vis, 0..) |_, j| if (want[j] == null) {
             grow_seen += 1;
             got[j] = if (grow_seen == n_grow) grow_left else @round(rest / n_grow);
             grow_left -= got[j];
         };
-        var pos: f32 = if (horiz) r.x else r.y;
-        for (vis[0..nv], 0..) |k, j| {
-            if (j > 0) pos += t.gapBetween(vis[j - 1], k);
-            const kr: Rect = if (horiz) .{ .x = pos, .y = r.y, .w = got[j], .h = r.h } else .{ .x = r.x, .y = pos, .w = r.w, .h = got[j] };
-            t.layout(k, kr, sizer, out, true);
-            pos += got[j];
+        var j = nv;
+        while (j > 0) {
+            j -= 1;
+            const kn = &t.nodes[vis[j]];
+            if (nv > 1 and kn.collapse == .hide and want[j] != null and got[j] < kn.min - 0.5) return j;
         }
+        return null;
     }
 
     fn fixedSize(t: *const Tree, k: u16, avail: f32, sizer: ?Sizer) ?f32 {
