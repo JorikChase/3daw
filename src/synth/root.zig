@@ -43,7 +43,6 @@ const c = struct {
     extern fn tdaw_synth_set(s: *H, id: c_int, v: f32) void;
     extern fn tdaw_synth_set01(s: *H, id: c_int, v: f32) void;
     extern fn tdaw_synth_sync(s: *H, id: c_int, on: bool) void;
-    extern fn tdaw_synth_active(s: *H, id: c_int, on: bool) void;
     extern fn tdaw_synth_route_depth(s: *H, slot: c_int, d: f32) void;
     extern fn tdaw_synth_macro(s: *H, i: c_int, v: f32) void;
     extern fn tdaw_synth_mpe(s: *H, on: bool) void;
@@ -116,9 +115,6 @@ pub const Engine = struct {
     }
     pub fn sync(e: Engine, id: usize, on: bool) void {
         if (comptime available) c.tdaw_synth_sync(e.h, @intCast(id), on);
-    }
-    pub fn active(e: Engine, id: usize, on: bool) void {
-        if (comptime available) c.tdaw_synth_active(e.h, @intCast(id), on);
     }
     pub fn routeDepth(e: Engine, slot: usize, d: f32) void {
         if (comptime available) c.tdaw_synth_route_depth(e.h, @intCast(slot), d);

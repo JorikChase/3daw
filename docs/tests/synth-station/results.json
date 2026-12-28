@@ -1,0 +1,74 @@
+{
+ "rows": [
+  {
+   "step": "rack",
+   "id": "panel.in_rack",
+   "pass": true,
+   "detail": "72 controls in the device rack"
+  },
+  {
+   "step": "area",
+   "id": "arrangement.found",
+   "pass": true,
+   "detail": "[('area.control_bar', 'control_bar'), ('area.browser', 'browser'), ('area.groove_pool', 'groove_pool'), ('area.info', 'info'), ('area.overview', 'overview'), ('area.main', 'arrangement'), ('area.detail', 'device_chain'), ('area.status_bar', 'status_bar')]"
+  },
+  {
+   "step": "area",
+   "id": "panel.in_area",
+   "pass": true,
+   "detail": "225 controls"
+  },
+  {
+   "step": "area",
+   "id": "knobs.apart",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "step": "preset",
+   "id": "loaded",
+   "pass": true,
+   "detail": "Neon Line: {'preset': 'Neon Line', 'cables': 4, 'device': 3, 'live': True, 'armed': 'None'}"
+  },
+  {
+   "step": "preset",
+   "id": "one_undo",
+   "pass": true,
+   "detail": "{'preset': '', 'cables': 0, 'device': 3, 'live': True, 'armed': 'None'}"
+  },
+  {
+   "step": "cable",
+   "id": "made",
+   "pass": true,
+   "detail": "4 -> 5 on station.param.309"
+  },
+  {
+   "step": "play",
+   "id": "sounds",
+   "pass": false,
+   "detail": "{'kind': 'station', 'available': True, 'level': 0.2564098834991455, 'voices': 1, 'last_key': 72}"
+  },
+  {
+   "step": "harness",
+   "id": "no.crash_report",
+   "pass": true,
+   "detail": "none"
+  }
+ ],
+ "shots": [
+  "01-rack.png",
+  "02-page.png",
+  "03-presets.png",
+  "04-preset-loaded.png",
+  "05-cable.png",
+  "06-playing.png",
+  "07-list.png",
+  "08-big-oscillators.png",
+  "09-big-filters.png",
+  "10-big-envelopes.png",
+  "11-big-lfos.png",
+  "12-big-voice.png",
+  "13-big-effects.png",
+  "14-big-modulation.png"
+ ]
+}

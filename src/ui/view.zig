@@ -74,6 +74,7 @@ pub const autoedit = @import("autoedit_ui.zig");
 pub const aero = @import("aero_ui.zig");
 pub const magic = @import("magic_ui.zig");
 pub const lab = @import("lab_ui.zig");
+pub const station = @import("station_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -421,6 +422,7 @@ pub const Target = union(enum) {
     magic_map: u8,
     // D142 Specimen Lab (lab_ui.zig): `lab.code(hit, index)`
     lab: u16,
+    station: struct { dev: Id, code: u32 }, // D194: station_ui.code
 };
 
 pub const Node = struct { target: Target, rect: Rect, clip: Rect };
@@ -970,6 +972,7 @@ const Drag = union(enum) {
     orb_morph,
     /// D142 Specimen Lab: a star, range ring, slider or held branch audition.
     lab_drag,
+    station_drag, // D194: station_ui.State.drag
     /// D108 3MAGIC: routing a waterway / cable.
     magic_route,
     /// D110 step editor: painting step velocities.
@@ -1097,6 +1100,7 @@ pub const View = struct {
     shape_eval: ?T.ShapeEval = null,
     /// D62: before/after scopes of shaper modules (the app reads them from the engine).
     shaper_scope: ?T.ShaperScope = null,
+    station_live: ?T.StationLive = null,
     /// D62: the shaper device whose "+ Module" menu is open.
     shaper_menu: ?Id = null,
     /// D63: the module whose preset menu is open, and the category it shows.
@@ -1238,6 +1242,7 @@ pub const View = struct {
     magic: magic.State = .{},
     /// D142 Specimen Lab.
     lab: lab.State = .{},
+    station: station.State = .{}, // D194
     /// Last organism morph slider rect (pointer mapping).
     aero_morph_rect: Rect = .{},
     /// D76 Console FX displays: per-device gain-reduction history (UI state).
@@ -2342,6 +2347,7 @@ pub const View = struct {
             .clip_gain_bar => live_hdr.gainUp(v),
             .orb_morph => aero.pointerUp(v),
             .lab_drag => lab.pointerUp(v),
+            .station_drag => station.pointerUp(v, x, y),
             .magic_route => magic.pointerUp(v, x, y),
             .live => live_ui.pointerUp(v),
             else => {},
@@ -2508,6 +2514,7 @@ pub const View = struct {
             .browser_item, .overview_seek => editors.pointerDrag(v, x, y),
             .orb_morph => aero.pointerDrag(v, x),
             .lab_drag => lab.pointerDrag(v, x, y),
+            .station_drag => station.pointerDrag(v, x, y, mods.shift),
             .magic_route => magic.pointerDrag(v, x, y, mods),
             .magic_vel => magic.velDrag(v, x, y),
         }
@@ -2745,6 +2752,7 @@ pub const View = struct {
         const held_rect: ?Rect = if (v.pressed != .none) (if (v.findNode(v.pressed)) |n| n.rect else null) else null;
         const glass_knob = v.gsl.step(v.pressed, held_rect, v.anim.dt, v.anim.springs(true));
         v.nodes.clearRetainingCapacity();
+        v.station.rec_dev = @splat(core.project.none); // drawn again below, if shown
         v.lk.reset();
         v.lk.measure.ctx = v;
         v.panels.poll(false);
@@ -2801,6 +2809,7 @@ pub const View = struct {
         collab_ui.emitChat(v, &e, L);
         guide_ui.emit(v, &e, p); // D166: the outlined control and the step card, over everything
         states.refreshHover(v); // the UI may have moved under a still pointer
+        station.emitDrag(v, &e, .{ .w = L.w, .h = L.h });
         states.emit(v, &e); // hover / pressed / focus, instant (D36)
         { // Inspector: the element under the pointer while picking, outlined over everything
             var inside = false;
@@ -3603,6 +3612,7 @@ pub const View = struct {
 
         try av.writeTree(v, w, &first, filter, L); // workspace tabs, areas, dividers, corners (D27)
         try ctx_menu.writeTree(v, w, &first, filter); // D81
+        try station.writeTree(v, w, &first, filter, "app", 1); // D194 the rack's station
         try devtools.report.writeTree(v, w, &first, filter); // D157
         try help_ui.writeTree(v, w, &first, filter);
         try guide_ui.writeTree(@constCast(v), w, &first, filter); // D166

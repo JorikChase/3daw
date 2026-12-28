@@ -441,7 +441,7 @@ pub fn kindColor(t: *const tk.Tokens, e: at.Editor) tk.Rgba {
         .control_bar, .status_bar, .time_ruler, .edit_tools, .cmdline => t.area_header,
         .arrangement, .session, .clip_list, .patterns, .step_seq, .overview => tk.mix(t.surface_inset, t.accent, 0.22),
         .mixer => tk.mix(t.surface_raised, t.modulation, 0.25),
-        .device_chain, .clip, .tool, .specimen_lab, .organism, .orbs, .magic => tk.mix(t.surface_raised, t.state_play, 0.16),
+        .device_chain, .clip, .tool, .specimen_lab, .synth_station, .organism, .orbs, .magic => tk.mix(t.surface_raised, t.state_play, 0.16),
         .browser, .info, .groove_pool, .inspector, .syslog, .history => t.surface_panel,
         else => t.surface_raised,
     };

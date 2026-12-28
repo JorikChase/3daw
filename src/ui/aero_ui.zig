@@ -372,6 +372,7 @@ fn seedFrom(v: *View, p: *const core.Project) void {
             if (g >= gene_budget) break;
             // D142: the Specimen Lab's own controls (branches, DNA, stars) are not bred here
             if (nd.kind == .specimen and i >= core.fx.specimen.n_classic) break;
+            if (nd.kind == .station and !(sp.automatable and core.station.inUse(&nd.fx, i))) continue;
             const vol = std.mem.eql(u8, sp.name, "Volume") or std.mem.eql(u8, sp.name, "Voices");
             if (vol) continue; // mutating the level or the voice count is not a sound change
             var gene: Gene = .{ .id = @intCast(i), .steps = switch (sp.scale) {

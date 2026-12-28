@@ -121,7 +121,9 @@ fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const 
         },
         .array => |arr| {
             @setEvalBranchQuota(20_000); // M5 FX: `fx` is 32 per-param LWW keys (fx0 … fx31)
-            inline for (0..arr.len) |i| try encodeOne(a, arr.child, &p[i], key ++ std.fmt.comptimePrint("{d}", .{i}), out);
+            // the rest of a Synth Station's params: `fieldsOf`
+            const own = comptime if (isDeviceFx(F, key)) P.fx.common_params else arr.len;
+            inline for (0..own) |i| try encodeOne(a, arr.child, &p[i], key ++ std.fmt.comptimePrint("{d}", .{i}), out);
             return;
         },
         else => @compileError("collab schema: unsupported field type " ++ @typeName(F)),
@@ -141,7 +143,18 @@ pub fn decode(comptime T: type, out: *T, comptime prefix: []const u8, comptime s
 
 const curve_bytes = 1 + P.max_curve_points * 4;
 
-const slot_bytes = 4 + P.fx.max_params * 4;
+const slot_bytes = 4 + P.fx.common_params * 4;
+
+/// D194: `Device.fx` keys past the common ones (`fx128` …), only written for the Synth Station.
+const station_keys: [P.station.n][]const u8 = blk: {
+    @setEvalBranchQuota(200_000);
+    var k: [P.station.n][]const u8 = undefined;
+    for (&k, 0..) |*x, i| x.* = std.fmt.comptimePrint("fx{d}", .{i});
+    break :blk k;
+};
+fn isDeviceFx(comptime F: type, comptime key: []const u8) bool {
+    return F == [P.fx.max_params]f32 and std.mem.eql(u8, key, "fx");
+}
 const slot_bytes_64 = 4 + 64 * 4;
 
 fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Lookup) void {
@@ -205,7 +218,17 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
         },
         .array => |arr| {
             @setEvalBranchQuota(20_000);
-            inline for (0..arr.len) |i| decodeOne(arr.child, &p[i], key ++ std.fmt.comptimePrint("{d}", .{i}), get);
+            if (comptime isDeviceFx(F, key)) {
+                // absent for every other kind (they stay 0) and for params newer than the document. A whole
+                // device names its kind, which spares the others these lookups on every sync; an
+                // overlay (undo) holds just the changed keys, so there every key is looked for
+                const other = if (get.get("kind")) |v| v == .str and !std.mem.eql(u8, v.str, "station") else false;
+                if (!other) for (station_keys[P.fx.common_params..], P.fx.common_params..) |k, i| if (get.get(k)) |v| {
+                    if (v == .float and std.math.isFinite(v.float)) p[i] = @floatCast(v.float);
+                };
+            }
+            const own = comptime if (isDeviceFx(F, key)) P.fx.common_params else arr.len;
+            inline for (0..own) |i| decodeOne(arr.child, &p[i], key ++ std.fmt.comptimePrint("{d}", .{i}), get);
             return;
         },
         else => {},
@@ -1004,6 +1027,8 @@ fn fieldsOf(a: Allocator, comptime T: type, v: *const T, comptime skip: []const 
     var f: Fields = .empty;
     if (parent) |t| try f.append(a, .{ .key = "track", .val = .{ .int = @bitCast(t) } });
     try encode(a, T, v, "", skip, &f);
+    if (T == P.Device and v.kind == .station) for (station_keys[P.fx.common_params..], v.fx[P.fx.common_params..P.station.n]) |k, x|
+        try f.append(a, .{ .key = k, .val = .{ .float = x } });
     return f.items;
 }
 

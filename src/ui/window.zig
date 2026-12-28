@@ -178,6 +178,7 @@ const GpuWindow = struct {
         w.view.plugin_params = opts.plugin_params;
         w.view.shape_eval = opts.shape_eval;
         w.view.shaper_scope = opts.shaper_scope;
+        w.view.station_live = opts.station_live;
         w.view.param_info = opts.param_info;
         w.setClear();
         return w;

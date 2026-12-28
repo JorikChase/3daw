@@ -71,6 +71,9 @@ tdaw_synth *tdaw_synth_create(double fs)
         auto &s = *t->s;
         s.setSamplerate((float)fs);
         s.storage.getPatch().init_default_values();
+        // the start patch queues a wavetable per oscillator: load them now, not in the first block (where
+        // that would allocate, and replace the tables 3DAW hands over)
+        s.storage.perform_queued_wtloads();
         // routing lists never grow on the audio thread
         auto &p = s.storage.getPatch();
         p.modulation_global.reserve(max_routes);
@@ -116,18 +119,18 @@ void tdaw_synth_param(tdaw_synth *t, int id, tdaw_param_info *o)
     {
         o->min = p->val_min.f;
         o->max = p->val_max.f;
-        o->def = p->val_default.f;
+        o->def = p->val.f; // the value now: a type's own start values, not the generic default
     }
     else if (p->valtype == vt_int)
     {
         o->min = (float)p->val_min.i;
         o->max = (float)p->val_max.i;
-        o->def = (float)p->val_default.i;
+        o->def = (float)p->val.i;
     }
     else
     {
         o->max = 1;
-        o->def = p->val_default.b ? 1.f : 0.f;
+        o->def = p->val.b ? 1.f : 0.f;
     }
     std::snprintf(o->name, sizeof o->name, "%s", p->get_name());
     std::snprintf(o->storage, sizeof o->storage, "%s", p->get_storage_name());
@@ -216,13 +219,42 @@ void tdaw_synth_seal(tdaw_synth *t)
 
 // ---------------------------------------------------------------- realtime
 
+// The engine has an on/off beside some parameters. 3DAW has none: a cut at the open end of its range
+// is off (no filter, no CPU), so is an amount of 0; everything else is on.
+static void activate(Parameter *p)
+{
+    if (!p->can_deactivate())
+        return;
+    switch (p->ctrltype)
+    {
+    case ct_freq_hpf:
+    case ct_freq_audible_deactivatable_hp:
+        p->deactivated = p->val.f <= p->val_min.f + 0.01f;
+        break;
+    case ct_percent_deactivatable: // low-pass gate response, tape degrade: 0 = off
+    case ct_rotarydrive:
+        p->deactivated = p->val.f <= 0.001f;
+        break;
+    case ct_freq_audible_deactivatable:
+    case ct_freq_audible_deactivatable_lp:
+        p->deactivated = p->val.f >= p->val_max.f - 0.01f;
+        break;
+    default:
+        p->deactivated = false;
+        break;
+    }
+}
+
 void tdaw_synth_set(tdaw_synth *t, int id, float v)
 {
     auto *p = t->param(id);
     if (!p || !std::isfinite(v))
         return;
     if (p->valtype == vt_float)
+    {
         p->val.f = std::clamp(v, p->val_min.f, p->val_max.f);
+        activate(p);
+    }
     else if (p->valtype == vt_int)
     {
         const int i = std::clamp((int)std::lround(v), p->val_min.i, p->val_max.i);
@@ -237,12 +269,18 @@ void tdaw_synth_set(tdaw_synth *t, int id, float v)
         case ct_fbconfig:
             t->s->switch_toggled_queued = true;
             break;
+        // these let sounding notes go at the next block, so only when there are any: a note that starts
+        // in the same block as the change must live
         case ct_scenemode:
+            if (t->s->voices[0].empty() && t->s->voices[1].empty())
+                break;
             t->s->release_if_latched[0] = t->s->release_if_latched[1] = true;
             break;
         case ct_polymode:
         {
             const int sc = (p->scene - 1) & 1;
+            if (t->s->voices[sc].empty())
+                break;
             t->s->release_if_latched[sc] = t->s->release_anyway[sc] = true;
             break;
         }
@@ -275,8 +313,15 @@ void tdaw_synth_set(tdaw_synth *t, int id, float v)
 void tdaw_synth_set01(tdaw_synth *t, int id, float v)
 {
     auto *p = t->param(id);
-    if (p && std::isfinite(v))
-        p->set_value_f01(std::clamp(v, 0.f, 1.f), true);
+    if (!p || !std::isfinite(v))
+        return;
+    v = std::clamp(v, 0.f, 1.f);
+    if (p->valtype == vt_float)
+        v = p->val_min.f + v * (p->val_max.f - p->val_min.f);
+    else if (p->valtype == vt_int)
+        v = (float)p->val_min.i + v * (float)(p->val_max.i - p->val_min.i);
+    if (p->ctrltype != ct_none)
+        tdaw_synth_set(t, id, v);
 }
 
 void tdaw_synth_sync(tdaw_synth *t, int id, bool on)
@@ -284,13 +329,6 @@ void tdaw_synth_sync(tdaw_synth *t, int id, bool on)
     if (auto *p = t->param(id))
         if (p->can_temposync())
             p->temposync = on;
-}
-
-void tdaw_synth_active(tdaw_synth *t, int id, bool on)
-{
-    if (auto *p = t->param(id))
-        if (p->can_deactivate())
-            p->deactivated = !on;
 }
 
 void tdaw_synth_route_depth(tdaw_synth *t, int slot, float d)

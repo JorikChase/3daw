@@ -13,6 +13,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     mod.addImport("dsp", c.dsp);
     mod.addImport("io", c.io);
     mod.addImport("plugins", c.plugins);
+    mod.addImport("synth", c.synth); // D194
     mod.addImport("link", c.link); // D139: Ableton Link on the audio thread
     mod.addImport("platform", c.platform); // Linux / Windows audio + MIDI devices
     // WS-P's CLAP test plugin (64-sample delay × gain) for the PDC golden test

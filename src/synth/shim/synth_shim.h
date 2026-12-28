@@ -42,7 +42,6 @@ void tdaw_synth_set(tdaw_synth *, int id, float value);
 // 0..1 of the parameter's current range (oscillator and effect params change meaning with the type).
 void tdaw_synth_set01(tdaw_synth *, int id, float value);
 void tdaw_synth_sync(tdaw_synth *, int id, bool on);
-void tdaw_synth_active(tdaw_synth *, int id, bool on);
 void tdaw_synth_route_depth(tdaw_synth *, int slot, float depth); // -1..1 of the target's range
 void tdaw_synth_macro(tdaw_synth *, int i, float v01);
 void tdaw_synth_mpe(tdaw_synth *, bool on);

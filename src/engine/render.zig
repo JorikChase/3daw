@@ -354,6 +354,11 @@ pub const Renderer = struct {
                 r.live[r.live_n] = e;
                 r.live_raw[r.live_n] = m;
                 r.live_off[r.live_n] = @intCast(graph.midi.liveOffset(m.host_time, r.block_host, n, r.host_per_sample));
+                // a key pressed and let go within one block: the release stays after the press
+                // (`sortEvents` puts releases first at the same sample, and the note would hang)
+                if (e.kind == .off) for (r.live[0..r.live_n], r.live_raw[0..r.live_n], r.live_off[0..r.live_n]) |on, om, oo| {
+                    if (on.kind == .on and on.key == e.key and om.track == m.track and r.live_off[r.live_n] <= oo) r.live_off[r.live_n] = @min(oo + 1, @as(@TypeOf(oo), @intCast(n - 1)));
+                };
                 if (m.track == 0) if (r.cap_out) |cq| {
                     const o: i64 = r.live_off[r.live_n];
                     _ = cq.push(.{ .msg = m, .frame = r.frames + o, .tick = g.sampleToTick(r.pos + o), .playing = r.playing });
@@ -909,6 +914,7 @@ pub const Renderer = struct {
         if (core.fx.isInstrument(f.kind)) {
             const notes = if (t.inst_fx == i and w.nseg_n > 0) r.chunkNotes(w, x0 - r.pos, n) else &.{};
             const off: usize = @intCast(x0 - r.pos);
+            if (f.kind == .station) return graph.fx.processStation(f, if (automated) &f.box.ovr else &f.params, notes, x0, g.bpm, r.playing, bl, br);
             const send = [2][2][]f32{ .{ w.padsend[0][0][off..][0..n], w.padsend[0][1][off..][0..n] }, .{ w.padsend[1][0][off..][0..n], w.padsend[1][1][off..][0..n] } };
             graph.fx.processInst(f, if (automated) &f.box.ovr else &f.params, notes, x0, g.bpm, bl, br, &send, automated);
             return;
@@ -1055,7 +1061,8 @@ pub const Renderer = struct {
         for (t.eqs) |*e| e.box.ovr = e.bands;
         for (t.shapers[0..@min(t.shapers.len, max_shaper_ovr)], 0..) |sh, i| st.sh_ovr[i] = .{ sh.shape.depth, sh.shape.phase } ++ sh.shape.p;
         for (t.fxs) |*f| {
-            f.box.ovr = f.params;
+            const n = core.fx.specs(f.kind).len;
+            @memcpy(f.box.ovr[0..n], f.params[0..n]);
             if (f.pad_targets) @memcpy(f.box.pads_ovr[0..f.inst.pads.len], f.inst.pads);
         }
         for (t.targets) |*tg| {

@@ -862,6 +862,16 @@ pub const ShaperScope = struct {
     read: *const fn (ctx: ?*anyopaque, id: core.Id, out: *[2][shaper_scope_bins]f32) bool,
 };
 
+/// D194: a Synth Station's output (mono, oldest first) and its live sources per scene.
+pub const StationLive = struct {
+    pub const scope_len = 2048;
+    pub const n_src = 41;
+    ctx: ?*anyopaque = null,
+    /// This build has the synth engine.
+    available: bool = false,
+    read: *const fn (ctx: ?*anyopaque, id: core.Id, out: *[scope_len]f32, src: *[2][n_src]f32) bool,
+};
+
 /// One mip level of a media summary (layout of `io.summary.Level`).
 pub const SummaryLevel = struct {
     /// 2 per slice: peak | rms<<8 | centroid<<16, low | mid<<8 | high<<16.
@@ -962,4 +972,5 @@ pub const Options = struct {
     shape_eval: ?ShapeEval = null,
     param_info: ?ParamInfo = null,
     shaper_scope: ?ShaperScope = null,
+    station_live: ?StationLive = null,
 };

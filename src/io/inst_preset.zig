@@ -268,7 +268,23 @@ const crushed_pads = [_]PadP{
     .{ .index = 7, .note = 43, .name = "High Tom", .params = &.{.{ .name = "Tune", .value = -3 }} },
 };
 
-pub const factory = [_]Preset{
+pub const factory = own ++ stationFactory();
+
+/// The Synth Station's sounds (core.station.presets) in this file's form.
+fn stationFactory() [core.station.presets.all.len]Preset {
+    @setEvalBranchQuota(200_000);
+    var o: [core.station.presets.all.len]Preset = undefined;
+    for (core.station.presets.all, &o) |pr, *q| {
+        var pv: [pr.sets.len + 1]Pv = undefined;
+        pv[pr.sets.len] = .{ .name = core.station.specs[core.station.at(0, core.station.s.amp_gain)].name, .value = pr.gain };
+        for (pr.sets, pv[0..pr.sets.len]) |x, *y| y.* = .{ .name = core.station.specs[x.i].name, .value = x.v };
+        const done = pv;
+        q.* = .{ .kind = "station", .name = pr.name, .category = pr.cat.label(), .params = &done };
+    }
+    return o;
+}
+
+const own = [_]Preset{
     .{ .kind = "drums", .name = "Alien Kit", .category = "Kits", .pads = &kit_pads, .zones = &kit_zones },
     .{ .kind = "drums", .name = "Crushed Kit", .category = "Kits", .pads = &crushed_pads, .zones = &kit_zones, .params = &.{.{ .name = "Volume", .value = -5 }} },
     .{ .kind = "sampler", .name = "Glass Keys", .category = "Keys", .zones = &.{.{ .sample = "factory:glass", .root = 60 }}, .params = &.{ .{ .name = "Release", .value = 900 }, .{ .name = "Filter", .value = 1 }, .{ .name = "Cutoff", .value = 6000 }, .{ .name = "Key Track", .value = 0.6 } } },
@@ -285,6 +301,7 @@ pub fn kindOf(name: []const u8) ?P.DeviceKind {
     if (std.mem.eql(u8, name, "sampler")) return .sampler;
     if (std.mem.eql(u8, name, "drums")) return .drums;
     if (std.mem.eql(u8, name, "specimen")) return .specimen;
+    if (std.mem.eql(u8, name, "station")) return .station;
     return null;
 }
 

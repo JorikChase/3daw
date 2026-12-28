@@ -277,7 +277,7 @@ const hand_tools = [_]Hand{
     }.f),
     hand("instrument_preset_list", "List instrument presets", "Factory and user presets of a native instrument kind: [{name, kind, factory, category}].", struct {
         kind: []const u8 = "",
-        pub const docs = .{ .kind = "sampler, drums or specimen (empty = all)." };
+        pub const docs = .{ .kind = "sampler, drums, specimen or station (empty = all)." };
     }, .{ .ro = true }, struct {
         fn f(a: anytype) Request {
             return .{ .instrument = .{ .op = .preset_list, .kind = a.kind } };
@@ -300,6 +300,15 @@ const hand_tools = [_]Hand{
             return .{ .instrument = .{ .op = .preset_save, .device = a.device, .name = a.name } };
         }
     }.f),
+    hand("station_params", "Synth Station parameters", "D194: the parameters of a Synth Station with their fx_set_param index, value, display text, range and choices. Without `query`: the ones the sound uses now; with it: every parameter whose name contains the text (of 965). `available` false = this build has no synth engine (the device is silent, its settings are kept). Oscillator / effect params are 0..1 and take their meaning from the type; setting a type resets them. Cable n: set `Cable n Source`, `Cable n Target` (= target param index + 1) and `Cable n Depth` (-1..1).", struct {
+        device: core.Id,
+        query: []const u8 = "",
+        pub const docs = .{ .query = "Part of a parameter name, e.g. \"filter 1\", \"wavetable\", \"cable 1 \"." };
+    }, .{ .ro = true }, struct {
+        fn f(a: anytype) Request {
+            return .{ .instrument = .{ .op = .station_params, .device = a.device, .name = a.query } };
+        }
+    }.f),
     hand("engine_advance", "Advance the engine (headless)", "Without an audio device (--no-audio): run the engine for `samples` samples, silently, as if the device had pulled them — the playhead, meters and instrument readouts move. Unsupported while an audio device runs.", struct {
         samples: u32,
         pub const docs = .{ .samples = "Samples to run (≤ 10 s at the project rate)." };
@@ -308,7 +317,7 @@ const hand_tools = [_]Hand{
             return .{ .instrument = .{ .op = .advance, .samples = a.samples } };
         }
     }.f),
-    hand("instrument_readout", "Instrument readout", "Live engine values of a native instrument: sampler {level, voices, last_key}, drums {level, last_pad}, specimen {level, centroid_hz, lfo} (what the Alien Studio orbs draw).", struct {
+    hand("instrument_readout", "Instrument readout", "Live engine values of a native instrument: sampler {level, voices, last_key}, drums {level, last_pad}, specimen {level, centroid_hz, lfo} (what the Alien Studio orbs draw), station {available, level, voices, last_key}.", struct {
         device: core.Id,
     }, .{ .ro = true }, struct {
         fn f(a: anytype) Request {

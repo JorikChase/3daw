@@ -248,7 +248,7 @@ pub const PanelScope = enum { user, project };
 
 /// Native instruments (docs/instruments.md): samples, presets, live readouts.
 pub const InstRequest = struct {
-    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance, rack_load, rack_swap, rack_pad_set, rack_state },
+    op: enum { sample_add, preset_list, preset_load, preset_save, readout, advance, rack_load, rack_swap, rack_pad_set, rack_state, station_params },
     /// Sampler Rack (docs/sampler-rack.md): files / folders to load, the track for a new rack.
     paths: []const []const u8 = &.{},
     track: core.Id = 0,

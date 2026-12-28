@@ -35,17 +35,24 @@ pub fn main(init: std.process.Init) !void {
         for (0..synth.Engine.paramCount()) |i| if (std.mem.eql(u8, std.mem.sliceTo(&e.param(i).storage, 0), "fx1_p0")) break :blk i;
         return error.NoFx;
     };
-    const n_osc: usize = @intFromFloat(e.param(osc0 - 3).max + 1);
-    _ = n_osc;
     for (0..12) |t| {
         e.oscType(0, 0, t);
         for (0..7) |k| try line(w, e, osc0 + k, "osc", t, k);
     }
-    const n_fx: usize = 31;
+    const n_fx: usize = 32;
     for (0..n_fx) |t| {
         e.fxType(0, t);
         e.seal();
         for (0..12) |k| try line(w, e, fx0 + k, "fx", t, k);
+    }
+    // each filter type's subtypes (a_filter1_type is right before a_filter1_subtype)
+    const ft = blk: {
+        for (0..synth.Engine.paramCount()) |i| if (std.mem.eql(u8, std.mem.sliceTo(&e.param(i).storage, 0), "a_filter1_type")) break :blk i;
+        return error.NoFilter;
+    };
+    for (0..@intFromFloat(e.param(ft).max + 1)) |t| {
+        e.set(ft, @floatFromInt(t));
+        try line(w, e, ft + 1, "sub", t, 0);
     }
     try w.flush();
 }

@@ -228,6 +228,7 @@ fn init(w: f32, h: f32, scale: f32, sample_rate: f64, reg: []const u8, med: []co
     app.view.response = .{ .call = appcore.Core.eqResponse };
     app.view.shape_eval = .{ .call = appcore.Core.shapeEval };
     app.view.shaper_scope = .{ .ctx = &app.core, .read = appcore.Core.shaperScope };
+    app.view.station_live = .{ .ctx = &app.core, .available = appcore.Core.station_available, .read = appcore.Core.stationLive };
     app.view.palette_provider = .{ .query_scoped = palQuery, .revision = palRevision };
     app.view.eq_provider = app.core.eqc.provider();
     app.view.tune_provider = app.core.tunec.provider();

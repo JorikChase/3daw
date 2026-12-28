@@ -20,11 +20,15 @@ pub fn haveEngine(b: *std.Build, target: std.Build.ResolvedTarget) bool {
     return exists(b, "src/synth/deps/.ready");
 }
 
-/// The `synth` module for `target` (the web build calls this too and gets the stub).
-pub fn module(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    const have = haveEngine(b, target);
+/// The module without an engine: same API, `available = false` (web and cross builds).
+pub fn stub(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return module(b, core, target, optimize, false);
+}
+
+fn module(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have: bool) *std.Build.Module {
     const opts = b.addOptions();
     opts.addOption(bool, "available", have);
+    opts.addOption([]const u8, "part", "synth"); // not byte-equal to link's options: equal files collide
     const mod = b.createModule(.{ .root_source_file = b.path("src/synth/root.zig"), .target = target, .optimize = optimize, .link_libc = if (have) true else null });
     mod.addOptions("synth_build", opts);
     mod.addImport("core", core);
@@ -131,7 +135,7 @@ fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Comp
 }
 
 pub fn add(b: *std.Build, c: *Ctx) void {
-    c.synth = module(b, c.core, c.target, c.optimize);
+    c.synth = module(b, c.core, c.target, c.optimize, haveEngine(b, c.target));
     c.addTests(b, "synth", c.synth);
     // the engine's parameter tables as JSON lines (input of scripts/gen_station_table.py)
     const dump = b.addExecutable(.{ .name = "synth-dump", .root_module = b.createModule(.{ .root_source_file = b.path("src/synth/dump.zig"), .target = c.target, .optimize = c.optimize }) });
