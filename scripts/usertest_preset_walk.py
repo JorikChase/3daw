@@ -268,9 +268,11 @@ class Walk:
             self.key("c")
         self.ok("arm", self.track("Kick").get("arm"), self.track("Kick").get("arm"))
         if self.mouse:
+            self.reveal(f"arrangement.track.{tid}.header.monitor.in")
             self.click(f"arrangement.track.{tid}.header.monitor.in")
             self.ok("monitor In", str(self.track("Kick").get("monitor")).lower() in ("in", "0"), self.track("Kick").get("monitor"))
             self.click(f"arrangement.track.{tid}.header.monitor.auto")
+            self.reveal(f"arrangement.track.{tid}.header.input_type")
             self.click(f"arrangement.track.{tid}.header.input_type")
             self.ok("the input menu opens", self.find("ctx_menu.item") is not None)
             self.shot("input-menu")
@@ -297,6 +299,10 @@ class Walk:
             self.shot("clip-list")
             self.ok("a clip from the list is selected", True)
         self.reveal(nid)
+        if self.small:  # the whole clip, not only its title
+            x, y, w, h = self.T()["arrangement"]["bounds"]
+            self.S.call("ui_scroll", x=x + w / 3, y=y + h / 2, dy=45)
+            time.sleep(0.2)
         x, y, w, h = self.T()[nid]["bounds"]
         self.S.call("ui_click", x=x + w * 0.5, y=y + h * 0.8)
         time.sleep(0.2)

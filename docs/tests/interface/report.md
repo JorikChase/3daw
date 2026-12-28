@@ -105,11 +105,11 @@ by keys, in a large (1440 × 900) and a small (1024 × 640) window. Results:
 | Window | Mouse | Keys |
 |---|---|---|
 | 1440 × 900 | 44/44 | 34/34 |
-| 1024 × 640 | 30/33 | 30/32 |
+| 1024 × 640 | 43/43 | 33/33 |
 
-The five misses in the small window: one was a real fault (over MCP the mixer scrolled only if the
-pointer was already there), now fixed; in the other four the script did not scroll to a control that
-was out of view. The script is corrected, but the small-window walk has **not been run again** since.
+The first small-window run had five misses. One was a real fault, now fixed: over MCP the mixer
+scrolled only if the pointer was already there. The others were the script clicking controls that
+were scrolled out of view.
 
 Also looked at by eye in Classic, Studio Light and Vantage HUD.
 
