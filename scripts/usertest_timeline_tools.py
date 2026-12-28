@@ -63,6 +63,92 @@ def main():
     return r
 
 
+def curve_bar(S, R, base, vol, pitch, X, ppb):
+    """D198: sources, presets, splines and several points at once, in the open row."""
+    row = f"{base}.{vol}"
+    tool = lambda i: f"{row}.tool.{i}"
+    blk = R.blocks(vol)[0]
+    if '"open":false' in str(R.nodes()[row]["value"]).replace(" ", ""):
+        S.call("ui_click", id=f"{row}.name")
+    S.call("ui_click", id=f"{row}.block.{blk['id']}")
+    shape = lambda: next(b for b in R.blocks(vol) if b["id"] == blk["id"])["shape"]
+    ids = R.nodes()
+    S.check("curve bar", "shows_for_the_selected_block", tool(1) in ids, [k for k in ids if ".tool." in k][:5])
+    S.shot("curve-bar")
+    old = shape()
+    q = ids[tool(1)]["bounds"]
+    S.call("ui_hover", x=q[0] + q[2] / 2, y=q[1] + q[3] / 2)
+    S.check("curve bar", "hover_previews_only", shape() == old, "")
+    S.shot("curve-lfo-hover")
+    S.call("ui_click", id=tool(1))
+    S.check("curve bar", "lfo", shape().get("src") == "lfo", shape())
+    S.shot("curve-lfo")
+    S.call("ui_click", id=tool(8 + 1))
+    S.check("curve bar", "triangle", shape().get("wave") == "triangle" and len(shape()["points"]) == 3, shape())
+    q = R.bounds(tool(16))
+    R.drag((q[0] + 15, q[1] + 8), (q[0] + 35, q[1] + 8))
+    S.check("curve bar", "slider_moves_the_peak", shape()["points"][1]["x"] > 0.6, shape()["points"][1])
+    R.key("z", cmd=True)
+    S.check("curve bar", "one_undo_step", abs(shape()["points"][1]["x"] - 0.5) < 1e-4, shape()["points"][1])
+    S.call("ui_click", id=tool(2))
+    S.shot("curve-envelope")
+    S.call("ui_click", id=tool(3))
+    S.shot("curve-random")
+    # presets
+    S.call("ui_click", id=tool(4))
+    S.call("ui_click", id=tool(49))
+    S.shot("curve-presets")
+    n = R.nodes()
+    pump = next((k for k, v in n.items() if k.startswith(f"{row}.tool.") and v.get("name") == "Pump"), None)
+    S.check("presets", "pump_is_listed", pump is not None, [v.get("name") for k, v in n.items() if ".tool." in k])
+    S.call("ui_click", id=pump)
+    S.check("presets", "applied", len(shape()["points"]) == 3 and shape()["points"][0]["y"] == 0, shape()["points"])
+    S.call("ui_click", id=tool(56))
+    S.check("presets", "saved_as_own", tool(128) in R.nodes(), "")
+    S.shot("curve-saved")
+    # a box over the second half, then a source inside it
+    body = R.bounds(row)
+    a = blk["start"] / BAR
+    loop = blk["loop"] / BAR
+    R.drag((X(a + loop / 2) + 1, body[1] + 2), (X(a + loop) - 1, body[1] + body[3] - 2), shift=True)
+    S.shot("curve-span")
+    S.call("ui_click", id=tool(1))
+    pts = shape()["points"]
+    S.check("span", "lfo_inside_the_span_only", len(pts) > 5 and all(p["x"] >= 0.499 for p in pts[-5:]), pts)
+    S.shot("curve-span-lfo")
+    # several points: smooth, scale, flip, simplify
+    R.key("escape")
+    S.call("ui_click", id=f"{row}.block.{blk['id']}")
+    S.call("block_set_shape", block=blk["id"], shape={"target": "volume", "points": [{"x": i / 8, "y": 0.2 + 0.6 * (i % 2)} for i in range(9)]})
+    R.key("a", cmd=True)
+    R.key("6")
+    S.check("points", "six_makes_all_smooth", all(p.get("seg") == "smooth" for p in shape()["points"][1:]), shape()["points"])
+    S.shot("curve-spline")
+    R.key("5")
+    S.shot("curve-hold")
+    R.key("6")
+    R.key("escape")
+    S.call("ui_click", id=f"{row}.block.{blk['id']}.point.3")
+    S.shot("curve-tangent")
+    R.key("a", cmd=True)
+    R.key("c", cmd=True)
+    S.call("ui_click", id=f"{base}.{pitch}.name")
+    R.key("v", cmd=True)
+    ps = next(l for t in S.call("project_get")["tracks"] for l in t["lanes"] if l["id"] == pitch)["shape"]
+    S.check("copy", "to_the_pitch_tool", len(ps["points"]) == 9, len(ps["points"]))
+    S.shot("curve-pasted-pitch")
+    R.key("z", cmd=True)
+    S.call("ui_click", id=f"{row}.name")
+    # sound: the spline as it is drawn
+    S.flush()
+    S.call("curve_edit", target=blk["id"], op="keyframes")
+    S.call("curve_edit", target=blk["id"], op="simplify", tolerance=0.02)
+    S.check("mcp", "curve_edit", len(shape()["points"]) >= 2, len(shape()["points"]))
+    n = R.nodes()
+    if tool(48) in n:
+        S.call("ui_click", id=tool(4))
+
+
 def run(S):
     R = Rows(S)
     S.call("workspace_switch", name="arrange_session")
@@ -157,6 +243,8 @@ def run(S):
     for x in R.blocks(vol):
         S.call("block_set_on", block=x["id"], on=True)
 
+    curve_bar(S, R, base, vol, pitch, X, ppb)
+
     # ---- over the audio
     S.call("ui_click", id=f"{base}.{vol}.name") if '"open":false' in str(R.nodes()[f"{base}.{vol}"]["value"]).replace(" ", "") else None
     S.call("ui_click", id=f"{base}.{vol}.over")
@@ -211,6 +299,15 @@ def run(S):
         S.shot("small-track")
     else:
         S.check("clips", "resize_handle", False, [k for k in n if "resize" in k][:5])
+
+    # ---- the bar with its tray and a selection, for the looks
+    S.call("ui_click", id=f"{base}.{vol}.name")
+    if '"open":false' in str(R.nodes()[f"{base}.{vol}"]["value"]).replace(" ", ""):
+        S.call("ui_click", id=f"{base}.{vol}.name")
+    S.call("ui_click", id=f"{base}.{vol}.block.{R.blocks(vol)[0]['id']}")
+    if f"{base}.{vol}.tool.48" not in R.nodes():
+        S.call("ui_click", id=f"{base}.{vol}.tool.4")
+    R.key("a", cmd=True)
 
     # ---- every look
     looks = S.call("ui_theme_list")

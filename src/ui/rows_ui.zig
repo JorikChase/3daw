@@ -21,6 +21,9 @@ const vw = @import("view.zig");
 const shaper = @import("shaper_ui.zig");
 const units = @import("rows_units.zig");
 const live = @import("live_hdr_ui.zig");
+/// D198: the curve bar of the open row.
+pub const cbar = @import("rows_curve.zig");
+const curves = P.curves;
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -42,7 +45,7 @@ pub const stack_h: f32 = 13;
 const strip_h: f32 = 13;
 pub const max_rows = 64;
 
-pub const Part = enum(u8) { name, on, fold, value, amount, loop, add, split, copy, whole, over, strip, body, block, block_body, stretch_l, stretch_r, trim_l, trim_r, point };
+pub const Part = enum(u8) { name, on, fold, value, amount, loop, add, split, copy, whole, over, strip, body, block, block_body, stretch_l, stretch_r, trim_l, trim_r, point, bar, tool, tan_l, tan_r, scale_l, scale_r, scale_t, scale_b };
 
 /// `lane`: the tool (shaper lane or device id; the track's id for `.fold`).
 pub const Hit = struct { part: Part, idx: u8 = 0, over: bool = false, lane: Id, block: Id = none };
@@ -60,7 +63,26 @@ pub const State = struct {
     /// The last click was in a row: keys go to it.
     focus: bool = false,
     sel: Id = none,
+    /// The point last touched (its value is shown and typed).
     pt: ?u8 = null,
+    // ---- D198
+    /// Selected points (read it with `cbar.mask`), and the selected part of the cycle.
+    mask: curves.Mask = 0,
+    span: ?[2]f32 = null,
+    live: ?cbar.LiveSpan = null,
+    tray: bool = false,
+    cat: u8 = 0,
+    page: u8 = 0,
+    /// The bar's item under the keys (P).
+    pick: ?u8 = null,
+    /// The item just clicked: no preview until the pointer goes elsewhere.
+    quiet: ?u8 = null,
+    prev: ?Preview = null,
+    saved: std.ArrayList(cbar.Saved) = .empty,
+    saved_sel: ?u8 = null,
+    naming: bool = false,
+    prefs_path: ?[]u8 = null,
+    curve: ?cbar.Clip = null,
     /// The block being dragged as it will be (its model stays put until release).
     draft: ?Block = null,
     draft_copy: bool = false,
@@ -76,6 +98,8 @@ pub const State = struct {
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.hidden.deinit(gpa);
         s.h.deinit(gpa);
+        s.saved.deinit(gpa);
+        if (s.prefs_path) |x| gpa.free(x);
     }
     pub fn forget(s: *State) void {
         s.hidden.clearRetainingCapacity();
@@ -88,16 +112,42 @@ pub const State = struct {
         s.clip = null;
         s.focus = false;
         s.typing = false;
+        s.mask = 0;
+        s.span = null;
+        s.live = null;
+        s.pick = null;
+        s.naming = false;
     }
 };
+
+/// A curve shown in place of the real one while an item is only pointed at.
+pub const Preview = struct { lane: Id, block: Id, shape: Shape };
+
+pub fn clearPts(v: *View) void {
+    v.rows.pt = null;
+    v.rows.mask = 0;
+    v.rows.span = null;
+}
+
+fn openHeight(v: *const View) f32 {
+    return open_h + cbar.bar_h + (if (v.rows.tray) cbar.tray_h else 0);
+}
 
 pub const Mode = enum { move, stretch_l, stretch_r, trim_l, trim_r };
 
 pub const Drag = union(enum) {
-    point: struct { lane: Id, block: Id, idx: u8, w: f64, h: f32, shape0: Shape, bend: bool, x: f64, y: f64, lx: f32, ly: f32 },
+    point: struct { lane: Id, block: Id, idx: u8, w: f64, h: f32, shape0: Shape, bend: bool, x: f64, y: f64, lx: f32, ly: f32, toggle: ?curves.Mask = null },
     block: struct { b0: Block, mode: Mode, raw: f64 = 0, lx: f32, x0: f32, moved: bool = false },
     new: struct { lane: Id, t0: Tick, x0: f32, moved: bool = false },
     amount: struct { lane: Id, block: Id, raw: f64, lx: f32, w: f32, key: u64 },
+    // ---- D198
+    /// Several points at once; `x`, `y` = the grabbed point.
+    group: struct { lane: Id, block: Id, idx: u8, mask: curves.Mask, w: f64, h: f32, shape0: Shape, x: f64, y: f64, lx: f32, ly: f32, moved: bool = false, toggle: ?curves.Mask = null },
+    scale: struct { lane: Id, block: Id, edge: Part, mask: curves.Mask, w: f64, h: f32, shape0: Shape, box: curves.Box, x: f64, y: f64, lx: f32, ly: f32 },
+    tan: struct { lane: Id, block: Id, idx: u8, side: f32, cx: f32, cy: f32, w_px: f32, h: f32, shape0: Shape },
+    /// A box over the curve: `x0`, `y0` in window points; `add` keeps what was selected.
+    box: struct { lane: Id, block: Id, over: bool, x0: f32, y0: f32, moved: bool = false },
+    param: struct { id: u8, raw: f32, lx: f32, w: f32, key: u64 },
 };
 
 // ------------------------------------------------------------------ the rows of a track
@@ -195,7 +245,7 @@ pub fn computeHeights(v: *View, p: *const core.Project) bool {
         if (anyTool(tr)) {
             any = true;
             if (shown(v, tr)) {
-                for (rowsOf(tr, &buf)) |r| h += if (isOpen(v, tr, r)) open_h else ribbon_h;
+                for (rowsOf(tr, &buf)) |r| h += if (isOpen(v, tr, r)) openHeight(v) else ribbon_h;
             } else if (!v.rows.all_hidden) h = stack_h;
         }
         v.rows.h.appendAssumeCapacity(h);
@@ -215,7 +265,7 @@ pub fn sync(v: *View, p: *const core.Project) void {
         if (best != std.math.maxInt(Id)) {
             s.sel = best;
             s.open = core.blocks.get(p, best).?.lane;
-            s.pt = null;
+            clearPts(v);
         }
         s.want = null;
     }
@@ -230,18 +280,23 @@ pub fn sync(v: *View, p: *const core.Project) void {
     if (s.open != none and laneView(p, s.open) == null) s.open = none;
     if (s.sel != none and core.blocks.get(p, s.sel) == null) {
         s.sel = none;
-        s.pt = null;
+        clearPts(v);
     }
     if (s.open == none) {
         s.focus = false;
         s.sel = none;
-        s.pt = null;
+        clearPts(v);
         s.typing = false;
+        s.pick = null;
+        s.naming = false;
     }
-    if (s.pt) |i| {
+    if (s.pt != null or s.mask != 0 or s.span != null) {
         const c = curOf(v, p, s.open, s.sel);
-        if (c == null or i >= c.?.shape.n) s.pt = null;
+        if (c == null or (s.pt orelse 0) >= c.?.shape.n or s.mask & ~curves.all(&c.?.shape) != 0) clearPts(v);
     }
+    if (s.quiet) |q| if (s.pick != q and !(v.hover == .row and v.hover.row.part == .tool and v.hover.row.idx == q)) {
+        s.quiet = null;
+    };
     if (s.pt == null) s.typing = false;
 }
 
@@ -254,7 +309,7 @@ fn topBlock(p: *const core.Project) Id {
 }
 
 /// One tool's place in the song: `origin` = tick 0 of its blocks, [lo, hi) = where it can act.
-const LaneView = struct { id: Id, track: usize, origin: Tick = 0, lo: Tick = 0, hi: Tick = far, on: bool, shape: Shape };
+pub const LaneView = struct { id: Id, track: usize, origin: Tick = 0, lo: Tick = 0, hi: Tick = far, on: bool, shape: Shape };
 
 fn laneView(p: *const core.Project, id: Id) ?LaneView {
     if (p.findDevice(id)) |l| {
@@ -281,7 +336,7 @@ fn laneView(p: *const core.Project, id: Id) ?LaneView {
 }
 
 /// A curve on the ruler: a block, or a lane's own endless one (`block` none). Song ticks.
-const Cur = struct {
+pub const Cur = struct {
     lane: Id,
     block: Id,
     /// Where a pass starts, and its length.
@@ -300,7 +355,7 @@ const Cur = struct {
         const x = (t - c.org) / c.w;
         return x - @floor(x);
     }
-    fn unit(c: *const Cur, bpm: f64) units.Ctx {
+    pub fn unit(c: *const Cur, bpm: f64) units.Ctx {
         return .{ .kind = c.shape.target, .depth = c.depth, .p = c.p, .loop = c.w, .bpm = bpm };
     }
 };
@@ -312,6 +367,9 @@ fn blockCur(v: *const View, lv: *const LaneView, b_in: *const Block) Cur {
             b.shape = a.shape;
         },
         else => {},
+    };
+    if (v.rows.prev) |q| if (q.block == b.id) {
+        b.shape = q.shape;
     };
     const w: f64 = @floatFromInt(@max(1, b.loop));
     const ls = shaper.pendingShape(v, lv.id, lv.shape);
@@ -331,12 +389,15 @@ fn blockCur(v: *const View, lv: *const LaneView, b_in: *const Block) Cur {
 }
 
 fn loopCur(v: *const View, p: *const core.Project, lv: *const LaneView) Cur {
-    const s = shaper.pendingShape(v, lv.id, lv.shape);
+    var s = shaper.pendingShape(v, lv.id, lv.shape);
+    if (v.rows.prev) |q| if (q.block == none and q.lane == lv.id) {
+        s = q.shape;
+    };
     const w = @max(1, shaper.cycleTicks(&s, p));
     return .{ .lane = lv.id, .block = none, .org = @as(f64, @floatFromInt(lv.origin)) - s.phase * w, .w = w, .a = @floatFromInt(lv.lo), .b = @floatFromInt(lv.hi), .on = lv.on, .shape = s, .depth = s.depth, .p = s.p };
 }
 
-fn curOf(v: *const View, p: *const core.Project, lane: Id, block: Id) ?Cur {
+pub fn curOf(v: *const View, p: *const core.Project, lane: Id, block: Id) ?Cur {
     const lv = laneView(p, lane) orelse return null;
     if (block == none) return if (core.blocks.hasAny(&p.tracks.items[lv.track], lane)) null else loopCur(v, p, &lv);
     const b = core.blocks.get(p, block) orelse return null;
@@ -391,13 +452,20 @@ fn rowOf(p: *const core.Project, lane: Id, buf: *[max_rows]Row) ?struct { track:
 fn rowRect(v: *const View, L: Layout, tr: *const core.Track, i: usize, rs: []const Row, k: usize) Rect {
     const row = v.trackRow(L, i);
     var y = row.y + row.h;
-    for (rs[0..k]) |r| y += if (isOpen(v, tr, r)) open_h else ribbon_h;
-    return .{ .x = L.arr.x, .y = y, .w = L.arr.w, .h = if (isOpen(v, tr, rs[k])) open_h else ribbon_h };
+    for (rs[0..k]) |r| y += if (isOpen(v, tr, r)) openHeight(v) else ribbon_h;
+    return .{ .x = L.arr.x, .y = y, .w = L.arr.w, .h = if (isOpen(v, tr, rs[k])) openHeight(v) else ribbon_h };
 }
 
 fn curveArea(L: Layout, rr: Rect, open: bool) Rect {
     if (!open) return .{ .x = L.lanes.x, .y = rr.y + 2, .w = L.lanes.w, .h = rr.h - 5 };
-    return .{ .x = L.lanes.x, .y = rr.y + strip_h + 6, .w = L.lanes.w, .h = rr.h - strip_h - 12 };
+    return .{ .x = L.lanes.x, .y = rr.y + strip_h + 6, .w = L.lanes.w, .h = open_h - strip_h - 12 };
+}
+
+/// The open row on screen.
+pub fn openRect(v: *const View, L: Layout, p: *const core.Project) ?Rect {
+    var buf: [max_rows]Row = undefined;
+    const at = rowOf(p, v.rows.open, &buf) orelse return null;
+    return rowRect(v, L, &p.tracks.items[at.track], at.track, at.rows, at.k);
 }
 
 fn overArea(L: Layout, row: Rect) Rect {
@@ -478,7 +546,7 @@ fn rowBg(t: *const tk.Tokens, kc: tk.Rgba) tk.Rgba {
 }
 
 /// Text cut to `w` points.
-fn fit(e: *draw.Emitter, face: draw.Face, s: []const u8, x: f32, base: f32, c: tk.Rgba, w: f32, clip: Rect) void {
+pub fn fit(e: *draw.Emitter, face: draw.Face, s: []const u8, x: f32, base: f32, c: tk.Rgba, w: f32, clip: Rect) void {
     vw.textFit(e, face, s, x, base, c, w, clip);
 }
 
@@ -593,16 +661,22 @@ fn emitRow(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *c
     // ---- body
     e.rect(.{ .x = L.lanes.x, .y = rr.y, .w = L.lanes.w, .h = rr.h }, bg, 0, L.lanes);
     const area = curveArea(L, rr, open);
+    var cr = rr; // the curve's part of the row
     if (open) {
-        emitGrid(v, e, L, p, rr, area, r.kind);
+        cr.h = open_h;
+        v.rows.prev = cbar.preview(v, p);
+        emitGrid(v, e, L, p, cr, area, r.kind);
         const strip = Rect{ .x = L.lanes.x, .y = rr.y, .w = L.lanes.w, .h = strip_h + 3 };
         e.rect(strip, tk.mix(bg, t.surface_inset, 0.4), 0, L.lanes);
     }
     var it = Members{ .tr = tr, .row = r };
-    while (it.next(p)) |m| emitMember(v, e, L, p, tr, &m, rr, area, kc, bg, if (open) .open else .ribbon);
+    while (it.next(p)) |m| emitMember(v, e, L, p, tr, &m, cr, area, kc, bg, if (open) .open else .ribbon);
+    emitBox(v, e, L, false);
     e.rect(.{ .x = L.arr.x, .y = rr.y + rr.h - 1 / v.scale, .w = L.arr.w, .h = 1 / v.scale }, t.line_divider, 0, full);
     if (!open) return;
-    emitNew(v, e, L, &lv, rr, kc);
+    v.rows.prev = null;
+    emitNew(v, e, L, &lv, cr, kc);
+    cbar.emit(v, e, L, p, rr, kc);
     emitHead(v, e, L, p, tr, r, &lv, H, hc, kc);
 }
 
@@ -740,6 +814,8 @@ fn emitCur(v: *View, e: *draw.Emitter, L: Layout, c: *const Cur, area: Rect, x0:
     const pass_px = c.w / tpq_f * v.ppq;
     const cur_sel = v.rows.focus and v.rows.open == c.lane and v.rows.sel == c.block;
     if (pass_px < 24) return;
+    const m: curves.Mask = if (cur_sel and v.rows.prev == null) cbar.mask(v) else 0;
+    const cl = clip.intersect(L.lanes);
     var k = @floor((@max(c.a, tickAt(v, L, clip.x)) - c.org) / c.w);
     var guard: usize = 0;
     while (guard < 128) : ({
@@ -748,21 +824,84 @@ fn emitCur(v: *View, e: *draw.Emitter, L: Layout, c: *const Cur, area: Rect, x0:
     }) {
         const base = c.org + k * c.w;
         if (base >= c.b or xAt(v, L, base) > clip.x + clip.w) break;
+        if (cur_sel and v.rows.prev == null) emitSel(v, e, L, c, area, base, m, how == .over, cl);
         for (c.shape.points[0..c.shape.n], 0..) |pt, i| {
             const pos = base + pt.x * c.w;
             if (pos < c.a - 1 or pos > c.b + 1) continue;
             const x = xAt(v, L, pos);
             const y = area.y + (1 - pt.y) * area.h;
             const hr = Rect{ .x = x - 4, .y = y - 4, .w = 8, .h = 8 };
-            const sel = cur_sel and v.rows.pt != null and v.rows.pt.? == i;
+            const sel = curves.has(m, i);
             if (t.look.skinned()) skin.handle(e, t, x, y, 8, ink, sel, false, clip.intersect(L.lanes)) else {
                 if (sel) e.rect(hr.inset(-2.5), t.focus_ring, 7, clip);
                 e.rect(hr, bg, 4, clip);
                 e.rect(hr.inset(1), ink, 3, clip);
             }
-            v.node(.{ .row = .{ .part = .point, .idx = @intCast(i), .over = how == .over, .lane = c.lane, .block = c.block } }, hr.inset(-2), clip);
+            if (v.rows.prev == null) v.node(.{ .row = .{ .part = .point, .idx = @intCast(i), .over = how == .over, .lane = c.lane, .block = c.block } }, hr.inset(-2), clip);
         }
     }
+}
+
+/// What is selected in one pass: the span, the box to scale it with, a spline's tangents.
+fn emitSel(v: *View, e: *draw.Emitter, L: Layout, c: *const Cur, area: Rect, base: f64, m: curves.Mask, over: bool, clip: Rect) void {
+    const t = &v.tok;
+    const X = struct {
+        fn at(vv: *const View, l: Layout, cc: *const Cur, b: f64, u: f32) f32 {
+            return xAt(vv, l, b + u * cc.w);
+        }
+    };
+    if (v.rows.span) |q| {
+        const x0 = X.at(v, L, c, base, q[0]);
+        const x1 = X.at(v, L, c, base, q[1]);
+        e.rect(.{ .x = x0, .y = area.y - 3, .w = x1 - x0, .h = area.h + 6 }, tk.withAlpha(t.focus_ring, 34), 0, clip);
+        for ([_]f32{ x0, x1 }) |x| e.rect(.{ .x = x - 0.5, .y = area.y - 3, .w = 1, .h = area.h + 6 }, tk.withAlpha(t.focus_ring, 150), 0, clip);
+    }
+    if (@popCount(m) >= 2) {
+        const b = curves.bounds(&c.shape, m);
+        const r = Rect{ .x = X.at(v, L, c, base, b.x0) - 8, .y = area.y + (1 - b.y1) * area.h - 8, .w = X.at(v, L, c, base, b.x1) - X.at(v, L, c, base, b.x0) + 16, .h = (b.y1 - b.y0) * area.h + 16 };
+        const line = tk.withAlpha(t.focus_ring, 170);
+        for ([_]Rect{ .{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, .{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, .{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, .{ .x = r.x + r.w - 1, .y = r.y, .w = 1, .h = r.h } }) |q| e.rect(q, line, 0, clip);
+        const mx = r.x + r.w / 2;
+        const my = r.y + r.h / 2;
+        // time only inside the cycle's fixed ends, value only when the points differ
+        const time = b.x1 - b.x0 > 1e-4;
+        const val = b.y1 - b.y0 > 1e-4;
+        for ([_]Part{ .scale_l, .scale_r, .scale_t, .scale_b }, [_][2]f32{ .{ r.x, my }, .{ r.x + r.w, my }, .{ mx, r.y }, .{ mx, r.y + r.h } }, [_]bool{ time, time, val, val }) |part, q, on| if (on) {
+            const y = std.math.clamp(q[1], area.y - 3, area.y + area.h + 3);
+            const s = Rect{ .x = q[0] - 3, .y = y - 3, .w = 6, .h = 6 };
+            e.rect(s, t.focus_ring, 1, clip);
+            v.node(.{ .row = .{ .part = part, .over = over, .lane = c.lane, .block = c.block } }, s.inset(-3), clip);
+        };
+    } else if (@popCount(m) == 1) {
+        const i: usize = @ctz(m);
+        const pts = c.shape.points[0..c.shape.n];
+        const w_px: f32 = @floatCast(c.w / tpq_f * v.ppq);
+        const cx = X.at(v, L, c, base, pts[i].x);
+        const cy = area.y + (1 - pts[i].y) * area.h;
+        const slope: f32 = @floatCast(curves.slopeAt(pts, i));
+        const len = @sqrt(w_px * w_px + slope * slope * area.h * area.h);
+        const d = [2]f32{ w_px / len * 28, -slope * area.h / len * 28 };
+        for ([_]Part{ .tan_l, .tan_r }, [_]f32{ -1, 1 }, [_]bool{ i > 0 and pts[i].seg == .smooth, i + 1 < pts.len and pts[i + 1].seg == .smooth }) |part, side, on| if (on) {
+            const x = cx + side * d[0];
+            const y = cy + side * d[1];
+            for (0..8) |k| {
+                const f = (@as(f32, @floatFromInt(k)) + 1) / 8;
+                e.rect(.{ .x = cx + (x - cx) * f - 0.75, .y = cy + (y - cy) * f - 0.75, .w = 1.5, .h = 1.5 }, t.focus_ring, 0.75, clip);
+            }
+            e.rect(.{ .x = x - 3.5, .y = y - 3.5, .w = 7, .h = 7 }, t.focus_ring, 3.5, clip);
+            v.node(.{ .row = .{ .part = part, .idx = @intCast(i), .over = over, .lane = c.lane, .block = c.block } }, .{ .x = x - 6, .y = y - 6, .w = 12, .h = 12 }, clip);
+        };
+    }
+}
+
+/// The selection box being drawn.
+fn emitBox(v: *View, e: *draw.Emitter, L: Layout, over: bool) void {
+    if (v.drag != .row or v.drag.row != .box) return;
+    const d = v.drag.row.box;
+    if (!d.moved or d.over != over) return;
+    const x = @min(d.x0, v.pointer[0]);
+    const y = @min(d.y0, v.pointer[1]);
+    e.rect(.{ .x = x, .y = y, .w = @abs(v.pointer[0] - d.x0), .h = @abs(v.pointer[1] - d.y0) }, tk.withAlpha(v.tok.focus_ring, 50), 0, L.lanes);
 }
 
 /// The block being drawn over empty space.
@@ -875,15 +1014,20 @@ pub fn emitOver(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, t
         const kc = shaper.moduleColor(t, r.kind);
         const area = overArea(L, row);
         var it = Members{ .tr = tr, .row = r };
+        v.rows.prev = cbar.preview(v, p);
         while (it.next(p)) |lv| emitMember(v, e, L, p, tr, &lv, row, area, kc, tk.mix(t.waveform_body, t.surface_inset, 0.5) | 0xff000000, .over);
+        v.rows.prev = null;
+        emitBox(v, e, L, true);
     };
 }
 
 // ------------------------------------------------------------------ input
 
 fn select(v: *View, lane: Id, block: Id) void {
-    if (v.rows.sel != block or v.rows.open != lane) v.rows.pt = null;
+    if (v.rows.sel != block or v.rows.open != lane) clearPts(v);
     v.rows.typing = false;
+    v.rows.naming = false;
+    v.rows.pick = null;
     v.rows.open = lane;
     v.rows.sel = block;
     v.rows.focus = true;
@@ -906,7 +1050,7 @@ pub fn openLane(v: *View, p: *const core.Project, lane: Id) void {
     select(v, lane, none);
 }
 
-fn setCurve(v: *View, block: Id, lane: Id, s: Shape, key: u64) void {
+pub fn setCurve(v: *View, block: Id, lane: Id, s: Shape, key: u64) void {
     if (!s.valid()) return;
     if (block != none) v.edit(.{ .set_block_shape = .{ .block = block, .shape = s } }, key) else v.edit(.{ .set_shape = .{ .target = lane, .shape = s } }, key);
 }
@@ -938,17 +1082,19 @@ fn insertPoint(s: *Shape, u: f32, y: f32) ?u8 {
     };
     var i: usize = s.n;
     while (i > at) : (i -= 1) s.points[i] = s.points[i - 1];
-    s.points[at] = .{ .x = std.math.clamp(u, s.points[at - 1].x, s.points[at + 1].x), .y = y, .bend = 0 };
+    s.points[at] = .{ .x = std.math.clamp(u, s.points[at - 1].x, s.points[at + 1].x), .y = y, .bend = 0, .seg = s.points[at].seg };
+    s.src = .drawn;
     s.n += 1;
     return @intCast(at);
 }
 
 fn deletePoint(v: *View, c: *const Cur, i: u8) void {
     var s = c.shape;
-    if (i == 0 or i + 1 >= s.n) return; // the ends stay
-    std.mem.copyForwards(P.ShapePoint, s.points[i .. s.n - 1], s.points[i + 1 .. s.n]);
-    s.n -= 1;
-    v.rows.pt = null;
+    const n = s.n;
+    curves.remove(&s, if (curves.has(v.rows.mask, i)) v.rows.mask else curves.bit(i));
+    if (s.n == n) return; // the ends stay
+    s.src = .drawn;
+    clearPts(v);
     setCurve(v, c.block, c.lane, s, 0);
 }
 
@@ -963,11 +1109,14 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
     if (target != .row) {
         v.rows.focus = false;
         v.rows.typing = false;
+        v.rows.naming = false;
+        v.rows.pick = null;
         return false;
     }
     const h = target.row;
     const s = &v.rows;
     if (h.part != .value) s.typing = false;
+    if (h.part != .tool or h.idx != cbar.id_rename) s.naming = false;
     if (h.part == .fold) {
         if (s.open != none) if (p.trackIndex(h.lane)) |ti| if (trackHas(&p.tracks.items[ti], s.open)) { // the open row's x
             s.open = none;
@@ -990,6 +1139,31 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
     const tr = &p.tracks.items[lv.track];
     switch (h.part) {
         .fold => unreachable,
+        .bar => {},
+        .tool => cbar.pointerDown(v, L, p, h, x, mods, clicks),
+        .tan_l, .tan_r => {
+            const c = curOf(v, p, h.lane, h.block) orelse return true;
+            const area = areaOf(v, L, p, h.lane, h.over) orelse return true;
+            if (h.idx >= c.shape.n) return true;
+            if (clicks >= 2) { // back to automatic
+                var q = c.shape;
+                q.src = .drawn;
+                q.points[h.idx].tan = curves.auto_tan;
+                setCurve(v, h.block, h.lane, q, 0);
+                return true;
+            }
+            const pt = c.shape.points[h.idx];
+            const k = @round((tickAt(v, L, x) - c.org) / c.w - pt.x);
+            v.drag = .{ .row = .{ .tan = .{ .lane = h.lane, .block = h.block, .idx = h.idx, .side = if (h.part == .tan_l) -1 else 1, .cx = xAt(v, L, c.org + (k + pt.x) * c.w), .cy = area.y + (1 - pt.y) * area.h, .w_px = @floatCast(c.w / tpq_f * v.ppq), .h = area.h, .shape0 = c.shape } } };
+        },
+        .scale_l, .scale_r, .scale_t, .scale_b => {
+            const c = curOf(v, p, h.lane, h.block) orelse return true;
+            const area = areaOf(v, L, p, h.lane, h.over) orelse return true;
+            const m = cbar.mask(v);
+            const b = curves.bounds(&c.shape, m);
+            s.span = null;
+            v.drag = .{ .row = .{ .scale = .{ .lane = h.lane, .block = h.block, .edge = h.part, .mask = m, .w = c.w, .h = area.h, .shape0 = c.shape, .box = b, .x = if (h.part == .scale_l) b.x0 else b.x1, .y = if (h.part == .scale_b) b.y0 else b.y1, .lx = x, .ly = y } } };
+        },
         .name => {
             var buf: [max_rows]Row = undefined;
             const was = if (rowOf(p, h.lane, &buf)) |at| isOpen(v, tr, at.rows[at.k]) else false;
@@ -1066,14 +1240,26 @@ pub fn pointerDown(v: *View, L: Layout, p: *const core.Project, target: vw.Targe
             const c = curOf(v, p, h.lane, h.block) orelse return true;
             select(v, h.lane, h.block);
             if (h.idx >= c.shape.n) return true;
+            const m0 = cbar.mask(v);
+            // ⇧-click takes a point in or out of the selection (on release: ⇧-drag moves finely)
+            const toggle: ?curves.Mask = if (mods.shift and !mods.alt and clicks < 2) m0 else null;
             s.pt = h.idx;
+            if (!curves.has(m0, h.idx)) {
+                s.mask = curves.bit(h.idx);
+                s.span = null;
+            } else s.mask = m0;
             if (clicks >= 2) {
+                s.mask = curves.bit(h.idx);
                 deletePoint(v, &c, h.idx);
                 return true;
             }
             const area = areaOf(v, L, p, h.lane, h.over) orelse return true;
             const pt = c.shape.points[h.idx];
-            v.drag = .{ .row = .{ .point = .{ .lane = h.lane, .block = h.block, .idx = h.idx, .w = c.w, .h = area.h, .shape0 = c.shape, .bend = mods.alt, .x = pt.x, .y = if (mods.alt) pt.bend else pt.y, .lx = x, .ly = y } } };
+            if (@popCount(s.mask) > 1 and !mods.alt) {
+                v.drag = .{ .row = .{ .group = .{ .lane = h.lane, .block = h.block, .idx = h.idx, .mask = s.mask, .w = c.w, .h = area.h, .shape0 = c.shape, .x = pt.x, .y = pt.y, .lx = x, .ly = y, .toggle = toggle } } };
+                return true;
+            }
+            v.drag = .{ .row = .{ .point = .{ .lane = h.lane, .block = h.block, .idx = h.idx, .w = c.w, .h = area.h, .shape0 = c.shape, .bend = mods.alt, .x = pt.x, .y = if (mods.alt) pt.bend else pt.y, .lx = x, .ly = y, .toggle = toggle } } };
         },
     }
     return true;
@@ -1088,6 +1274,11 @@ fn isOpenLane(v: *const View, p: *const core.Project, lane: Id) bool {
 /// A press on the curve's area: ⌥ bends the segment there, else a new point that follows.
 fn curveDown(v: *View, L: Layout, p: *const core.Project, h: Hit, c: *const Cur, x: f32, y: f32, mods: T.Mods) bool {
     select(v, h.lane, h.block);
+    if (mods.shift) { // a box over the curve selects
+        v.drag = .{ .row = .{ .box = .{ .lane = h.lane, .block = h.block, .over = h.over, .x0 = x, .y0 = y } } };
+        return true;
+    }
+    clearPts(v);
     const area = areaOf(v, L, p, h.lane, h.over) orelse return true;
     const t = tickAt(v, L, x);
     const u = c.posAt(t);
@@ -1184,15 +1375,19 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
                 d.y += if (s.points[i].y >= s.points[i - 1].y) -up else up;
                 d.ly = y;
                 s.points[i].bend = @floatCast(std.math.clamp(d.y, -1, 1));
+                if (s.points[i].seg != .s_curve) s.points[i].seg = .curve;
+                s.src = .drawn;
                 return setCurve(v, d.block, d.lane, s, v.dragKey(190, d.lane ^ d.block));
             }
             if (x == d.lx and y == d.ly) return;
+            d.toggle = null;
             d.x += @as(f64, x - d.lx) / v.ppq * tpq_f / d.w * k;
             d.y -= @as(f64, y - d.ly) / d.h * k;
             d.lx = x;
             d.ly = y;
             if (i != 0 and i != s.n - 1) s.points[i].x = @floatCast(std.math.clamp(snapPos(v, &c, d.x, tickAt(v, L, x), mods), s.points[i - 1].x, s.points[i + 1].x));
             s.points[i].y = @floatCast(std.math.clamp(d.y, 0, 1));
+            s.src = .drawn;
             setCurve(v, d.block, d.lane, s, v.dragKey(190, d.lane ^ d.block));
         },
         .block => |*d| {
@@ -1211,6 +1406,76 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
             d.raw += @as(f64, x - d.lx) / d.w * fine(mods);
             d.lx = x;
             _ = setAmount(v, p, d.lane, d.block, @floatCast(std.math.clamp(d.raw, 0, 1)), d.key);
+        },
+        // ---- D198
+        .param => |*d| {
+            d.raw = std.math.clamp(d.raw + (x - d.lx) / d.w * @as(f32, @floatCast(fine(mods))), -0.2, 1.2);
+            d.lx = x;
+            cbar.setFrac(v, p, d.id, d.raw, d.key);
+        },
+        .group => |*d| {
+            const c = curOf(v, p, d.lane, d.block) orelse return;
+            if (x == d.lx and y == d.ly) return;
+            d.x += @as(f64, x - d.lx) / v.ppq * tpq_f / d.w * fine(mods);
+            d.y -= @as(f64, y - d.ly) / d.h * fine(mods);
+            d.lx = x;
+            d.ly = y;
+            d.moved = true;
+            v.rows.span = null;
+            const p0 = d.shape0.points[d.idx];
+            var s = d.shape0;
+            s.src = .drawn;
+            curves.move(&s, d.mask, @as(f32, @floatCast(snapPos(v, &c, d.x, tickAt(v, L, x), mods))) - p0.x, @as(f32, @floatCast(d.y)) - p0.y);
+            setCurve(v, d.block, d.lane, s, v.dragKey(190, d.lane ^ d.block));
+        },
+        .scale => |*d| {
+            const c = curOf(v, p, d.lane, d.block) orelse return;
+            d.x += @as(f64, x - d.lx) / v.ppq * tpq_f / d.w * fine(mods);
+            d.y -= @as(f64, y - d.ly) / d.h * fine(mods);
+            d.lx = x;
+            d.ly = y;
+            const b = d.box;
+            const u: f32 = @floatCast(std.math.clamp(snapPos(v, &c, d.x, tickAt(v, L, x), mods), 0, 1));
+            const h: f32 = @floatCast(std.math.clamp(d.y, 0, 1));
+            var s = d.shape0;
+            s.src = .drawn;
+            switch (d.edge) {
+                .scale_l => curves.scale(&s, d.mask, b.x1, 0, (b.x1 - u) / (b.x1 - b.x0), 1),
+                .scale_r => curves.scale(&s, d.mask, b.x0, 0, (u - b.x0) / (b.x1 - b.x0), 1),
+                .scale_t => curves.scale(&s, d.mask, 0, b.y0, 1, (h - b.y0) / (b.y1 - b.y0)),
+                else => curves.scale(&s, d.mask, 0, b.y1, 1, (b.y1 - h) / (b.y1 - b.y0)),
+            }
+            setCurve(v, d.block, d.lane, s, v.dragKey(190, d.lane ^ d.block));
+        },
+        .tan => |*d| {
+            const dx = @max(1, (x - d.cx) * d.side);
+            var s = d.shape0;
+            s.src = .drawn;
+            s.points[d.idx].tan = curves.tanOf(@as(f64, -(y - d.cy) * d.side / d.h) / (dx / d.w_px));
+            setCurve(v, d.block, d.lane, s, v.dragKey(190, d.lane ^ d.block));
+        },
+        .box => |*d| {
+            if (@abs(x - d.x0) >= 3 or @abs(y - d.y0) >= 3) d.moved = true;
+            if (!d.moved) return;
+            const c = curOf(v, p, d.lane, d.block) orelse return;
+            const area = areaOf(v, L, p, d.lane, d.over) orelse return;
+            // within the pass where the box began
+            const t0 = tickAt(v, L, d.x0);
+            const k = @floor((t0 - c.org) / c.w);
+            const ua = (t0 - c.org) / c.w - k;
+            const ub = std.math.clamp((tickAt(v, L, x) - c.org) / c.w - k, 0, 1);
+            const y1 = 1 - (@min(d.y0, y) - area.y) / area.h;
+            const y0 = 1 - (@max(d.y0, y) - area.y) / area.h;
+            var m: curves.Mask = 0;
+            for (c.shape.points[0..c.shape.n], 0..) |pt, i| if (pt.x >= @min(ua, ub) and pt.x <= @max(ua, ub) and pt.y >= y0 and pt.y <= y1) {
+                m |= curves.bit(i);
+            };
+            v.rows.mask = m;
+            v.rows.pt = if (@popCount(m) == 1) @intCast(@ctz(m)) else null;
+            const near = c.org + k * c.w;
+            const sa: f32 = @floatCast(std.math.clamp(snapPos(v, &c, @min(ua, ub), near, .{ .cmd = mods.cmd }), 0, 1));
+            const sb: f32 = @floatCast(std.math.clamp(snapPos(v, &c, @max(ua, ub), near, .{ .cmd = mods.cmd }), 0, 1));
+            v.rows.span = if (sb - sa > 1e-3) .{ sa, sb } else null;
         },
     }
 }
@@ -1241,8 +1506,21 @@ pub fn pointerUp(v: *View, L: Layout, p: *const core.Project, x: f32, mods: T.Mo
             const s = newSpan(v, L, &lv, x, mods) orelse return;
             newBlock(v, p, &lv, s[0], s[1] - s[0]);
         },
+        .point => |d| if (d.toggle) |m0| toggleTo(v, m0, d.idx),
+        .group => |d| if (!d.moved) if (d.toggle) |m0| toggleTo(v, m0, d.idx) else { // a plain click takes one point out of the group
+            v.rows.mask = curves.bit(d.idx);
+            v.rows.span = null;
+        },
+        .box => |d| if (!d.moved) clearPts(v),
         else => {},
     }
+}
+
+fn toggleTo(v: *View, m0: curves.Mask, i: u8) void {
+    const m = m0 ^ curves.bit(i);
+    v.rows.mask = m;
+    v.rows.pt = if (curves.has(m, i)) i else null;
+    v.rows.span = null;
 }
 
 fn setAmount(v: *View, p: *const core.Project, lane: Id, block: Id, d: f32, key: u64) bool {
@@ -1261,7 +1539,7 @@ fn setAmount(v: *View, p: *const core.Project, lane: Id, block: Id, d: f32, key:
 
 const loop_q = [_]f64{ 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.375, 0.5, 0.75, 1, 2 };
 
-fn stepLoop(v: *View, p: *const core.Project, lane: Id, back: bool) void {
+pub fn stepLoop(v: *View, p: *const core.Project, lane: Id, back: bool) void {
     const b = core.blocks.get(p, v.rows.sel) orelse {
         const lv = laneView(p, lane) orelse return;
         if (core.blocks.hasAny(&p.tracks.items[lv.track], lane)) return;
@@ -1320,11 +1598,18 @@ fn beginTyping(v: *View) void {
 }
 
 pub fn typing(v: *const View) bool {
-    return v.rows.typing;
+    return v.rows.typing or v.rows.naming;
 }
 
 pub fn typeKey(v: *View, p: *const core.Project, k: T.Key) void {
     const s = &v.rows;
+    if (s.naming) switch (k) {
+        .escape => s.naming = false,
+        .enter, .tab => return cbar.finishName(v),
+        .backspace, .delete => s.len -|= 1,
+        else => {},
+    };
+    if (!s.typing) return;
     switch (k) {
         .escape => s.typing = false,
         .enter, .tab => {
@@ -1343,7 +1628,7 @@ pub fn typeText(v: *View, txt: []const u8) void {
     const s = &v.rows;
     for (txt) |ch| {
         if (ch < ' ' or ch > '~' or s.len >= s.buf.len) continue;
-        s.buf[s.len] = if (ch == ',') '.' else ch;
+        s.buf[s.len] = if (ch == ',' and s.typing) '.' else ch;
         s.len += 1;
     }
 }
@@ -1353,6 +1638,7 @@ fn setPointY(v: *View, p: *const core.Project, y: f32) void {
     var c = curOf(v, p, v.rows.open, v.rows.sel) orelse return;
     if (i >= c.shape.n) return;
     c.shape.points[i].y = std.math.clamp(y, 0, 1);
+    c.shape.src = .drawn;
     setCurve(v, c.block, c.lane, c.shape, 0);
 }
 
@@ -1369,6 +1655,8 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
     }
     if (!s.focus or s.open == none or s.all_hidden) return false;
     const plain = !mods.cmd and !mods.alt and !mods.ctrl;
+    if (plain and cbar.keyDown(v, p, key, mods)) return true;
+    const many = cbar.mask(v);
     const b = core.blocks.get(p, s.sel);
     const cur = curOf(v, p, s.open, s.sel);
     if (mods.cmd and !mods.alt and !mods.ctrl and !mods.shift) switch (key) {
@@ -1380,11 +1668,23 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
             splitSel(v, p);
             return true;
         },
-        .c => if (b) |x| {
+        .a => if (cur) |c| {
+            s.mask = curves.all(&c.shape);
+            s.pt = null;
+            s.span = null;
+            return true;
+        },
+        .c => if (s.span != null or @popCount(many) >= 2 or (b == null and cur != null)) {
+            return cbar.copy(v, p);
+        } else if (b) |x| {
+            s.curve = null;
             s.clip = x.*;
             return true;
         },
-        .v => if (s.clip) |x| {
+        .v => if (s.curve != null) {
+            cbar.paste(v, p);
+            return true;
+        } else if (s.clip) |x| {
             const lv = laneView(p, s.open) orelse return true;
             const at = if (b) |q| q.end() else @max(0, v.snap(v.status.playhead, .{}) - lv.origin);
             s.want = topBlock(p);
@@ -1393,10 +1693,55 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
         },
         else => return false,
     };
+    if (mods.alt and !mods.cmd and !mods.ctrl and @popCount(many) >= 2) { // ⌥ arrows scale
+        var c = cur orelse return false;
+        const box = curves.bounds(&c.shape, many);
+        const f: f32 = if (mods.shift) 1.02 else 1.1;
+        const k: f32 = if (key == .left or key == .down) 1 / f else f;
+        switch (key) {
+            .left, .right => curves.scale(&c.shape, many, box.x0, 0, k, 1),
+            .up, .down => curves.scale(&c.shape, many, 0, (box.y0 + box.y1) / 2, 1, k),
+            else => return false,
+        }
+        s.span = null;
+        c.shape.src = .drawn;
+        setCurve(v, c.block, c.lane, c.shape, 0);
+        return true;
+    }
     if (!plain) return false;
+    if (many != 0 or s.span != null) switch (key) { // the bar's tools on what is selected
+        .digit1, .digit2, .digit3, .digit4, .digit5, .digit6 => {
+            cbar.activate(v, p, cbar.id_seg + @as(u8, switch (key) {
+                .digit1 => 0,
+                .digit2 => 1,
+                .digit3 => 2,
+                .digit4 => 3,
+                .digit5 => 4,
+                else => 5,
+            }), mods);
+            return true;
+        },
+        .f, .r, .s => {
+            cbar.activate(v, p, if (key == .f) cbar.id_flip else if (key == .r) cbar.id_reverse else cbar.id_simplify, mods);
+            return true;
+        },
+        .left, .right, .up, .down => if (@popCount(many) >= 2) {
+            var c = cur orelse return true;
+            var step = @as(f64, @floatFromInt(vw.arrsel.gridTicks(v, p.beats_per_bar))) * fine(mods);
+            while (step > c.w / 4) step /= 2;
+            const dx: f32 = @floatCast(step / c.w);
+            const dy: f32 = if (mods.shift) 0.005 else 0.05;
+            curves.move(&c.shape, many, if (key == .left) -dx else if (key == .right) dx else 0, if (key == .down) -dy else if (key == .up) dy else 0);
+            s.span = null;
+            c.shape.src = .drawn;
+            setCurve(v, c.block, c.lane, c.shape, 0);
+            return true;
+        },
+        else => {},
+    };
     switch (key) {
-        .escape => if (s.pt != null) {
-            s.pt = null;
+        .escape => if (s.pt != null or many != 0 or s.span != null) {
+            clearPts(v);
         } else if (s.sel != none) {
             s.sel = none;
         } else {
@@ -1407,6 +1752,8 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
         },
         .delete, .backspace => if (s.pt) |i| {
             if (cur) |c| deletePoint(v, &c, i);
+        } else if (many != 0) {
+            if (cur) |c| deletePoint(v, &c, @intCast(@ctz(many)));
         } else if (b) |x| {
             v.edit(.{ .remove_block = .{ .block = x.id } }, 0);
         },
@@ -1421,11 +1768,14 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
             const n: i32 = c.shape.n;
             const at: i32 = if (s.pt) |i| i else if (mods.shift) 0 else -1;
             s.pt = @intCast(@mod(at + @as(i32, if (mods.shift) -1 else 1), n));
+            s.mask = curves.bit(s.pt.?);
+            s.span = null;
         } else return false,
         .up, .down => if (s.pt) |i| {
             var c = cur orelse return true;
             const d: f32 = if (mods.shift) 0.005 else 0.05;
             c.shape.points[i].y = std.math.clamp(c.shape.points[i].y + (if (key == .up) d else -d), 0, 1);
+            c.shape.src = .drawn;
             setCurve(v, c.block, c.lane, c.shape, 0);
         } else { // the row above / below
             var buf: [max_rows]Row = undefined;
@@ -1441,6 +1791,7 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
                 var step = g;
                 while (step > c.w / 4) step /= 2;
                 c.shape.points[i].x = @floatCast(std.math.clamp(c.shape.points[i].x + dir * step / c.w, c.shape.points[i - 1].x, c.shape.points[i + 1].x));
+                c.shape.src = .drawn;
                 setCurve(v, c.block, c.lane, c.shape, 0);
             } else if (b) |x| {
                 const lv = laneView(p, x.lane) orelse return true;
@@ -1456,17 +1807,20 @@ pub fn keyDown(v: *View, p: *const core.Project, key: T.Key, mods: T.Mods) bool 
 pub fn kind(h: Hit) @import("states_ui.zig").Kind {
     return switch (h.part) {
         .name, .on, .fold, .loop, .add, .split, .copy, .whole, .over => .button,
+        .tool => if (cbar.isSlider(h.idx)) .value else .button,
         .value, .amount => .value,
-        .block, .point => .grab,
-        .stretch_l, .stretch_r, .trim_l, .trim_r => .resize_ew,
-        .strip, .body, .block_body => .none,
+        .block, .point, .tan_l, .tan_r, .scale_t, .scale_b => .grab,
+        .scale_l, .scale_r, .stretch_l, .stretch_r, .trim_l, .trim_r => .resize_ew,
+        .strip, .body, .block_body, .bar => .none,
     };
 }
 
 pub fn dragCursor(v: *const View) T.Cursor {
     return switch (v.drag.row) {
-        .point => .closed_hand,
-        .amount => .pointing_hand,
+        .point, .group, .tan => .closed_hand,
+        .scale => |d| if (d.edge == .scale_l or d.edge == .scale_r) .resize_ew else .resize_ns,
+        .box => .arrow,
+        .amount, .param => .pointing_hand,
         .new => .arrow,
         .block => |d| if (d.mode != .move) .resize_ew else if (v.rows.draft != null and v.rows.draft_copy) .copy else .closed_hand,
     };
@@ -1486,6 +1840,7 @@ pub fn treeId(v: *const View, h: Hit, buf: []u8) []const u8 {
         .block, .block_body => F(buf, "arrangement.track.{d}.row.{d}.block.{d}", .{ t, h.lane, h.block }),
         .stretch_l, .stretch_r, .trim_l, .trim_r => F(buf, "arrangement.track.{d}.row.{d}.block.{d}.{s}", .{ t, h.lane, h.block, @tagName(h.part) }),
         .point => if (h.block != none) F(buf, "arrangement.track.{d}.row.{d}.block.{d}{s}.point.{d}", .{ t, h.lane, h.block, o, h.idx }) else F(buf, "arrangement.track.{d}.row.{d}{s}.point.{d}", .{ t, h.lane, o, h.idx }),
+        .tool => F(buf, "arrangement.track.{d}.row.{d}.tool.{d}", .{ t, h.lane, h.idx }),
         else => F(buf, "arrangement.track.{d}.row.{d}.{s}", .{ t, h.lane, @tagName(h.part) }),
     }) catch "";
 }
@@ -1549,6 +1904,14 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
                     }
                 }
             }
+            if (open and main) {
+                try cbar.writeTree(v, w, first, filter, L, p, rr, rid, lc);
+                for ([_]Part{ .tan_l, .tan_r, .scale_l, .scale_r, .scale_t, .scale_b }, [_][]const u8{ "Slope before the point", "Slope after the point", "Start of the selected points", "End of the selected points", "Top of the selected points", "Bottom of the selected points" }) |part, nm2| for (v.nodes.items) |*n| {
+                    if (n.target != .row or n.target.row.part != part or n.target.row.over) continue;
+                    try put(w, first, filter, .{ .id = try F(&idb, "{s}.{s}", .{ rid, @tagName(part) }), .parent = rid, .role = "handle", .name = nm2, .rect = n.rect, .visible = View.vis(n.rect, lc), .actions = "[\"drag\"]" });
+                    break;
+                };
+            }
             if (loop) {
                 if (open) {
                     const c = loopCur(v, p, &lv);
@@ -1576,7 +1939,9 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
 fn writePoints(w: *std.Io.Writer, s: *const Shape) !void {
     try w.writeAll(",\"points\":[");
     for (s.points[0..s.n], 0..) |pt, i| try w.print("{s}[{d:.3},{d:.3},{d:.2}]", .{ if (i == 0) "" else ",", pt.x, pt.y, pt.bend });
-    try w.writeAll("]");
+    try w.writeAll("],\"segs\":\"");
+    for (s.points[0..s.n]) |pt| try w.writeByte(@tagName(pt.seg)[if (pt.seg == .step) 1 else 0]);
+    try w.print("\",\"source\":\"{s}\"", .{@tagName(curves.sourceOf(s))});
 }
 
 /// The points of the first pass in view.

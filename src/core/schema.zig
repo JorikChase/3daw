@@ -104,7 +104,17 @@ fn encodeOne(a: Allocator, comptime F: type, p: *const F, comptime key: []const 
             std.mem.writeInt(u32, buf[i * 12 + 4 ..][0..4], @bitCast(pt.y), .little);
             std.mem.writeInt(u32, buf[i * 12 + 8 ..][0..4], @bitCast(pt.bend), .little);
         }
-        return out.append(a, .{ .key = key ++ ".pts", .val = .{ .bytes = buf } });
+        try out.append(a, .{ .key = key ++ ".pts", .val = .{ .bytes = buf } });
+        // D198: segment types and tangents beside the points (older builds check `pts` as it is).
+        // Empty = all plain; n × 5 bytes otherwise; ignored when the point count does not match.
+        var plain = true;
+        for (p.points[0..n]) |pt| plain = plain and pt.seg == .curve and pt.tan == P.curves.auto_tan;
+        const seg = try a.alloc(u8, if (plain) 0 else @as(usize, n) * 5);
+        if (!plain) for (p.points[0..n], 0..) |pt, i| {
+            seg[i * 5] = @intCast(@intFromEnum(pt.seg));
+            std.mem.writeInt(u32, seg[i * 5 + 1 ..][0..4], @bitCast(pt.tan), .little);
+        };
+        return out.append(a, .{ .key = key ++ ".seg", .val = .{ .bytes = seg } });
     }
     const val: Value = switch (@typeInfo(F)) {
         .bool => .{ .boolean = p.* },
@@ -195,6 +205,11 @@ fn decodeOne(comptime F: type, p: *F, comptime key: []const u8, get: *const Look
                 .y = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 + 4 ..][0..4], .little)),
                 .bend = @bitCast(std.mem.readInt(u32, v.bytes[i * 12 + 8 ..][0..4], .little)),
             };
+        };
+        if (get.get(key ++ ".seg")) |v| if (v == .bytes and v.bytes.len == @as(usize, p.n) * 5) for (0..p.n) |i| {
+            p.points[i].seg = std.enums.fromInt(P.curves.Seg, v.bytes[i * 5]) orelse .curve;
+            const tan: f32 = @bitCast(std.mem.readInt(u32, v.bytes[i * 5 + 1 ..][0..4], .little));
+            p.points[i].tan = if (tan >= -1 and tan <= 1) tan else P.curves.auto_tan;
         };
         return;
     }
@@ -1295,7 +1310,7 @@ pub const Known = struct {
                 const key = try r.str();
                 try k.set.put(a, try std.fmt.allocPrint(a, "{s}\x1f{s}", .{ kind, key }), {});
                 switch (try r.byte()) { // skip the payload (`rules` wire format)
-                    1, 7, 8 => {},
+                    1, 7, 8, 10 => {},
                     2 => _ = try r.take(16),
                     3 => _ = try r.take(17),
                     4, 6 => {
@@ -1659,7 +1674,8 @@ fn ruleOne(w: *RuleWriter, comptime kind: []const u8, comptime F: type, comptime
     }
     if (F == P.Shape) {
         try ruleFields(w, kind, P.Shape, k ++ ".", &.{ "n", "points" });
-        return w.key(k ++ ".pts", 7);
+        try w.key(k ++ ".pts", 7);
+        return w.key(k ++ ".seg", 10);
     }
     switch (@typeInfo(F)) {
         .bool => try w.key(k, 1),

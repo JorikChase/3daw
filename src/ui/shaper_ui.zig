@@ -145,23 +145,9 @@ pub fn cycleTicks(s: *const Shape, p: *const core.Project) f64 {
     return rateQuarters(s.rate, p.beats_per_bar) * tpq_f;
 }
 
-/// Built-in curve: segment ending at point i bends by `bend` (−1..1) as a power curve.
-/// `dsp.shaper` should hand the UI its own evaluator (Options.shape_eval) so pixels match audio.
+/// Without the app's hook (tests): the same evaluator the sound uses (D198).
 pub fn evalDefault(s: *const Shape, u: f32) f32 {
-    const pts = s.points[0..s.n];
-    if (u <= pts[0].x) return pts[0].y;
-    var i: usize = 1;
-    while (i < pts.len) : (i += 1) {
-        if (u <= pts[i].x) {
-            const a = pts[i - 1];
-            const b = pts[i];
-            if (b.x - a.x <= 1e-6) return b.y;
-            const t = (u - a.x) / (b.x - a.x);
-            const tb = if (b.bend >= 0) std.math.pow(f32, t, 1 + 3 * b.bend) else 1 - std.math.pow(f32, 1 - t, 1 - 3 * b.bend);
-            return a.y + (b.y - a.y) * tb;
-        }
-    }
-    return pts[pts.len - 1].y;
+    return @floatCast(core.project.curves.eval(s, @min(u, 0.9999999)));
 }
 
 pub fn eval(v: *const View, s: *const Shape, u: f32) f32 {

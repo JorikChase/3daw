@@ -987,6 +987,7 @@ pub fn startup(v: *View, presets_dir: ?[]const u8, prefs_dir: ?[]const u8) void 
     var ub: [1024]u8 = undefined;
     const user: ?[]const u8 = if (prefs_dir) |d| std.fmt.bufPrint(&ub, "{s}/workspaces", .{d}) catch null else null;
     setDirs(v, presets_dir, user);
+    @import("rows_curve.zig").loadPrefs(v, prefs_dir); // D198 your own curves
     @import("live_browser_ui.zig").loadPrefs(v, prefs_dir); // D117 collections, Places, columns
     if (prefs_dir) |d| {
         v.ws.prefs_path = std.fmt.allocPrint(v.gpa, "{s}/workspaces.zon", .{d}) catch null;

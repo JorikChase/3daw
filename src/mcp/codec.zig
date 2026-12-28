@@ -107,6 +107,7 @@ const name_overrides = .{
     .{ "remove_block", "block_remove" },
     .{ "loop_blocks", "blocks_loop" },
     .{ "blocks_range", "blocks_range" },
+    .{ "edit_curve", "curve_edit" }, // D198
     // ---- Native instruments (docs/instruments.md)
     .{ "add_zone", "zone_add" },
     .{ "edit_zone", "zone_edit" },
@@ -223,6 +224,14 @@ fn decodeShape(v: std.json.Value, diag: *Diag) DecodeError!Shape {
             if (items.len < 2 or items.len > core.project.max_shape_points) return error.OutOfRange;
             for (items, 0..) |item, i| out.points[i] = try decodeValue(ShapePoint, item, diag);
             out.n = @intCast(items.len);
+        } else if (std.mem.eql(u8, k, "src")) {
+            out.src = try decodeValue(core.curves.Source, x, diag);
+        } else if (std.mem.eql(u8, k, "wave")) {
+            out.wave = try decodeValue(core.curves.Wave, x, diag);
+        } else if (std.mem.eql(u8, k, "sp")) {
+            if (x != .array) return error.WrongType;
+            if (x.array.items.len > out.sp.len) return error.OutOfRange;
+            for (x.array.items, 0..) |item, i| out.sp[i] = try decodeValue(f32, item, diag);
         } else if (std.mem.eql(u8, k, "input")) {
             out.input = try decodeValue(core.Id, x, diag);
         } else if (std.mem.eql(u8, k, "p")) {
@@ -234,6 +243,12 @@ fn decodeShape(v: std.json.Value, diag: *Diag) DecodeError!Shape {
             // accepted for symmetry with project_get; must match the points sent
             _ = try decodeValue(u8, x, diag);
         } else return error.UnknownField;
+    }
+    if (v.object.get("points") == null) { // D198: a source writes its own points
+        if (v.object.get("sp") == null) for (core.curves.params(out.src), 0..) |q, i| {
+            out.sp[i] = q.def;
+        };
+        core.curves.bake(&out);
     }
     if (v.object.get("n")) |nv| {
         diag.field = "n";
@@ -258,6 +273,16 @@ fn writeShape(s: *Stringify, sh: Shape) Stringify.Error!void {
     try s.endArray();
     try s.objectField("input");
     try writeValue(s, sh.input);
+    if (sh.src != .drawn) {
+        try s.objectField("src");
+        try writeValue(s, sh.src);
+        try s.objectField("wave");
+        try writeValue(s, sh.wave);
+        try s.objectField("sp");
+        try s.beginArray();
+        for (sh.sp) |v| try writeValue(s, v);
+        try s.endArray();
+    }
     try s.endObject();
 }
 
@@ -553,11 +578,25 @@ pub fn writeSchema(s: *Stringify, comptime T: type, nullable: bool, desc: ?[]con
         try s.objectField("maxItems");
         try s.write(core.project.module_params);
         try s.endObject();
+        try s.objectField("src");
+        try writeSchema(s, core.curves.Source, false, "D198 where the points come from: drawn, or lfo | envelope | random, which write them from `wave` and `sp`. Optional (drawn).");
+        try s.objectField("wave");
+        try writeSchema(s, core.curves.Wave, false, "Wave of src = lfo. Optional (sine).");
+        try s.objectField("sp");
+        try s.beginObject();
+        try writeType(s, "array", false);
+        try s.objectField("description");
+        try s.write("Settings of src: lfo [Shape 0.02..0.98], envelope [Attack, Decay, Sustain, Release 0..1], random [Steps 2..30, Seed 0..999, Glide 0/1]. Optional (defaults).");
+        try s.objectField("items");
+        try writeSchema(s, f32, false, null);
+        try s.objectField("maxItems");
+        try s.write(4);
+        try s.endObject();
         try s.objectField("points");
         try s.beginObject();
         try writeType(s, "array", false);
         try s.objectField("description");
-        try s.write("Breakpoints in cycle order: x 0..1 (non-decreasing), y 0..1, bend -1..1 (curve of the segment ending here). Optional (flat at 1).");
+        try s.write("Breakpoints in cycle order: x 0..1 (non-decreasing), y 0..1, bend -1..1 (curve of the segment ending here), seg = type of that segment (curve | s_curve | step | hold | smooth), tan = slope of a smooth curve here (-1..1 = -90..90 degrees, 2 = automatic). Optional (flat at 1).");
         try s.objectField("items");
         try writeSchema(s, ShapePoint, false, null);
         try s.objectField("minItems");

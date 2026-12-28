@@ -15,6 +15,8 @@ pub const render_cmd = @import("render_cmd.zig");
 /// D192: tools as rows of blocks on the timeline.
 pub const blocks = @import("blocks.zig");
 pub const Block = blocks.Block;
+/// D198: segment types, sources (LFO, envelope, random) and edits of curves.
+pub const curves = @import("curves.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -209,8 +211,9 @@ pub const ShapeTarget = enum { volume, pan, filter_cutoff, time, width, drive, c
 pub const ShapeRate = enum { bars_4, bars_2, bar_1, half, quarter, eighth, sixteenth, thirtysecond, eighth_triplet, sixteenth_triplet, eighth_dotted, sixteenth_dotted, free };
 
 /// One breakpoint. x = position in the cycle 0..1, y = value 0..1, bend = curve of the
-/// segment that ends at this point (-1..1, 0 = straight).
-pub const ShapePoint = struct { x: f32 = 0, y: f32 = 1, bend: f32 = 0 };
+/// segment that ends at this point (-1..1, 0 = straight). D198: `seg` = type of that segment,
+/// `tan` = slope of the smooth curve here (-1..1 = -90..90 degrees in a square cycle, 2 = automatic).
+pub const ShapePoint = struct { x: f32 = 0, y: f32 = 1, bend: f32 = 0, seg: curves.Seg = .curve, tan: f32 = curves.auto_tan };
 
 pub const max_shape_points = 32;
 
@@ -230,6 +233,11 @@ pub const Shape = struct {
     /// shaper lane / module, an LFO modulator (its own drawn curve, on its own clock) or an
     /// automation lane (its value 0..1 over the timeline). See `set_shape_input`.
     input: Id = none,
+    /// D198: where `points` came from. LFO, envelope and random keep their settings here
+    /// (`curves.params`) and always write their points too.
+    src: curves.Source = .drawn,
+    wave: curves.Wave = .sine,
+    sp: [4]f32 = @splat(0),
 
     /// The resting shape of a module kind: flat at the value that leaves the audio unchanged,
     /// module params at their defaults (D62).
@@ -239,9 +247,10 @@ pub const Shape = struct {
         if (s.n < 2 or s.n > max_shape_points) return false;
         if (!(s.depth >= 0 and s.depth <= 1 and s.phase >= 0 and s.phase < 1 and s.free_hz > 0 and s.free_hz <= 200)) return false;
         for (moduleSpecs(s.target), 0..) |sp, i| if (!(s.p[i] >= sp.min and s.p[i] <= sp.max)) return false;
+        for (s.sp) |x| if (!std.math.isFinite(x)) return false;
         var prev: f32 = -1;
         for (s.points[0..s.n]) |p| {
-            if (!(p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1 and p.bend >= -1 and p.bend <= 1)) return false;
+            if (!(p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1 and p.bend >= -1 and p.bend <= 1 and p.tan >= -1 and p.tan <= 2)) return false;
             if (p.x < prev) return false; // x must not go backwards
             prev = p.x;
         }
@@ -991,6 +1000,8 @@ pub const Command = union(enum) {
     remove_block: blocks.cmd.RemoveBlock,
     loop_blocks: blocks.cmd.LoopBlocks,
     blocks_range: blocks.cmd.BlocksRange,
+    // ---- D198 curves (curves.zig)
+    edit_curve: curves.cmd.EditCurve,
     // ---- Native instruments (inst_cmd)
     add_zone: inst_cmd.AddZone,
     edit_zone: inst_cmd.EditZone,
@@ -1651,6 +1662,7 @@ pub const Project = struct {
                 if (!sh.valid()) return error.BadValue;
                 if (sh.input != none and (sh.input == a.target or !p.isCurveInput(sh.input))) return error.BadValue;
                 const dst = try p.shapeOf(a.target);
+                curves.settle(&sh);
                 dst.* = sh;
                 blocks.retarget(p, a.target, sh.target);
             },
@@ -1802,7 +1814,10 @@ pub const Project = struct {
             .set_modulator_shape => |a| {
                 const loc = p.findModulator(a.modulator) orelse return error.NotFound;
                 if (!a.shape.valid()) return error.BadValue;
-                p.tracks.items[loc.track].modulators.items[loc.index].shape = a.shape;
+                const dst = &p.tracks.items[loc.track].modulators.items[loc.index].shape;
+                var sh = a.shape;
+                curves.settle(&sh);
+                dst.* = sh;
             },
             .set_macro_value => |a| {
                 const loc = p.findModulator(a.modulator) orelse return error.NotFound;
@@ -1943,6 +1958,7 @@ pub const Project = struct {
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points, .add_transient, .move_transient, .remove_transient => out = try applyLinks(p, gpa, cmd),
             .add_block, .set_block, .set_block_shape, .set_block_on, .split_block, .duplicate_block, .remove_block, .loop_blocks, .blocks_range => out = try blocks.apply(p, gpa, cmd),
+            .edit_curve => |a| try curves.applyEdit(p, a),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -3812,6 +3828,7 @@ pub const CurvePreset = struct {
 
     pub fn applyTo(c: *const CurvePreset, s: *Shape) void {
         s.rate = c.rate;
+        s.src = .drawn;
         s.n = @intCast(c.pts.len);
         for (c.pts, 0..) |pt, i| s.points[i] = pt;
     }

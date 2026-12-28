@@ -115,10 +115,10 @@ test "D192 rows: one ribbon per tool, hosted modules and clip tools included; on
     const plain = f.v.trackH(f.track);
     try testing.expectApproxEqAbs(plain + 4 * rows.ribbon_h, f.v.rowTop(L, 1), 0.01);
     try f.click(.{ .part = .name, .lane = mod }, .{}, 1);
-    try testing.expectApproxEqAbs(plain + 3 * rows.ribbon_h + rows.open_h, f.v.rowTop(L, 1), 0.01);
+    try testing.expectApproxEqAbs(plain + 3 * rows.ribbon_h + rows.open_h + rows.cbar.bar_h, f.v.rowTop(L, 1), 0.01);
     try f.click(.{ .part = .name, .lane = lane }, .{}, 1);
     try testing.expectEqual(lane, f.v.rows.open);
-    try testing.expectApproxEqAbs(plain + 3 * rows.ribbon_h + rows.open_h, f.v.rowTop(L, 1), 0.01);
+    try testing.expectApproxEqAbs(plain + 3 * rows.ribbon_h + rows.open_h + rows.cbar.bar_h, f.v.rowTop(L, 1), 0.01);
     // arrows walk the rows; Esc closes; the first row's v folds them into one line
     try f.key(.down, .{});
     try testing.expectEqual(dev, f.v.rows.open);
@@ -309,4 +309,182 @@ test "D192 rows: tools on the docked Main track: the pointer over their rows is 
     try testing.expectEqual(main, f.p.tracks.items[at].id);
     try f.down(r.x + r.w / 2, r.y + r.h / 2, .{}, 1);
     try testing.expectEqual(lane, f.v.rows.open);
+}
+
+fn itemRect(f: *F, id: u8) !@import("draw.zig").Rect {
+    var buf: [rows.cbar.max_items]rows.cbar.Item = undefined;
+    const L = f.v.layout();
+    for (rows.cbar.items(&f.v, L, &f.p, rows.openRect(&f.v, L, &f.p).?, &buf)) |it| if (it.id == id) return it.r;
+    return error.NoSuchItem;
+}
+fn pick(f: *F, id: u8) !void {
+    const r = try itemRect(f, id);
+    try f.v.inject(.{ .pointer_down = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 } });
+    try f.frame();
+    try f.v.inject(.{ .pointer_up = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 } });
+    try f.frame();
+    try f.frame();
+}
+
+test "D198 bar: sources, waves and sliders write the block; hovering previews and writes nothing; one undo step each" {
+    var f = try F.init();
+    defer f.deinit();
+    const C = rows.cbar;
+    const s = try f.placed(.volume);
+    try testing.expectError(error.NoSuchItem, itemRect(&f, C.id_src + 1)); // no block chosen yet
+    try f.click(.{ .part = .block, .lane = s.lane, .block = s.block }, .{}, 1);
+    const before = f.block(0).shape;
+    const r = try itemRect(&f, C.id_src + 1);
+    try f.v.inject(.{ .pointer_move = .{ .x = r.x + 5, .y = r.y + 5 } });
+    try f.frame();
+    const pv = C.preview(&f.v, &f.p).?;
+    try testing.expectEqual(P.curves.Source.lfo, pv.shape.src);
+    try testing.expectEqualDeep(before, f.block(0).shape);
+    try pick(&f, C.id_src + 1);
+    try testing.expectEqual(P.curves.Source.lfo, f.block(0).shape.src);
+    try testing.expect(C.preview(&f.v, &f.p) == null); // just clicked
+    try pick(&f, C.id_wave + 1);
+    try testing.expectEqual(P.curves.Wave.triangle, f.block(0).shape.wave);
+    try testing.expectEqual(@as(u8, 3), f.block(0).shape.n);
+    // the shape slider moves the top of the triangle; one drag = one undo step
+    const sl = try itemRect(&f, C.id_sp);
+    try f.drag(sl.x + 20, sl.y + 8, sl.x + 20 + sl.w * 0.25, sl.y + 8, .{});
+    try testing.expectApproxEqAbs(@as(f32, 0.74), f.block(0).shape.points[1].x, 0.02);
+    try testing.expect(try f.h.undo(f.gpa, &f.p));
+    try f.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.5), f.block(0).shape.points[1].x, 1e-5);
+    // free rate: the loop follows
+    const hz = try itemRect(&f, C.id_hz);
+    const loop0 = f.block(0).loop;
+    try f.drag(hz.x + 20, hz.y + 8, hz.x + 40, hz.y + 8, .{});
+    try testing.expect(f.block(0).loop < loop0);
+    // to points: the same curve, now drawn
+    const lfo = f.block(0).shape;
+    try pick(&f, C.id_points);
+    try testing.expectEqual(P.curves.Source.drawn, f.block(0).shape.src);
+    try testing.expectEqualDeep(lfo.points, f.block(0).shape.points);
+}
+
+test "D198 bar: a source in a selected span keeps the rest and stays adjustable; presets, saved curves, simplify" {
+    var f = try F.init();
+    defer f.deinit();
+    const C = rows.cbar;
+    const s = try f.placed(.volume);
+    try f.click(.{ .part = .block, .lane = s.lane, .block = s.block }, .{}, 1);
+    const body = try f.hit(.{ .part = .block_body, .lane = s.lane, .block = s.block });
+    // ⇧-drag selects beats 2 to 3 of the pass
+    try f.drag(f.tx(bar + tpq) + 1, body.y + 60, f.tx(bar + 3 * tpq) - 1, body.y + 30, .{ .shift = true });
+    try testing.expectEqualDeep(@as(?[2]f32, .{ 0.25, 0.75 }), f.v.rows.span);
+    try pick(&f, C.id_src + 1);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), f.block(0).shape.points[1].x, 1e-5);
+    const E = P.curves.eval;
+    try testing.expectApproxEqAbs(@as(f64, 1), E(&f.block(0).shape, 0.1), 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 1), E(&f.block(0).shape, 0.5), 1e-6);
+    const n1 = f.block(0).shape.n;
+    const cy = try itemRect(&f, C.id_cycles);
+    try f.drag(cy.x + 5, cy.y + 8, cy.x + 5 + cy.w / 7, cy.y + 8, .{});
+    try testing.expect(f.block(0).shape.n > n1);
+    try testing.expectApproxEqAbs(@as(f64, 0), E(&f.block(0).shape, 0.5), 1e-3); // two waves meet
+    try testing.expectApproxEqAbs(@as(f64, 1), E(&f.block(0).shape, 0.9), 1e-6);
+    // presets by category into the whole curve
+    try f.key(.escape, .{});
+    try pick(&f, C.id_tray);
+    try pick(&f, C.id_cat + 1);
+    try pick(&f, C.id_preset + @as(u8, @intCast(P.curvePresetIndex("Pump").?)));
+    try testing.expectEqual(@as(u8, 3), f.block(0).shape.n);
+    // keep it, name it, put it back over something else
+    const kept = f.block(0).shape;
+    try pick(&f, C.id_save);
+    try testing.expectEqual(@as(usize, 1), f.v.rows.saved.items.len);
+    try pick(&f, C.id_rename);
+    try f.v.inject(.{ .text = .{ .text = "Duck" } });
+    try f.key(.enter, .{});
+    try testing.expectEqualStrings("Duck", f.v.rows.saved.items[0].name.slice());
+    try pick(&f, C.id_src + 3);
+    try testing.expectEqual(P.curves.Source.random, f.block(0).shape.src);
+    try pick(&f, C.id_saved);
+    try testing.expectEqualDeep(kept.points, f.block(0).shape.points);
+}
+
+test "D198 points: box select, segment types, group move, scale, flip, copy to another tool, keys" {
+    var f = try F.init();
+    defer f.deinit();
+    const s = try f.placed(.volume);
+    var sh: P.Shape = .{ .n = 5 };
+    for (0..5) |i| sh.points[i] = .{ .x = @as(f32, @floatFromInt(i)) / 4, .y = if (i % 2 == 0) 0.3 else 0.7 };
+    _ = try f.p.apply(f.gpa, .{ .set_block_shape = .{ .block = s.block, .shape = sh } });
+    try f.frame();
+    try f.click(.{ .part = .block, .lane = s.lane, .block = s.block }, .{}, 1);
+    const body = try f.hit(.{ .part = .block_body, .lane = s.lane, .block = s.block });
+    try f.drag(f.tx(bar) + 20, body.y + 1, f.tx(2 * bar) - 20, body.y + body.h - 2, .{ .shift = true });
+    try testing.expectEqual(@as(u32, 0b01110), rows.cbar.mask(&f.v));
+    try f.key(.digit6, .{});
+    try testing.expectEqual(P.curves.Seg.smooth, f.block(0).shape.points[2].seg);
+    try f.key(.digit5, .{});
+    try testing.expectEqual(P.curves.Seg.hold, f.block(0).shape.points[2].seg);
+    try testing.expectEqual(P.curves.Seg.curve, f.block(0).shape.points[4].seg);
+    // the group moves together
+    const hr = try f.hit(.{ .part = .point, .idx = 2, .lane = s.lane, .block = s.block });
+    const y1 = f.block(0).shape.points[1].y;
+    const y2 = f.block(0).shape.points[2].y;
+    try f.drag(hr.x + 6, hr.y + 6, hr.x + 6, hr.y - 4, .{});
+    try testing.expect(f.block(0).shape.points[2].y > y2);
+    try testing.expectApproxEqAbs(f.block(0).shape.points[2].y - y2, f.block(0).shape.points[1].y - y1, 1e-5);
+    // the box's bottom handle squeezes the values
+    const sc = try f.hit(.{ .part = .scale_b, .lane = s.lane, .block = s.block });
+    const d0 = f.block(0).shape.points[1].y - f.block(0).shape.points[2].y;
+    try f.drag(sc.x + 6, sc.y + 6, sc.x + 6, sc.y - 6, .{});
+    try testing.expect(f.block(0).shape.points[1].y - f.block(0).shape.points[2].y < d0);
+    // ⇧-click takes one out
+    const h2 = try f.hit(.{ .part = .point, .idx = 2, .lane = s.lane, .block = s.block });
+    _ = h2;
+    try f.click(.{ .part = .point, .idx = 2, .lane = s.lane, .block = s.block }, .{ .shift = true }, 1);
+    try testing.expectEqual(@as(u32, 0b01010), rows.cbar.mask(&f.v));
+    // ⌘A, flip, copy; another volume tool at half depth keeps the decibels
+    try f.key(.a, .{ .cmd = true });
+    const a0 = f.block(0).shape.points[0].y;
+    try f.key(.f, .{});
+    try testing.expectApproxEqAbs(1 - a0, f.block(0).shape.points[0].y, 1e-6);
+    try f.key(.c, .{ .cmd = true });
+    const other = (try f.p.apply(f.gpa, .{ .add_shaper_lane = .{ .track = f.track } })).created;
+    _ = try f.p.apply(f.gpa, .{ .set_shape = .{ .target = other, .shape = .{ .depth = 0.8 } } });
+    try f.frame();
+    try f.click(.{ .part = .name, .lane = other }, .{}, 1);
+    try f.key(.v, .{ .cmd = true });
+    const o = f.p.tracks.items[0].lanes.items[1].shape;
+    try testing.expectEqual(@as(u8, 5), o.n);
+    try testing.expectApproxEqAbs(1 - (1 - f.block(0).shape.points[0].y) / 0.8, o.points[0].y, 1e-3);
+    // the bar with the keys: P, right, Enter
+    try f.key(.p, .{});
+    try testing.expectEqual(@as(?u8, 0), f.v.rows.pick);
+    try f.key(.right, .{});
+    try testing.expect(rows.cbar.preview(&f.v, &f.p) != null);
+    try f.key(.enter, .{});
+    try testing.expectEqual(P.curves.Source.lfo, f.p.tracks.items[0].lanes.items[1].shape.src);
+    try f.key(.escape, .{});
+}
+
+test "D198 spline: a tangent handle sets the slope, double-click makes it automatic; the drawing is the sound's curve" {
+    var f = try F.init();
+    defer f.deinit();
+    const s = try f.placed(.volume);
+    var sh: P.Shape = .{ .n = 3 };
+    sh.points[0] = .{ .x = 0, .y = 0.2 };
+    sh.points[1] = .{ .x = 0.5, .y = 0.5, .seg = .smooth };
+    sh.points[2] = .{ .x = 1, .y = 0.8, .seg = .smooth };
+    _ = try f.p.apply(f.gpa, .{ .set_block_shape = .{ .block = s.block, .shape = sh } });
+    try f.frame();
+    try f.click(.{ .part = .block, .lane = s.lane, .block = s.block }, .{}, 1);
+    try f.click(.{ .part = .point, .idx = 1, .lane = s.lane, .block = s.block }, .{}, 1);
+    const t = try f.hit(.{ .part = .tan_r, .idx = 1, .lane = s.lane, .block = s.block });
+    try f.drag(t.x + 6, t.y + 6, t.x + 6, t.y + 46, .{});
+    try testing.expect(f.block(0).shape.points[1].tan < 0);
+    try testing.expect(P.curves.slopeAt(f.block(0).shape.points[0..3], 1) < 0);
+    try f.click(.{ .part = .tan_r, .idx = 1, .lane = s.lane, .block = s.block }, .{}, 2);
+    try testing.expectEqual(P.curves.auto_tan, f.block(0).shape.points[1].tan);
+    const shp = f.block(0).shape;
+    for (0..50) |i| {
+        const u = @as(f32, @floatFromInt(i)) / 50;
+        try testing.expectApproxEqAbs(@as(f32, @floatCast(P.curves.eval(&shp, u))), @import("shaper_ui.zig").eval(&f.v, &shp, u), 1e-6);
+    }
 }

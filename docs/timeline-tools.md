@@ -46,6 +46,44 @@ A block that is dragged over another one cuts it only where it is dropped.
 - `Tab` and `Shift+Tab` step through the points, the arrow keys nudge the selected point or block
   (`Shift`: finer). With nothing selected, up and down open the row above or below.
 
+### The curve bar
+
+Under the open curve is one line of controls for the selected block (or for the tool's one curve,
+when it has no blocks). Point at a control to see its result on the curve; click to keep it.
+
+- **Draw, LFO, Envelope, Random** choose where the curve comes from. An LFO has a wave, shape,
+  phase and rate: `Rate` steps through synced lengths, the `Hz` slider sets any rate. An envelope
+  has attack, decay, sustain and release. Random has steps, glide, and `Again` for another pattern.
+  `Amount` in the header is the depth.
+- `To points`, or moving any point, turns the source into drawn points. `Simplify` goes the other
+  way: the fewest points that keep the curve within 2 %.
+- **Presets** opens thumbnails by category. `Save curve` keeps the current curve under `Mine`, for
+  every project; there it can be renamed and removed.
+- The six small curves set the segment type: line, bend, S, steps, hold, smooth spline. They act
+  on the segments between the selected points, or on all of them when nothing is selected.
+- `Flip` and `Reverse` turn the selection upside down or backwards.
+
+### Several points at once
+
+| Do this | To get this |
+|---|---|
+| `Shift`-drag over the curve | Select points, and that part of the time |
+| `Shift`-click a point, `Cmd+A` | Add or remove one, select all |
+| Drag a selected point, arrow keys | Move them together |
+| Drag a handle of the box, `Option`+arrows | Scale in time or value |
+| `1` to `6`, `F`, `R`, `S` | Segment type, flip, reverse, simplify |
+| `Cmd+C`, `Cmd+V` | Copy the curve to any block or tool |
+| `Delete` | Remove them |
+| `P`, then arrows, `Enter`, `Esc` | Use the curve bar from the keyboard |
+
+With a part selected, a source or preset fills only that part. A source placed there stays
+adjustable, with a `Cycles` slider, while the part stays selected. Pasting between two tools of
+the same kind keeps real values (-6 dB stays -6 dB); another kind of tool gets the same place in
+its own range.
+
+One selected point next to a smooth segment shows slope handles: drag to set the slope,
+double-click for automatic. A curve holds 32 points at most.
+
 ### Over the audio
 
 `O`, or `Over audio` in the header, also draws the open row's curve over the track's audio, with
@@ -72,6 +110,21 @@ Commands: `add_block`, `set_block`, `set_block_shape`, `set_block_on`, `split_bl
 `duplicate_block`, `remove_block`, `loop_blocks`, `blocks_range` (range moves, D151). MCP tools:
 `block_add`, `block_set`, `block_set_shape`, `block_set_on`, `block_split`, `block_duplicate`,
 `block_remove`, `blocks_loop`, `blocks_range`.
+
+### Curves (D198)
+
+`src/core/curves.zig` holds the one evaluator that both the sound and the drawing call, the
+sources, and every edit of several points. A point has a segment type `seg` and a tangent `tan`
+beside `x`, `y` and `bend`. A source keeps its settings in the shape (`src`, `wave`, `sp`) and
+always writes its points too, so playback never needs to know about it.
+
+In shared sessions `seg` and `tan` travel in a separate key; the old point data keeps its layout.
+An older app reads the same points and plays the new types as straight or bent lines. Project
+files write the new fields only when they are used.
+
+MCP: `curve_edit` (move, scale, flip, reverse, segment, simplify, keyframes, preset), and
+`src` / `wave` / `sp` / `seg` / `tan` in every tool that takes a shape. Your own curves are in
+`curves.zon` in the preferences folder.
 
 ### Sound
 

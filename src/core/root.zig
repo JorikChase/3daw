@@ -37,6 +37,7 @@ pub const MidiClip = project.MidiClip;
 pub const Note = project.Note;
 pub const Block = project.Block;
 pub const blocks = project.blocks;
+pub const curves = project.curves;
 pub const TrackKind = project.TrackKind;
 
 test {

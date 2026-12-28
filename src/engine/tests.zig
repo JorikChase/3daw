@@ -856,6 +856,56 @@ test "D192 blocks: a lane, a clip lane, a device and a hosted module; dry outsid
         try testing.expect(!std.mem.eql(f32, dry[0][w[0]..w[1]], rl[w[0]..w[1]]));
 }
 
+test "D198: a block's spline, S curve and LFO sound exactly as drawn, sample by sample; realtime == offline" {
+    const n = 96_000;
+    const qt = core.time.ticks_per_quarter;
+    var s = try blockSong(n);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const dry = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (dry) |c| gpa.free(c);
+    const vol = (try s.p.apply(gpa, .{ .add_shaper_lane = .{ .track = s.track } })).created;
+    var spline: core.project.Shape = .{ .n = 5 };
+    spline.points[0] = .{ .x = 0, .y = 0.3 };
+    spline.points[1] = .{ .x = 0.2, .y = 0.9, .seg = .smooth };
+    spline.points[2] = .{ .x = 0.55, .y = 0.4, .seg = .smooth, .tan = -0.7 };
+    spline.points[3] = .{ .x = 0.8, .y = 0.7, .seg = .s_curve, .bend = 0.5 };
+    spline.points[4] = .{ .x = 1, .y = 0.3, .seg = .smooth };
+    var lfo: core.project.Shape = .{ .src = .lfo };
+    core.curves.bake(&lfo);
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = vol, .start = 0, .length = 2 * qt, .loop = qt, .shape = spline } });
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = vol, .start = 2 * qt, .length = 2 * qt, .loop = qt, .shape = lfo } });
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (off) |c| gpa.free(c);
+    var worst: f64 = 0;
+    for (0..n) |i| {
+        const edge = i % 48_000;
+        if (edge < 480 or edge > 48_000 - 480) continue; // the 5 ms block edges
+        const u = @as(f64, @floatFromInt(i % 24_000)) / 24_000;
+        const y = core.curves.eval(if (i < 48_000) &spline else &lfo, u);
+        worst = @max(worst, @abs(off[0][i] - dry[0][i] * y));
+    }
+    try testing.expect(worst < 1e-5);
+
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 512, 7, 333 };
+    var pos: usize = 0;
+    var k: usize = 0;
+    while (pos < n) : (k += 1) {
+        const m = @min(sizes[k % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+}
+
 test "D192: lanes without blocks sound bit-identical whether or not another lane has some" {
     const n = 96_000;
     const qt = core.time.ticks_per_quarter;

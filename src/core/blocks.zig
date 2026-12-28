@@ -226,6 +226,9 @@ fn flat(s: *const Shape) bool {
 fn takeCurve(dst: *Shape, src: *const Shape) void {
     dst.n = src.n;
     dst.points = src.points;
+    dst.src = src.src;
+    dst.wave = src.wave;
+    dst.sp = src.sp;
 }
 
 fn flatten(s: *Shape) void {
@@ -444,12 +447,14 @@ pub fn apply(p: *Project, gpa: std.mem.Allocator, c: P.Command) P.ApplyError!P.A
             var b: Block = .{ .id = p.next_id, .lane = a.lane, .start = a.start, .length = a.length, .loop = if (a.loop != 0) a.loop else a.length, .offset = a.offset };
             if (o.auto) {
                 b.shape = a.shape orelse .{ .n = 2 };
+                P.curves.settle(&b.shape);
             } else {
                 const s = try p.shapeOf(a.lane);
                 b.shape = Shape.forTarget(s.target);
                 b.shape.p = s.p;
                 if (a.shape) |x| {
                     b.shape = x;
+                    P.curves.settle(&b.shape);
                     b.shape.target = s.target;
                     P.fillModuleDefaults(&b.shape);
                 } else if (count == 0 and s.input == none) {
@@ -503,6 +508,7 @@ pub fn apply(p: *Project, gpa: std.mem.Allocator, c: P.Command) P.ApplyError!P.A
             if (p.shapeOf(b.lane)) |ls| s.target = ls.target else |_| {}
             P.fillModuleDefaults(&s);
             if (!s.valid()) return error.BadValue;
+            P.curves.settle(&s);
             b.shape = s;
             if (a.own) |x| b.own = x;
         },

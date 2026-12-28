@@ -41,48 +41,9 @@ const Tick = core.Tick;
 
 // ---------------------------------------------------------------- curve
 
-/// R7 segment bend: monotonic, exact at (0,0) and (1,1); bend 0 is linear.
-pub inline fn bendCurve(t: f64, bend: f64) f64 {
-    if (@abs(bend) < 1e-6) return t;
-    const k = bend * 6.0;
-    return (@exp(k * t) - 1.0) / (@exp(k) - 1.0);
-}
-
-/// Curve value at x ∈ [0, 1) within one cycle (no phase applied).
-pub fn evalCurve(s: *const Shape, x: f64) f64 {
-    const n: usize = @max(1, @min(s.n, core.project.max_shape_points));
-    const pts = s.points[0..n];
-    if (n == 1) return pts[0].y;
-    var j: usize = 0; // first point with x > position
-    while (j < n and @as(f64, pts[j].x) <= x) j += 1;
-    var xa: f64 = undefined;
-    var ya: f64 = undefined;
-    var xb: f64 = undefined;
-    var yb: f64 = undefined;
-    var bend: f64 = undefined;
-    if (j == 0) {
-        xa = @as(f64, pts[n - 1].x) - 1;
-        ya = pts[n - 1].y;
-        xb = pts[0].x;
-        yb = pts[0].y;
-        bend = pts[0].bend;
-    } else if (j == n) {
-        xa = pts[n - 1].x;
-        ya = pts[n - 1].y;
-        xb = @as(f64, pts[0].x) + 1;
-        yb = pts[0].y;
-        bend = pts[0].bend;
-    } else {
-        xa = pts[j - 1].x;
-        ya = pts[j - 1].y;
-        xb = pts[j].x;
-        yb = pts[j].y;
-        bend = pts[j].bend;
-    }
-    const w = xb - xa;
-    if (!(w > 0)) return yb;
-    return ya + (yb - ya) * bendCurve((x - xa) / w, bend);
-}
+/// D198: the one curve evaluator, shared with the drawing.
+pub const bendCurve = core.project.curves.bendCurve;
+pub const evalCurve = core.project.curves.eval;
 
 /// Shape value (0..1) at `cycle_pos` cycles (any real; 1.0 = one full cycle), phase applied.
 pub fn evalShape(shape: *const Shape, cycle_pos: f64) f32 {
