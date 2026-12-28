@@ -356,6 +356,7 @@ pub fn emitTrackLanes(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proj
     var k: usize = 0;
     for (tr.lanes.items) |*lane| {
         if (lane.clip != core.project.none or lane.host != core.project.none) continue;
+        if (core.blocks.hasAny(tr, lane.id)) continue; // D192: its curves are in its row's blocks
         const active = v.sel_shape != null and v.sel_shape.? == lane.id;
         const s = pendingShape(v, lane.id, lane.shape);
         const kc = moduleColor(t, s.target);
@@ -377,7 +378,7 @@ pub fn emitClipLanes(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Proje
     if (body.h < 8) return;
     const clip = body.intersect(L.lanes);
     for (tr.lanes.items) |*lane| {
-        if (lane.clip != c.id) continue;
+        if (lane.clip != c.id or core.blocks.hasAny(tr, lane.id)) continue;
         const active = v.sel_shape != null and v.sel_shape.? == lane.id;
         const s = pendingShape(v, lane.id, lane.shape);
         const kc = moduleColor(t, s.target);
@@ -658,10 +659,14 @@ pub fn deleteSelectedPoint(v: *View, p: *const core.Project) void {
 /// Cmd+Shift+L: a clip-pinned lane on the selected clip, else a track lane on the selected track.
 pub fn addLaneForSelection(v: *View, p: *const core.Project) void {
     if (v.sel_clip) |cid| if (p.findClip(cid)) |loc| {
+        vw.rows.openNew(v, p);
         v.edit(.{ .add_shaper_lane = .{ .track = p.tracks.items[loc.track].id, .clip = cid } }, 0);
         return;
     };
-    if (v.sel_track) |tid| v.edit(.{ .add_shaper_lane = .{ .track = tid } }, 0);
+    if (v.sel_track) |tid| {
+        vw.rows.openNew(v, p);
+        v.edit(.{ .add_shaper_lane = .{ .track = tid } }, 0);
+    }
 }
 
 // ------------------------------------------------------------------ tree
@@ -673,7 +678,7 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     var b2: [1600]u8 = undefined;
     const F = std.fmt.bufPrint;
     for (tr.lanes.items) |*lane| {
-        if (lane.host != core.project.none) continue; // D62: in the device panel's tree
+        if (lane.host != core.project.none or core.blocks.hasAny(tr, lane.id)) continue; // D62: in the device panel's tree; D192
         const o = origin(v, L, p, lane.id) orelse continue;
         const lid = try F(&pidb, "{s}.lane.{d}", .{ tid, lane.id });
         const s = &lane.shape;

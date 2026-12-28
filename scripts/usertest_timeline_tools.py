@@ -78,6 +78,8 @@ def run(S):
     dev = S.call("device_add", track=lead, kind="shaper")["created"]
     pitch = S.call("shaper_module_add", device=dev, target="pitch")["created"]
     vol = S.call("lane_add", track=lead, target="volume")["created"]
+    S.call("shape_set", target=dev, shape={"target": "volume", "rate": "quarter", "points": [{"x": 0, "y": 0.1}, {"x": 0.5, "y": 1, "bend": 0.4}, {"x": 1, "y": 1}]})
+    S.call("shape_set", target=pitch, shape={"target": "pitch", "rate": "bar_1", "points": [{"x": 0, "y": 0.5}, {"x": 0.6, "y": 0.5}, {"x": 1, "y": 0.9}]})
     S.flush()
     base = f"arrangement.track.{lead}.row"
     n = R.nodes()
@@ -166,7 +168,8 @@ def run(S):
     # ---- many rows, small tracks
     for t in ("time", "pan", "filter_cutoff", "crush"):
         try:
-            S.call("lane_add", track=lead, target=t)
+            ln = S.call("lane_add", track=lead, target=t)["created"]
+            S.call("shape_set", target=ln, shape={"target": t, "rate": "half", "points": [{"x": 0, "y": 0.8}, {"x": 0.5, "y": 0.2, "bend": -0.4}, {"x": 1, "y": 0.8}]})
         except RuntimeError as e:
             S.check("many", f"add_{t}", False, e)
     rows = [k for k, v in R.nodes().items() if v.get("role") == "tool_row" and k.startswith(base)]
@@ -183,6 +186,30 @@ def run(S):
     S.shot("one-line")
     S.call("ui_click", id=f"arrangement.track.{lead}.rows")
     S.call("ui_click", id=f"{base}.{vol}.name")
+
+    # ---- clip tools: two clips, one row; a small track
+    bass, med = ids["Bass"]
+    for c in [k for k in R.nodes() if k.startswith(f"arrangement.track.{bass}.clip.") and k.count(".") == 4]:
+        S.call("clip_trim", clip=int(c.split(".")[4]), start=0, length=3 * BAR, offset=0)
+    c2 = S.call("clip_add", track=bass, media=med, start=4 * BAR, length=3 * BAR, name="Bass 2")["created"]
+    c1 = next(c["id"] for t in S.call("project_get")["tracks"] if t["id"] == bass for c in t["clips"] if c["id"] != c2)
+    l1 = S.call("lane_add", track=bass, clip=c1, target="volume")["created"]
+    l2 = S.call("lane_add", track=bass, clip=c2, target="volume")["created"]
+    for ln, y in ((l1, 0.2), (l2, 0.6)):
+        S.call("shape_set", target=ln, shape={"target": "volume", "rate": "quarter", "points": [{"x": 0, "y": 1}, {"x": 1, "y": y}]})
+    S.call("block_add", lane=l2, start=BAR, length=BAR)
+    n = R.nodes()
+    b2 = [v["bounds"] for k, v in n.items() if v.get("role") == "tool_block" and f".row.{l2}." in k]
+    S.check("clips", "blocks_count_from_the_clip", b2 and abs(b2[0][0] - X(5)) < 1.5, b2)
+    S.check("clips", "one_row_for_both", n[f"arrangement.track.{bass}.row.{l1}"]["bounds"][1] == n[f"arrangement.track.{bass}.row.{l2}"]["bounds"][1], "")
+    S.shot("clip-tools")
+    rz = f"arrangement.track.{bass}.header.resize"
+    if rz in n:
+        q = n[rz]["bounds"]
+        R.drag((q[0] + q[2] / 2, q[1] + q[3] / 2), (q[0] + q[2] / 2, q[1] - 60))
+        S.shot("small-track")
+    else:
+        S.check("clips", "resize_handle", False, [k for k in n if "resize" in k][:5])
 
     # ---- every look
     looks = S.call("ui_theme_list")

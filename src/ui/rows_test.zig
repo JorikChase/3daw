@@ -191,6 +191,11 @@ test "D192 rows: draw a block, move, copy, trim, stretch, split, duplicate, dele
     const n = f.tr().blocks.items.len;
     try f.key(.backspace, .{});
     try testing.expectEqual(n - 1, f.tr().blocks.items.len);
+    // ⇧⌘L adds a tool and opens its row
+    f.v.sel_track = f.track;
+    try f.key(.l, .{ .cmd = true, .shift = true });
+    try testing.expectEqual(f.tr().lanes.items[1].id, f.v.rows.open);
+    try f.click(.{ .part = .name, .lane = lane }, .{}, 1);
     // the whole song again
     try f.click(.{ .part = .whole, .lane = lane }, .{}, 1);
     try testing.expectEqual(@as(usize, 0), f.tr().blocks.items.len);

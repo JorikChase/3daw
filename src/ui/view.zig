@@ -3134,7 +3134,7 @@ pub const View = struct {
         @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
         piano.emitArrangeClips(v, e, L, p, tr, i);
         if (tr.freeze.media != 0) emitFrozen(v, e, L, p, tr, lane);
-        if (!rows.shown(v, tr)) shaper.emitTrackLanes(v, e, L, p, tr, i, row) else rows.emitOver(v, e, L, p, tr, row);
+        if (v.rows.all_hidden) shaper.emitTrackLanes(v, e, L, p, tr, i, row) else if (rows.shown(v, tr)) rows.emitOver(v, e, L, p, tr, row);
         if (L.hdr_right) live_hdr.emitHeaderRight(v, e, L, p, tr, i, row, sel_t) else { // D117
             v.emitHeader(e, L, tr, i, row, sel_t);
             mixer.emitHeader(v, e, L, p, tr, row);
@@ -3316,7 +3316,7 @@ pub const View = struct {
         }
         if (wm) |w| warp_ui.emit(v, e, L, c, w.m[0..w.n], w.tau0, r, body);
         shaper.emitFades(v, e, L, p, c, r, body);
-        if (!rows.shown(v, tr)) shaper.emitClipLanes(v, e, L, p, tr, c, body);
+        if (v.rows.all_hidden) shaper.emitClipLanes(v, e, L, p, tr, c, body);
         takes.emitBadge(v, e, p, c.id, r, lc);
     }
 
@@ -3685,7 +3685,7 @@ pub const View = struct {
         }
         for (p.tracks.items, 0..) |*tr, i| {
             var tb: [64]u8 = undefined;
-            if (!rows.shown(v, tr)) try shaper.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
+            if (v.rows.all_hidden) try shaper.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
             try automation.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
             try rows.writeTrackTree(v, w, &first, filter, L, p, tr, i, try F(&tb, "arrangement.track.{d}", .{tr.id}));
         }

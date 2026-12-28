@@ -13,8 +13,8 @@ nothing in between.
   them. That is the order the sound passes through them.
 - Click a ribbon or its name to open it. One row is open at a time.
 - The `v` on the first ribbon folds a track's rows into one line; click that line to unfold.
-- `Shift+O` hides or shows the rows of every track. While they are hidden, the shaper lanes are
-  drawn over the track as they were before D192.
+- `Shift+O` hides or shows the rows of every track. While they are hidden, tools without
+  blocks are drawn over the track as they were before D192.
 
 ### Blocks
 
@@ -77,8 +77,9 @@ Commands: `add_block`, `set_block`, `set_block_shape`, `set_block_on`, `split_bl
 
 `src/dsp/placed.zig` finds the block for each sample and fades 5 ms inside each block edge, so an
 edge does not click. Blocks that touch join without a fade to rest. Tests in
-`src/engine/tests.zig` compare renders at different block sizes, and compare a project without
-blocks against the output from before.
+`src/engine/tests.zig` compare realtime with offline and check that the audio outside blocks is
+untouched. `scripts/usertest_timeline_compat.py` makes a project with every module in an older
+build and checks that the new build renders it sample for sample the same.
 
 ### Interface
 

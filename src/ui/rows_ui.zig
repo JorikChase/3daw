@@ -66,6 +66,8 @@ pub const State = struct {
     draft_copy: bool = false,
     /// Select the block with the smallest id above this one once it exists.
     want: ?Id = null,
+    /// Open the row of the lane with the smallest id above this one once it exists.
+    want_lane: ?Id = null,
     clip: ?Block = null,
     typing: bool = false,
     buf: [16]u8 = undefined,
@@ -82,6 +84,7 @@ pub const State = struct {
         s.pt = null;
         s.draft = null;
         s.want = null;
+        s.want_lane = null;
         s.clip = null;
         s.focus = false;
         s.typing = false;
@@ -215,6 +218,14 @@ pub fn sync(v: *View, p: *const core.Project) void {
             s.pt = null;
         }
         s.want = null;
+    }
+    if (s.want_lane) |top| {
+        var best: Id = std.math.maxInt(Id);
+        for (p.tracks.items) |*t| for (t.lanes.items) |*l| if (l.id > top and l.id < best) {
+            best = l.id;
+        };
+        if (best != std.math.maxInt(Id) and !s.all_hidden) openLane(v, p, best);
+        s.want_lane = null;
     }
     if (s.open != none and laneView(p, s.open) == null) s.open = none;
     if (s.sel != none and core.blocks.get(p, s.sel) == null) {
@@ -477,7 +488,7 @@ fn rowName(p: *const core.Project, tr: *const core.Track, r: Row, buf: []u8) []c
         .clip => std.fmt.bufPrint(buf, "{s} (clips)", .{nm}),
         .track => std.fmt.bufPrint(buf, "{s}", .{nm}),
         .device, .module => blk: {
-            // more than one shaper on the track: say which
+            // in the rack, not on the timeline; more than one shaper on the track: say which
             var n: usize = 0;
             var at: usize = 0;
             const host = if (r.src == .device) r.lane else tr.lanes.items[(p.findLane(r.lane) orelse return nm).lane].host;
@@ -485,7 +496,7 @@ fn rowName(p: *const core.Project, tr: *const core.Track, r: Row, buf: []u8) []c
                 n += 1;
                 if (d.id == host) at = n;
             };
-            break :blk if (n > 1) std.fmt.bufPrint(buf, "{s} · Shaper {d}", .{ nm, at }) else std.fmt.bufPrint(buf, "{s}", .{nm});
+            break :blk if (n > 1) std.fmt.bufPrint(buf, "{s} · Shaper {d}", .{ nm, at }) else std.fmt.bufPrint(buf, "{s} · Shaper", .{nm});
         },
     }) catch nm;
 }
@@ -558,7 +569,8 @@ fn emitRow(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *c
     // ---- header
     const H = head(L, rr);
     const hr = Rect{ .x = L.headers.x, .y = rr.y, .w = L.headers.w - 1, .h = rr.h - 1 / v.scale };
-    const hbg = if (open) t.surface_hover else t.surface_raised;
+    // a tint of the tool, not the hover colour: flat looks draw their buttons in that
+    const hbg = if (open) tk.mix(t.surface_raised, kc, 0.1) else t.surface_raised;
     const hc = hr.intersect(L.headers);
     e.rect(hr, hbg, 0, L.headers);
     e.rect(.{ .x = hr.x, .y = rr.y, .w = 4, .h = hr.h }, if (lv.on) kc else t.text_dim, 0, L.headers);
@@ -810,7 +822,8 @@ fn emitHead(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, tr: *
     N.node(v, .amount, lv.id, H.amount, hc);
     N.btn(v, e, .over, lv.id, H.over, "Over audio", v.rows.over, true, kc, hc);
     // what the top and the bottom of the curve mean
-    if (cur orelse ro.cur) |c| {
+    {
+        const c = cur orelse ro.cur orelse loopCur(v, p, lv);
         var b1: [32]u8 = undefined;
         var b2: [32]u8 = undefined;
         var b3: [80]u8 = undefined;
@@ -876,7 +889,16 @@ fn select(v: *View, lane: Id, block: Id) void {
     v.rows.focus = true;
 }
 
-/// Open a lane's row (⌘K, the device panel, a new tool).
+/// The lane about to be added opens its row.
+pub fn openNew(v: *View, p: *const core.Project) void {
+    var top: Id = 0;
+    for (p.tracks.items) |*t| for (t.lanes.items) |*l| {
+        top = @max(top, l.id);
+    };
+    v.rows.want_lane = top;
+}
+
+/// Open a lane's row.
 pub fn openLane(v: *View, p: *const core.Project, lane: Id) void {
     const lv = laneView(p, lane) orelse return;
     v.rows.all_hidden = false;
@@ -1517,9 +1539,9 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
                 try put(w, first, filter, .{ .id = try F(&idb, "{s}.on", .{rid}), .parent = rid, .role = "toggle", .name = "Tool on", .rect = H.on, .visible = live.fullVis(H.on, hcl), .extra = if (lv.on) ",\"checked\":true" else ",\"checked\":false", .actions = "[\"click\"]" });
                 if (open) {
                     const parts = [_]struct { Part, []const u8, Rect, []const u8 }{
-                        .{ .value, "Value (click to type)", H.value, "textfield" }, .{ .add, "Add a block", H.add, "button" },     .{ .split, "Split the block", H.split, "button" },
-                        .{ .copy, "Copy the block after itself", H.copy, "button" }, .{ .loop, "Loop length", H.loop, "button" }, .{ .whole, "Repeat through the whole song", H.whole, "button" },
-                        .{ .amount, "Amount", H.amount, "slider" },                 .{ .over, "Show over the audio (O)", H.over, "toggle" },
+                        .{ .value, "Value (click to type)", H.value, "textfield" },  .{ .add, "Add a block", H.add, "button" },               .{ .split, "Split the block", H.split, "button" },
+                        .{ .copy, "Copy the block after itself", H.copy, "button" }, .{ .loop, "Loop length", H.loop, "button" },             .{ .whole, "Repeat through the whole song", H.whole, "button" },
+                        .{ .amount, "Amount", H.amount, "slider" },                  .{ .over, "Show over the audio (O)", H.over, "toggle" },
                     };
                     for (parts) |q| {
                         const n = v.findNode(.{ .row = .{ .part = q[0], .lane = lv.id } });

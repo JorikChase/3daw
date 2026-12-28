@@ -106,7 +106,7 @@ fn clampY(v: f64) f32 {
 pub fn length(t: core.Tick, beats_per_bar: u8, buf: []u8) []const u8 {
     const names = [_]struct { f64, []const u8 }{
         .{ 0.0625, "1/64" }, .{ 0.125, "1/32" }, .{ 1.0 / 6.0, "1/16T" }, .{ 0.25, "1/16" }, .{ 1.0 / 3.0, "1/8T" }, .{ 0.375, "1/16." },
-        .{ 0.5, "1/8" },     .{ 0.75, "1/8." },  .{ 1, "1/4" },           .{ 1.5, "1/4." }, .{ 2, "1/2" },
+        .{ 0.5, "1/8" },     .{ 0.75, "1/8." },  .{ 1, "1/4" },           .{ 1.5, "1/4." },  .{ 2, "1/2" },
     };
     const q = @as(f64, @floatFromInt(t)) / tpq;
     const bar: f64 = @floatFromInt(@max(1, beats_per_bar));
