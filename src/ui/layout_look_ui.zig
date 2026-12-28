@@ -613,6 +613,7 @@ pub const swatches = [sm.themes.len]Swatch{
     .{ .bg = 0xff2b1214, .inset = 0xff220d0f, .panel = 0xff3d1b1e, .raised = 0xff58282c, .header = 0xff502226, .accent = 0xff2ecfff, .text = 0xfffff2f4, .dim = 0xffdca5ab, .c0 = 0xff6e3dff, .c1 = 0xffa8e62e, .c2 = 0xff3af0b6 }, // arcade [19]
     .{ .bg = 0xffdce8ef, .inset = 0xffd0dfe8, .panel = 0xffeef6fa, .raised = 0xffffffff, .header = 0xffddeaf1, .accent = 0xff0c41c2, .text = 0xff20262b, .dim = 0xff54606a, .c0 = 0xff224fd2, .c1 = 0xffc45f3a, .c2 = 0xff5b18c2 }, // warm-paper [20]
     .{ .bg = 0xff1c1a11, .inset = 0xff14130c, .panel = 0xff262318, .raised = 0xff363222, .header = 0xff2d2a1d, .accent = 0xff4bb0e3, .text = 0xffeaeee3, .dim = 0xffa6ac96, .c0 = 0xff8ecf3f, .c1 = 0xff7a56e0, .c2 = 0xff56d39f }, // nocturne [21]
+    .{ .bg = 0xff0f0608, .inset = 0xff0a0405, .panel = 0xff1d0f12, .raised = 0xff331c21, .header = 0xff261317, .accent = 0xffffa2b9, .text = 0xfffff1f4, .dim = 0xffc09aa2, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // vantage [22]
 };
 
 // ------------------------------------------------------------------ drawing helpers

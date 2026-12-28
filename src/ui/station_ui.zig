@@ -18,6 +18,7 @@ const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
 const prim = @import("prim.zig");
+pub const hud = @import("station_hud.zig");
 const vw = @import("view.zig");
 const values = @import("values_ui.zig");
 const states = @import("states_ui.zig");
@@ -126,6 +127,7 @@ pub const State = struct {
     add_to: u8 = 2,
     /// LFOs shown in the patch view although nothing is cabled to them yet (bit per LFO).
     shown: u16 = 0,
+    hud: hud.State = .{},
 
     pub fn designIn(s: *const State, host: u8) lay.Design {
         return if (host == 0) s.arr.designOf() else s.rack_design;
@@ -176,6 +178,10 @@ pub const Ctx = struct {
     pub fn st(c: *const Ctx) *State {
         return &c.v.station;
     }
+    /// A filled surface in the look's shape.
+    pub fn box(c: *const Ctx, r: Rect, col: tk.Rgba, radius: f32, what: hud.Surface) void {
+        hud.box(c.e, c.t, r, col, radius, what, c.clip);
+    }
     pub fn hit(c: *const Ctx, h: Hit, i: usize, r: Rect) void {
         const k = code(h, i);
         c.v.node(.{ .station = .{ .dev = c.dev, .code = k } }, r, c.clip);
@@ -204,7 +210,7 @@ pub const Ctx = struct {
     /// A button; `on` fills it with the accent.
     pub fn chip(c: *const Ctx, r: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
         const bg = if (on) c.acc else c.t.surface_raised;
-        c.e.rect(r, bg, c.t.radius_sm, c.clip);
+        c.box(r, bg, c.t.radius_sm, .chip);
         c.centered(s, r.inset(2), r.y + r.h / 2 + 3.5, if (on) onColor(c.t, c.acc) else c.ink);
         c.hit(h, i, r);
     }
@@ -304,7 +310,10 @@ pub fn knob(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     const lo = S.specs[i].min;
     const zero: f32 = if (lo < 0 and S.specs[i].max > 0 and S.specs[i].scale != .log) F.toNorm(S.specs[i], 0) else if (bipolarUnit(c.p, i)) 0.5 else 0;
     c.centered(name, r, r.y + 9, c.dim);
-    prim.arc(e, cx, cy, d / 2, a0, a0 + span, if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset, .{ .thickness = th }, c.clip);
+    // a HUD look: the scale in 20 steps, the value solid over it
+    const scale: prim.ArcStyle = if (hud.on(c.t)) .{ .thickness = th, .tick_step = span / 20, .tick_w = 1.5 } else .{ .thickness = th };
+    const track = if (hud.on(c.t)) c.t.text_dim else if (c.t.control_well != 0) c.t.control_well else c.t.surface_inset;
+    prim.arc(e, cx, cy, d / 2, a0, a0 + span, track, scale, c.clip);
     prim.arc(e, cx, cy, d / 2, a0 + span * @min(u, zero), a0 + span * @max(u, zero), c.acc, .{ .thickness = th }, c.clip);
     const fr = d / 2 - th - 2;
     e.rect(.{ .x = cx - fr, .y = cy - fr, .w = 2 * fr, .h = 2 * fr }, c.t.surface_hover, fr, c.clip);
@@ -350,7 +359,7 @@ fn modDot(c: *const Ctx, r: Rect, i: usize, has: bool, armed: bool) void {
 pub fn pick(c: *const Ctx, r: Rect, i: usize, name: []const u8) void {
     var b: [48]u8 = undefined;
     const open = c.st().pop == .choice and c.st().pop.choice == i;
-    c.e.rect(r, if (open) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, c.clip);
+    c.box(r, if (open) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, .chip);
     const s = S.text(c.p, i, c.p[i], &b);
     const lw = if (name.len > 0 and r.w > 118) c.e.measure(.micro, name) + 6 else 0;
     if (lw > 0) c.label(name, r.x + 6, r.y + r.h / 2 + 3.5, lw, c.dim);
@@ -427,17 +436,36 @@ pub const List = struct {
 
 /// Background, title and expand chip; returns the inside.
 fn frame(c: *const Ctx, r: Rect, sec: Section) Rect {
-    c.e.rect(r, c.t.surface_panel, 5, c.clip);
+    c.box(r, c.t.surface_panel, 5, .panel);
+    hud.edge(c.e, c.t, r, c.clip);
+    hud.rule(c.e, c.t, r, r.y + 19, doing(c, sec), if (sec == .out) c.acc else c.mod, c.clip);
+    hud.focus(c.v, c.e, c.t, c.host, 1 + @as(u32, @intFromEnum(sec)), r, c.clip);
     const big = c.st().big == sec;
     const name = section_names[@intFromEnum(sec)];
     c.e.text(.xs_medium, name, r.x + 8, r.y + 14, c.ink, c.clip.intersect(r));
     if (c.host == 0 and !big and sec != .macro and c.st().arr.designOf() == .page and c.full.w >= 710) c.hit(.grab, @intFromEnum(sec), .{ .x = r.x + 2, .y = r.y + 1, .w = c.e.measure(.xs_medium, name) + 10, .h = 18 });
     const b: Rect = .{ .x = r.x + r.w - 20, .y = r.y + 3, .w = 16, .h = 15 };
-    c.e.rect(b, c.t.surface_raised, c.t.radius_sm, c.clip);
+    c.box(b, c.t.surface_raised, c.t.radius_sm, .chip);
     // corners out = take the panel, a bar = back
     if (big) c.e.rect(.{ .x = b.x + 4, .y = b.y + 7, .w = 8, .h = 1.5 }, c.ink, 0, c.clip) else prim.brackets(c.e, b.inset(4), 3, 1.2, c.ink, c.clip);
     c.hit(.big, @intFromEnum(sec), b);
     return .{ .x = r.x + 8, .y = r.y + 21, .w = r.w - 16, .h = r.h - 26 };
+}
+/// How far the section is moving right now, 0..1, where that can be measured.
+fn doing(c: *const Ctx, sec: Section) ?f32 {
+    const s = c.st();
+    if (!s.live) return null;
+    const x = &s.srcs[s.scene];
+    return switch (sec) {
+        .env => @abs(x[if (s.env == 0) S.src_amp else S.src_filter]),
+        .lfo => @abs(x[S.src_lfo1 + @as(usize, s.lfo)]),
+        .out => blk: {
+            var m: f32 = 0;
+            for (s.scope) |y| m = @max(m, @abs(y));
+            break :blk m;
+        },
+        else => null,
+    };
 }
 fn titleW(c: *const Ctx, sec: Section) f32 {
     return c.e.measure(.xs_medium, section_names[@intFromEnum(sec)]) + 16;
@@ -466,7 +494,8 @@ fn split(r: Rect, big: bool, n: usize, extra: f32) [2]Rect {
     return .{ .{ .x = r.x, .y = r.y, .w = r.w, .h = h }, .{ .x = r.x, .y = r.y + h + 6, .w = r.w, .h = r.h - h - 6 } };
 }
 pub fn well(c: *const Ctx, r: Rect) void {
-    c.e.rect(r, c.t.surface_inset, 4, c.clip);
+    c.box(r, c.t.surface_inset, 4, .well);
+    if (hud.on(c.t)) prim.brackets(c.e, r, 6, 1, c.t.look.device_rim, c.clip);
 }
 fn picks(c: *const Ctx, r: *Rect, list: []const u16) void {
     if (list.len == 0) return;
@@ -599,7 +628,7 @@ fn effects(c: *const Ctx, r: Rect, in: Rect, big: bool) void {
         const cr: Rect = .{ .x = gx + lab + w * @as(f32, @floatFromInt(k % 4)), .y = ch.y, .w = w - 2, .h = 15 };
         const on = c.p[S.fxType(S.fx_order[k])] != 0;
         const sel = s.slot == k;
-        c.e.rect(cr, if (on) tk.mix(c.t.surface_raised, c.acc, 0.55) else c.t.surface_raised, c.t.radius_sm, c.clip);
+        c.box(cr, if (on) tk.mix(c.t.surface_raised, c.acc, 0.55) else c.t.surface_raised, c.t.radius_sm, .chip);
         if (sel) c.e.rect(.{ .x = cr.x, .y = cr.y + cr.h - 2, .w = cr.w, .h = 2 }, c.ink, 0, c.clip);
         c.hit(.slot, k, cr);
     }
@@ -644,7 +673,7 @@ fn matrix(c: *const Ctx, r: Rect) void {
         const cr: Rect = .{ .x = r.x + w * @as(f32, @floatFromInt(n / rows)), .y = r.y + row * @as(f32, @floatFromInt(n % rows)), .w = w - 8, .h = row - 2 };
         n += 1;
         const sel = c.st().src == q.src_i;
-        c.e.rect(cr, if (sel) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, c.clip);
+        c.box(cr, if (sel) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, .chip);
         var b: [96]u8 = undefined;
         const nw = @min(78, cr.w * 0.27);
         c.label(q.src.name, cr.x + 5, cr.y + 11.5, nw - 4, c.mod);
@@ -1013,7 +1042,7 @@ pub fn sourceStrip(c: *const Ctx, r: Rect) void {
         if (x + w > r.x + r.w) break;
         const q: Rect = .{ .x = x, .y = r.y, .w = w, .h = r.h };
         const on = s.src == src;
-        c.e.rect(q, if (on) c.mod else c.t.surface_raised, r.h / 2, c.clip);
+        c.box(q, if (on) c.mod else c.t.surface_raised, r.h / 2, .chip);
         c.centered(name, q, r.y + r.h / 2 + 3.5, if (on) onColor(c.t, c.mod) else c.ink);
         // its value now, as a line under the name
         const val = s.srcs[s.scene][S.sources[src].id];
@@ -1046,7 +1075,7 @@ fn arrName(s: *const State) []const u8 {
 
 pub fn topBar(c: *const Ctx, r: Rect) void {
     const s = c.st();
-    c.e.rect(r, c.t.surface_panel, 5, c.clip);
+    c.box(r, c.t.surface_panel, 5, .panel);
     const y = r.y + (r.h - 18) / 2;
     var x = r.x + 6;
     c.chip(.{ .x = x, .y = y, .w = 18, .h = 18 }, "", false, .preset_prev, 0);
@@ -1054,7 +1083,7 @@ pub fn topBar(c: *const Ctx, r: Rect) void {
     x += 20;
     const now = presetNow(c.p);
     const nr: Rect = .{ .x = x, .y = y, .w = 168, .h = 18 };
-    c.e.rect(nr, if (s.pop == .presets) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, c.clip);
+    c.box(nr, if (s.pop == .presets) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, .chip);
     const nm = if (now) |i| S.presets.all[i].name else if (std.mem.eql(f32, c.p[0..S.n], S.defaults()[0..S.n])) "Start sound" else "Edited sound";
     c.label(nm, nr.x + 7, y + 12.5, 100, c.ink);
     if (now) |i| c.label(S.presets.all[i].cat.label(), nr.x + 110, y + 12.5, 44, c.dim) else c.label("Presets", nr.x + 110, y + 12.5, 44, c.dim);
@@ -1081,7 +1110,7 @@ pub fn topBar(c: *const Ctx, r: Rect) void {
         }
         if (c.host == 0 and x + 132 < vr.x - 10) {
             const ar: Rect = .{ .x = x + 6, .y = y, .w = 124, .h = 18 };
-            c.e.rect(ar, if (s.pop == .arrs) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, c.clip);
+            c.box(ar, if (s.pop == .arrs) c.t.surface_hover else c.t.surface_raised, c.t.radius_sm, .chip);
             c.label(arrName(s), ar.x + 7, y + 12.5, ar.w - 24, c.ink);
             arrow(c, ar.x + ar.w - 9, y + 9, .down, c.dim);
             c.hit(.arrs, 0, ar);
@@ -1157,6 +1186,8 @@ fn panel(v: *View, e: *draw.Emitter, f: Found, r: Rect, clip: Rect, host: u8) vo
         q.h -= 40;
     }
     s.full_at[host] = q;
+    const shows = std.hash.Wyhash.hash(1, &.{ @intFromEnum(s.designIn(host)), s.scene, @truncate(presetNow(c.p) orelse 255), @intFromBool(presetNow(c.p) != null) });
+    defer hud.sweep(v, e, t, host, @as(u32, @truncate(shows)) | 1, q, clip);
     const wide = q.w >= 700 and q.h >= 380;
     if (s.big == null or !wide) switch (s.designIn(host)) {
         .page => {},
@@ -1291,7 +1322,7 @@ pub fn popover(c: *const Ctx) void {
                 if (hidden(c.p, i, k)) continue;
                 const q: Rect = .{ .x = box.x + 4 + cw * @as(f32, @floatFromInt(at / rows)), .y = box.y + 4 + rh * @as(f32, @floatFromInt(at % rows)), .w = cw - 2, .h = rh - 1 };
                 at += 1;
-                if (k == cur) c.e.rect(q, c.acc, 3, c.clip);
+                if (k == cur) c.box(q, c.acc, 3, .chip);
                 c.label(x, q.x + 7, q.y + 11.5, q.w - 9, if (k == cur) onColor(c.t, c.acc) else c.ink);
                 c.hit(.choose, k, q);
             }
@@ -1306,7 +1337,7 @@ pub fn popover(c: *const Ctx) void {
             const ch = @min(rh, (box.h - 8) / @as(f32, @floatFromInt(cats.len)));
             for (cats, 0..) |k, i| {
                 const q: Rect = .{ .x = box.x + 4, .y = box.y + 4 + ch * @as(f32, @floatFromInt(i)), .w = 74, .h = ch - 1 };
-                if (s.cat == i) c.e.rect(q, c.acc, 3, c.clip);
+                if (s.cat == i) c.box(q, c.acc, 3, .chip);
                 c.label(k.label(), q.x + 7, q.y + ch / 2 + 3, q.w - 8, if (s.cat == i) onColor(c.t, c.acc) else c.ink);
                 c.hit(.preset_cat, i, q);
             }
@@ -1318,7 +1349,7 @@ pub fn popover(c: *const Ctx) void {
                 if (@intFromEnum(pr.cat) != s.cat) continue;
                 const q: Rect = .{ .x = box.x + 86 + cw * @as(f32, @floatFromInt(at / rows)), .y = box.y + 4 + rh * @as(f32, @floatFromInt(at % rows)), .w = cw - 4, .h = rh - 1 };
                 at += 1;
-                c.e.rect(q, if (now == i) c.acc else c.t.surface_hover, 3, c.clip);
+                c.box(q, if (now == i) c.acc else c.t.surface_hover, 3, .chip);
                 c.label(pr.name, q.x + 7, q.y + 12, q.w - 9, if (now == i) onColor(c.t, c.acc) else c.ink);
                 c.hit(.preset_row, i, q);
             }
@@ -1355,7 +1386,7 @@ fn arrList(c: *const Ctx) void {
     c.label("Keeps the design, sizes and places. Not the sound.", box.x + 11, box.y + box.h - 7, w - 16, c.dim);
 }
 pub fn listRow(c: *const Ctx, q: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
-    if (on) c.e.rect(q, c.acc, 3, c.clip);
+    if (on) c.box(q, c.acc, 3, .chip);
     c.label(s, q.x + 7, q.y + q.h / 2 + 3.5, q.w - 9, if (on) onColor(c.t, c.acc) else c.ink);
     c.hit(h, i, q);
 }
@@ -1369,8 +1400,8 @@ pub fn place(c: *const Ctx, w: f32, h: f32) Rect {
 }
 pub fn sheet(c: *const Ctx, r: Rect) void {
     prim.shape(c.e, r, c.t.overlay_shadow, .{ .glow = 10, .material = .shadow }, c.clip);
-    c.e.rect(r.inset(-1), c.t.line_grid_bar, 6, c.clip);
-    c.e.rect(r, c.t.surface_raised, 5, c.clip);
+    c.box(r.inset(-1), if (hud.on(c.t)) c.t.overlay_border else c.t.line_grid_bar, 6, .over);
+    c.box(r, c.t.surface_raised, 5, .over);
 }
 fn curChoice(p: *const Params, i: usize) usize {
     if (S.dynOf(p, i)) |d| return @intFromFloat(@round(p[i] * (d.max - d.min)));

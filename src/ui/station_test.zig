@@ -402,3 +402,74 @@ test "station panel: text on filled buttons reaches 4.5:1 on any colour" {
         }
     }
 }
+
+fn vantage() ?@import("tokens.zig").Tokens {
+    var x = @import("theme.zig").Store.init(testing.allocator, "design/tokens.json", "design/themes");
+    defer x.deinit();
+    return x.load("vantage") catch null; // away from the repo root: nothing to check
+}
+
+test "station HUD look: same targets in the same places as in every other look, except the cables' beads" {
+    const tok = vantage() orelse return error.SkipZigTest;
+    for ([_][2]f32{ .{ 1700, 1000 }, .{ 900, 560 } }) |wh| {
+        var f = try F.init(testing.allocator, wh[0], wh[1]);
+        defer f.deinit();
+        const plain = f.v.tok;
+        const l = f.p.findDevice(f.dev_id).?;
+        S.presets.all[7].params(&f.p.tracks.items[l.track].devices.items[l.device].fx);
+        for (std.enums.values(st.lay.Design)) |d| {
+            f.v.station.arr.design = @intFromEnum(d);
+            f.v.station.rack_design = d;
+            f.v.setTokens(plain);
+            try f.frame();
+            try f.frame();
+            const n = f.v.station.n_rec[0];
+            const was = f.v.station.rec[0];
+            f.v.setTokens(tok);
+            try testing.expect(st.hud.on(&f.v.tok));
+            try f.frame();
+            try f.frame();
+            try testing.expectEqual(n, f.v.station.n_rec[0]);
+            for (was[0..n], f.v.station.rec[0][0..n]) |a, b| {
+                try testing.expectEqual(a.code, b.code);
+                if (!a.param and st.hitOf(a.code) == .wire) continue;
+                try testing.expectEqual(a.r, b.r);
+            }
+        }
+    }
+}
+
+test "station HUD look: motion is short, ends, and is off when the user or the system says so" {
+    const tok = vantage() orelse return error.SkipZigTest;
+    var f = try F.init(testing.allocator, 1700, 1000);
+    defer f.deinit();
+    f.v.setTokens(tok);
+    var now: u64 = 1_000_000_000;
+    f.v.anim.tick(now);
+    try f.frame();
+    const h = struct {
+        /// Instances drawn `ms` after changing the scene.
+        fn after(q: *F, t: *u64, ms: u64) !usize {
+            q.v.station.scene ^= 1;
+            try q.frame();
+            t.* += ms * 1_000_000;
+            q.v.anim.tick(t.*);
+            try q.frame();
+            return q.v.drawList().len;
+        }
+    };
+    for ([_]?@import("anim.zig").Motion{ .on, .calm, .off, null }) |m| {
+        f.v.anim.user = m;
+        f.v.anim.os_reduce = m == null;
+        for (0..4) |_| _ = try h.after(&f, &now, 90); // the clock's steps are at most 100 ms
+        const moving = try h.after(&f, &now, 60);
+        for (0..5) |_| {
+            now += 90_000_000;
+            f.v.anim.tick(now);
+            try f.frame();
+        }
+        const rest = f.v.drawList().len;
+        // one passing line in each of the two places on screen (rack and area)
+        try testing.expectEqual(@as(usize, if (m == .on or m == .calm) 2 else 0), moving - rest);
+    }
+}

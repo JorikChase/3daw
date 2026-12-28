@@ -55,7 +55,7 @@ fn consoleTokens(gpa: std.mem.Allocator) !tk.Tokens {
 }
 
 /// The R14 instrument looks that ship as files (null when the test runs away from the repo).
-const skinned_looks = [_][]const u8{ "console", "terminal", "field", "minimal" };
+const skinned_looks = [_][]const u8{ "console", "terminal", "field", "minimal", "vantage" };
 
 fn shippedTokens(gpa: std.mem.Allocator, id: []const u8) !?tk.Tokens {
     if (std.mem.eql(u8, id, "console")) return try consoleTokens(gpa);
