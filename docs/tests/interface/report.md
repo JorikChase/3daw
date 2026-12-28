@@ -125,6 +125,7 @@ Also looked at by eye in Classic, Studio Light and Vantage HUD.
 | The Export dialog was hard to read over bright clips | the same 85 % fill as the menus |
 | Small window: Production left the timeline 110 pt | the step sequencer gives way; the timeline has 277 pt |
 | The large device editor kept showing a device of another track | it follows the selected track |
+| The Missing plug-ins dialog said "Their clips play silence" when no audio was missing | that sentence shows only for missing audio files |
 | Tooltips cut short names ("Bas…") | whole names |
 
 ## Choices I made

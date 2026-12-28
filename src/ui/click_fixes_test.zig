@@ -465,3 +465,12 @@ test "the keys come back to the timeline: after a preset switch, and with Esc in
     try f.frame();
     try testing.expect(f.v.layout().arr.h >= 100);
 }
+
+test "Missing plug-ins: the note speaks of silent clips only when audio files are missing" {
+    const note = @import("missing_ui.zig").note;
+    var buf: [192]u8 = undefined;
+    try testing.expectEqualStrings("1 plug-in is not installed: it passes audio through and keeps its settings.", note(&buf, 0, 1));
+    try testing.expectEqualStrings("3 plug-ins are not installed: they pass audio through and keep their settings.", note(&buf, 0, 3));
+    try testing.expectEqualStrings("Their clips play silence until found. 12 plug-ins are not installed: they pass audio through and keep their settings.", note(&buf, 2, 12));
+    try testing.expectEqualStrings("Their clips play silence until found. Found files are copied into the project.", note(&buf, 2, 0));
+}

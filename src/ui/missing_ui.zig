@@ -76,8 +76,18 @@ fn btn(v: *View, id: []const u8, op: Op, media: core.MediaId, label: []const u8,
 
 const row_h = 40;
 
+/// The line under the title: clips play silence only when audio files are missing.
+pub fn note(buf: []u8, files: usize, plugins: usize) []const u8 {
+    const clips = "Their clips play silence until found.";
+    if (plugins == 0) return clips ++ " Found files are copied into the project.";
+    const lead = if (files > 0) clips ++ " " else "";
+    if (plugins == 1) return std.fmt.bufPrint(buf, "{s}1 plug-in is not installed: it passes audio through and keeps its settings.", .{lead}) catch clips;
+    return std.fmt.bufPrint(buf, "{s}{d} plug-ins are not installed: they pass audio through and keep their settings.", .{ lead, plugins }) catch clips;
+}
+
 pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     if (v.dialog != .missing) return;
+    var buf: [192]u8 = undefined;
     const mv = &v.missing;
     const t = &v.tok;
     const k = &v.lk;
@@ -117,7 +127,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
         }
         {
             k.box(.{ .w = .grow, .h = .fixed, .hv = 16, .cross = .center });
-            k.text(if (mv.plugins > 0) k.fmt("Their clips play silence until found. {d} plug-in(s) not installed: they pass audio through and keep their settings.", .{mv.plugins}) else "Their clips play silence until found. Found files are copied into the project.", .{ .face = .micro, .color = t.text_secondary });
+            k.text(k.fmt("{s}", .{note(&buf, mv.total, mv.plugins)}), .{ .face = .micro, .color = t.text_secondary });
             k.end();
         }
         for (mv.rows[0..mv.n]) |*r| {
