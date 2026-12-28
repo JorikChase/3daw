@@ -862,3 +862,32 @@ test "D192 rows: opening a row low in the arrangement scrolls just enough to sho
     try f.frame();
     try fits(&f);
 }
+
+test "D192 rows: a block's last point is reported at the block's end, not at its start" {
+    var f = try F.init();
+    defer f.deinit();
+    const gpa = f.gpa;
+    const tr = &f.p.tracks.items[1];
+    const lane = tr.lanes.items[0].id;
+    const b = (try f.p.apply(gpa, .{ .add_block = .{ .lane = lane, .start = 8 * tpq, .length = 8 * tpq } })).created;
+    try f.frame();
+    rows.openLane(&f.v, &f.p, lane);
+    try f.frame();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try f.v.writeTree(&out.writer, &f.p, .{});
+    const n = f.p.tracks.items[1].lanes.items[0].blocks.items[0].shape.n;
+    var idb: [120]u8 = undefined;
+    var last: f32 = 0;
+    for ([_]u8{ 0, n - 1 }, [_]core.Tick{ 8 * tpq, 16 * tpq }) |i, t| {
+        const id = try std.fmt.bufPrint(&idb, "\"arrangement.track.{d}.row.{d}.block.{d}.point.{d}\"", .{ f.p.tracks.items[1].id, lane, b, i });
+        const at = std.mem.indexOf(u8, out.written(), id) orelse return error.NoPoint;
+        const key = "\"bounds\":[";
+        const s0 = std.mem.indexOfPos(u8, out.written(), at, key).? + key.len;
+        const s1 = std.mem.indexOfScalarPos(u8, out.written(), s0, ',').?;
+        const x = try std.fmt.parseFloat(f32, out.written()[s0..s1]);
+        try testing.expectApproxEqAbs(f.tx(t) - 4, x, 1.5);
+        try testing.expect(x > last);
+        last = x;
+    }
+}

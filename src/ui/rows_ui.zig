@@ -1089,11 +1089,18 @@ const Readout = struct {
     }
 };
 
+/// The first repeat, from `from` on, that shows a point: the last point belongs to the end of its
+/// repeat, not to the start of the block.
+fn cycleOf(c: *const Cur, x: f64, from: f64) f64 {
+    const u = (from - c.org) / c.w;
+    return @max(@ceil(u - x - 1e-6), @floor(u + 1e-6));
+}
+
 fn readout(v: *const View, L: Layout, p: *const core.Project, tr: *const core.Track, r: Row) Readout {
     // a point being dragged or selected
     if (v.rows.pt) |i| if (curOf(v, p, v.rows.open, v.rows.sel)) |c| if (i < c.shape.n) {
         const pt = c.shape.points[i];
-        var k = @ceil((c.a - c.org) / c.w - pt.x - 1e-9);
+        var k = cycleOf(&c, pt.x, c.a);
         if (c.block == none) k = @floor((@as(f64, @floatFromInt(v.status.playhead)) - c.org) / c.w);
         return .{ .cur = c, .tick = c.org + (k + pt.x) * c.w, .y = pt.y, .x = pt.x };
     };
@@ -2091,7 +2098,7 @@ fn writeHandles(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.Tr
     var b1: [96]u8 = undefined;
     const from = @max(c.a, tickAt(v, L, L.lanes.x));
     for (c.shape.points[0..c.shape.n], 0..) |pt, i| {
-        const k = @ceil((from - c.org) / c.w - pt.x - 1e-6);
+        const k = cycleOf(&c, pt.x, from);
         const x = xAt(v, L, c.org + (k + pt.x) * c.w);
         const r = Rect{ .x = x - 4, .y = area.y + (1 - pt.y) * area.h - 4, .w = 8, .h = 8 };
         try View.put(w, first, filter, .{ .id = try std.fmt.bufPrint(&idb, "{s}.point.{d}", .{ parent, i }), .parent = parent, .role = "handle", .name = "Point", .rect = r, .visible = c.w / tpq_f * v.ppq >= 24 and View.vis(r, lc), .value = try std.fmt.bufPrint(&b1, "{{\"x\":{d:.3},\"y\":{d:.3},\"bend\":{d:.2}}}", .{ pt.x, pt.y, pt.bend }), .actions = "[\"drag\",\"double_click\"]" });
