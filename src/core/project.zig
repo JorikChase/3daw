@@ -18,6 +18,7 @@ pub const blocks = @import("blocks.zig");
 pub const Block = blocks.Block;
 /// D198: segment types, sources (LFO, envelope, random) and edits of curves.
 pub const curves = @import("curves.zig");
+pub const station_curves = @import("station_curves.zig");
 
 pub const Id = u64;
 pub const MediaId = u32;
@@ -272,6 +273,8 @@ pub const Lane = struct {
     /// D62: a module of shaper device `host` (processed in that device's slot, after the device's
     /// own first module, in lane order). `none` = a timeline lane (track, or `clip`-pinned).
     host: Id = none,
+    /// D194: the curve of LFO `slot` of Synth Station `host` (`station_curves.slotOf`); 0 = a shaper.
+    slot: u8 = 0,
 };
 
 // ---- Plugins (D11, D41, D46)
@@ -1006,6 +1009,8 @@ pub const Command = union(enum) {
     blocks_range: blocks.cmd.BlocksRange,
     // ---- D198 curves (curves.zig)
     edit_curve: curves.cmd.EditCurve,
+    // ---- D194 the drawn curves of a Synth Station (station_curves.zig)
+    set_station_curve: station_curves.cmd.SetStationCurve,
     // ---- Native instruments (inst_cmd)
     add_zone: inst_cmd.AddZone,
     edit_zone: inst_cmd.EditZone,
@@ -1264,7 +1269,8 @@ pub const Project = struct {
     /// D63: whether `id` can feed a shape's curve: a shaper lane, an LFO modulator or an
     /// automation lane.
     pub fn isCurveInput(p: *const Project, id: Id) bool {
-        if (p.findLane(id) != null or p.findAutoLane(id) != null) return true;
+        if (p.findLane(id)) |l| return p.tracks.items[l.track].lanes.items[l.lane].slot == 0;
+        if (p.findAutoLane(id) != null) return true;
         if (p.findModulator(id)) |loc| return p.tracks.items[loc.track].modulators.items[loc.index].kind == .lfo;
         return false;
     }
@@ -1288,7 +1294,7 @@ pub const Project = struct {
         if (findPad(p, addr.owner) != null) return addr.param < fx.pad_specs.len; // drum pad params
         if (p.findLane(addr.owner)) |ll| { // D62: only device-hosted modules are param owners
             const l = &p.tracks.items[ll.track].lanes.items[ll.lane];
-            return l.host != none and shaperParamExists(&l.shape, addr.param);
+            return l.host != none and l.slot == 0 and shaperParamExists(&l.shape, addr.param);
         }
         const loc = p.findDevice(addr.owner) orelse return false;
         const d = p.tracks.items[loc.track].devices.items[loc.device];
@@ -1965,6 +1971,7 @@ pub const Project = struct {
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points, .add_transient, .move_transient, .remove_transient => out = try applyLinks(p, gpa, cmd),
             .add_block, .set_block, .set_block_shape, .set_block_on, .split_block, .duplicate_block, .remove_block, .loop_blocks, .blocks_range => out = try blocks.apply(p, gpa, cmd),
             .edit_curve => |a| try curves.applyEdit(p, a),
+            .set_station_curve => |a| out = try station_curves.apply(p, gpa, a),
             .set_view_mode => |a| switch (a.target) {
                 .global => p.view_mode = a.mode orelse return error.BadValue,
                 .track => (p.findTrack(a.id) orelse return error.NotFound).view_mode = a.mode,
@@ -3783,7 +3790,7 @@ fn applyShaperModule(p: *Project, gpa: std.mem.Allocator, cmd: Command) ApplyErr
             const loc = p.findLane(a.lane) orelse return error.NotFound;
             const t = &p.tracks.items[loc.track];
             const l = t.lanes.items[loc.lane];
-            if (l.host == none) return error.BadValue;
+            if (l.host == none or l.slot != 0) return error.BadValue;
             _ = t.lanes.orderedRemove(loc.lane);
             t.lanes.insertAssumeCapacity(moduleSlot(t, l.host, a.index), l);
         },

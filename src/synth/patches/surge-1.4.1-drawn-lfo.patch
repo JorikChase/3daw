@@ -1,0 +1,32 @@
+diff --git a/src/common/SurgeStorage.h b/src/common/SurgeStorage.h
+index d22eb54..30825be 100644
+--- a/src/common/SurgeStorage.h
++++ b/src/common/SurgeStorage.h
+@@ -990,6 +990,10 @@ struct MSEGStorage
+     int n_activeSegments = 0;
+     std::array<segment, max_msegs> segments;
+ 
++    // 3DAW: when set, the curve is drawn in 3DAW: its value (-1..1) at a phase 0..1
++    float (*tdawEval)(const void *, double) = nullptr;
++    const void *tdawCurve = nullptr;
++
+     // These are calculated values which derive from the segment, which we cache for efficiency.
+     // If you edit the segments, then MSEGModulationHelper::rebuildCache can rebuild them
+     float totalDuration;
+diff --git a/src/common/dsp/modulators/LFOModulationSource.cpp b/src/common/dsp/modulators/LFOModulationSource.cpp
+index af13128..6e38292 100644
+--- a/src/common/dsp/modulators/LFOModulationSource.cpp
++++ b/src/common/dsp/modulators/LFOModulationSource.cpp
+@@ -1184,6 +1184,12 @@ void LFOModulationSource::process_block()
+ 
+     case lt_mseg:
+     {
++        if (ms->tdawEval) // 3DAW
++        {
++            iout = bend1(ms->tdawEval(ms->tdawCurve, phase));
++            break;
++        }
++
+         msegstate.released = (env_state == lfoeg_release || env_state == lfoeg_msegrelease);
+ 
+         iout = Surge::MSEG::valueAt(unwrappedphase_intpart, phase, localcopy[ideform].f, ms,

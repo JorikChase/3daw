@@ -69,7 +69,7 @@ pub fn affected(tr: *const Track, w: [2]Tick) bool {
     if (!any) return false;
     for (tr.devices.items) |*d| if (d.kind == .shaper and !d.bypass and d.shape_on and acts(tr, d.id, 0, w)) return true;
     for (tr.lanes.items) |*l| {
-        if (!l.on) continue;
+        if (!l.on or l.slot != 0) continue; // D194: a synth's LFO curve is no tool
         if (l.clip != none) {
             for (tr.clips.items) |*c| if (c.id == l.clip and plays(c, w) and acts(tr, l.id, c.start, w)) return true;
         } else if (l.host != none) {

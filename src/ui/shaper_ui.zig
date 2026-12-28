@@ -68,7 +68,7 @@ pub fn inputCandidates(p: *const core.Project, id: Id, buf: []Id) []Id {
     var n: usize = 0;
     buf[0] = core.project.none;
     n = 1;
-    for (tr.lanes.items) |l| if (l.id != id and n < buf.len) {
+    for (tr.lanes.items) |l| if (l.id != id and l.slot == 0 and n < buf.len) {
         buf[n] = l.id;
         n += 1;
     };

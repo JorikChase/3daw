@@ -53,7 +53,35 @@ remember their own.
 | Reset, copy, paste, type | Double-click; ⌘C and ⌘V over the control; Return or a digit, then for example `1.2 kHz`, `250 ms`, `-6 dB` |
 | Set a cable's depth | Drag the dot at the knob, or the row in Modulation; it can be typed too. Double-click the dot removes the cable |
 | Shape the filter, an envelope | Drag in its display |
+| Draw an LFO | Set its type to **Steps** or **Drawn**, then draw in its picture (see below) |
 | Try presets | The name at the top; pick a category, press a sound to load it and hold to hear it. A round of browsing is one undo step |
+
+### Steps and Drawn LFOs
+
+The picture shows one cycle; what you see is what plays. Rate (free or synced), Phase, Amount, Deform,
+Unipolar and the envelope work as for every other LFO. So Rate is the length of the whole pattern: 16
+steps with Rate at one bar are sixteenths. The blue line shows what Deform makes of the curve. Draw on
+the Page, in the expanded section, in the rack or on a Patch module; a stroke is one undo step.
+
+| Steps | |
+|---|---|
+| Set steps | Press and draw across the bars |
+| **−**, **+** | 2 to 31 steps |
+| **Glide** | Slide from step to step instead of jumping |
+| **Random**, **Flip**, **Reverse** | The whole pattern |
+
+| Drawn | |
+|---|---|
+| Add a point | Click in the picture; keep the button down to place it |
+| Move it | Drag. It snaps to sixteenths, top, middle and bottom; ⌘ = no snapping, Shift = fine |
+| Remove it | Double-click it, or Delete while it is chosen. The first and last points stay |
+| Bend a line | Option-drag it up or down |
+| Line types | Line, Bend, S curve, Steps, Hold, Smooth: for the chosen point's line, or for all when none is chosen (Esc lets go) |
+| **Shapes** | The ready-made curves of the timeline's curve editor |
+
+The curve belongs to the LFO and is kept in the project, also while another type is chosen. The presets
+do not hold curves: loading one keeps the curves you drew. Over MCP: `station_set_curve`, and
+`curve_edit` / `shape_set` with the `lane` id that the picture's node in the UI tree shows.
 
 ### Page
 
@@ -116,10 +144,15 @@ of range or a sound that does not end. None of the engine's factory content is i
 | C ABI around the engine, patches, fetch script | `src/synth/` |
 | Device: engine lifecycle, notes, live readout | `src/engine/station.zig` |
 | Panel, page design | `src/ui/station_ui.zig` |
+| Steps and Drawn LFO curves: storage, editor | `src/core/station_curves.zig`, `src/ui/station_curve.zig` |
 | Patch and Play designs, saved layouts | `src/ui/station_patch.zig`, `station_play.zig`, `station_layout.zig` |
-| Tests | `src/engine/station_tests.zig`, `src/ui/station_test.zig`, `scripts/usertest_synth_station.py` |
+| Tests | `src/engine/station_tests.zig`, `src/ui/station_test.zig`, `scripts/usertest_synth_station.py`, `scripts/usertest_station_lfo.py` |
 
 - Parameter indices are saved in projects: only ever append.
+- A drawn LFO is a `Lane` (the timeline tools' curve) with `slot` set, hosted by the station; the engine
+  evaluates it with `curves.eval`, the same function that draws it.
+- After an update that adds a file to `src/synth/patches`, run `src/synth/fetch-deps.sh` again: it
+  applies only what is missing.
 - A change of structure (an oscillator, filter or effect type, a wavetable) builds a new engine on
   the control thread; the audio thread cross-fades to it. Everything else is applied per block.
 - The engine works in blocks of 32 samples. The device reports 32 samples of latency, which 3DAW

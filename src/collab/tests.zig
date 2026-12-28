@@ -503,6 +503,7 @@ pub fn randomCommand(r: std.Random, p: *const P.Project) Command {
             break :blk .{ .blocks_range = .{ .track = anyTrack(r, p), .start = st, .end = st + r.intRangeAtMost(i64, 1, 16) * 176_400, .op = r.enumValue(P.blocks.RangeOp), .delta = r.intRangeAtMost(i64, -8, 8) * 176_400, .to = if (r.boolean()) anyTrack(r, p) else P.none } };
         },
         .edit_curve => .{ .edit_curve = .{ .target = if (r.boolean()) anyOf(r, p, "blocks") else anyOf(r, p, "lanes"), .op = r.enumValue(P.curves.CurveOp), .from = r.float(f32) * 0.5, .to = 0.5 + r.float(f32) * 0.5, .dx = r.float(f32) - 0.5, .dy = r.float(f32) - 0.5, .sx = 0.2 + r.float(f32), .sy = r.float(f32) * 2 - 1, .seg = r.enumValue(P.curves.Seg), .bend = r.float(f32) * 2 - 1, .preset = r.uintLessThan(u16, 30) } },
+        .set_station_curve => .{ .set_station_curve = .{ .device = anyOf(r, p, "devices"), .scene = r.uintLessThan(u8, 2), .lfo = r.uintLessThan(u8, 13), .shape = randShape(r) } },
         .add_transient => .{ .add_transient = .{ .clip = anyOf(r, p, "clips"), .frame = r.intRangeAtMost(i64, -1, 40) * 4000, .on = r.boolean() } },
         .move_transient => .{ .move_transient = .{ .mark = anyOf(r, p, "transients"), .frame = r.intRangeAtMost(i64, -1, 40) * 4000 } },
         .remove_transient => .{ .remove_transient = .{ .mark = anyOf(r, p, "transients") } },

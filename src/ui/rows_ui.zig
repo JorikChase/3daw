@@ -234,7 +234,7 @@ pub fn rowsOf(v: *const View, tr: *const core.Track, buf: *[max_rows]Row) []Row 
 
 /// Has shaper tools (what `heard_ui` draws after).
 pub fn anyTool(tr: *const core.Track) bool {
-    if (tr.lanes.items.len > 0) return true;
+    for (tr.lanes.items) |*l| if (l.slot == 0) return true; // D194: a synth's LFO curve is no tool
     for (tr.devices.items) |*d| if (d.kind == .shaper) return true;
     return false;
 }
@@ -306,7 +306,7 @@ pub fn sync(v: *View, p: *const core.Project) void {
     }
     if (s.want_lane) |top| {
         var best: Id = std.math.maxInt(Id);
-        for (p.tracks.items) |*t| for (t.lanes.items) |*l| if (l.id > top and l.id < best) {
+        for (p.tracks.items) |*t| for (t.lanes.items) |*l| if (l.slot == 0 and l.id > top and l.id < best) {
             best = l.id;
         };
         if (best != std.math.maxInt(Id) and !s.all_hidden) openLane(v, p, best);
@@ -364,6 +364,7 @@ pub fn laneView(p: *const core.Project, id: Id) ?LaneView {
     const l = p.findLane(id) orelse return null;
     const tr = &p.tracks.items[l.track];
     const ln = &tr.lanes.items[l.lane];
+    if (ln.slot != 0) return null;
     var o: LaneView = .{ .id = id, .track = l.track, .on = ln.on, .shape = ln.shape };
     if (ln.host != none) {
         for (tr.devices.items) |*d| if (d.id == ln.host and d.bypass) {
@@ -1185,7 +1186,7 @@ fn snapPos(v: *const View, c: *const Cur, x: f64, near: f64, mods: T.Mods) f64 {
     return (@round((base + x * c.w) / g) * g - base) / c.w;
 }
 
-fn insertPoint(s: *Shape, u: f32, y: f32) ?u8 {
+pub fn insertPoint(s: *Shape, u: f32, y: f32) ?u8 {
     if (s.n >= P.max_shape_points) return null;
     var at: usize = s.n - 1; // the last point stays last
     for (s.points[1..s.n], 1..) |pt, i| if (pt.x > u) {
@@ -2084,7 +2085,7 @@ pub fn writeTrackTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: V
     }
 }
 
-fn writePoints(w: *std.Io.Writer, s: *const Shape) !void {
+pub fn writePoints(w: *std.Io.Writer, s: *const Shape) !void {
     try w.writeAll(",\"points\":[");
     for (s.points[0..s.n], 0..) |pt, i| try w.print("{s}[{d:.3},{d:.3},{d:.2}]", .{ if (i == 0) "" else ",", pt.x, pt.y, pt.bend });
     try w.writeAll("],\"segs\":\"");

@@ -49,6 +49,7 @@ test {
     _ = fx;
     _ = station;
     _ = station.waves;
+    _ = project.station_curves;
     _ = project.auto_takes;
     _ = project.session;
     _ = project.blocks;

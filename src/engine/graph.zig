@@ -1443,6 +1443,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     .edits = if (d.kind == .tune) try tuneEdits(a, p, t, d.id, sample_rate) else &.{},
                     .inst = inst,
                     .eng = eng,
+                    .curves = if (k == .station) try fx.station.Curves.of(a, t, &d) else .{},
                 });
             },
         };
@@ -1822,7 +1823,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
             }.f;
             if (pp.findLane(addr.owner)) |ll| {
                 const l = &pp.tracks.items[ll.track].lanes.items[ll.lane];
-                if (l.host == core.project.none) return null;
+                if (l.host == core.project.none or l.slot != 0) return null;
                 return shaperTarget(&gts[ll.track], ll.track, l.id, &l.shape, addr.param);
             }
             if (pp.trackIndex(addr.owner)) |ti| {

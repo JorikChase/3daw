@@ -13,6 +13,7 @@ const testing = std.testing;
 const gpa = testing.allocator;
 const S = core.station;
 const F = core.fx;
+const C = core.project.station_curves;
 const block = station.block;
 const Params = [F.max_params]f32;
 
@@ -26,6 +27,7 @@ const Rig = struct {
     p: Params,
     x: i64 = 0,
     e: ?*station.Eng = null,
+    cv: station.Curves = .{},
 
     fn init() !Rig {
         const s = try gpa.create(station.Station);
@@ -49,7 +51,7 @@ const Rig = struct {
         r.e = n;
     }
     fn run(r: *Rig, evs: []const dsp.inst.Ev, l: []f32, rr: []f32) void {
-        r.s.process(r.e, &r.p, evs, r.x, 120, true, l, rr);
+        r.s.process(r.e, &r.p, &r.cv, evs, r.x, 120, true, l, rr);
         r.x += @intCast(l.len);
     }
     /// One note held for the whole of `n` samples (left channel, caller frees).
@@ -120,8 +122,12 @@ fn song() !Song {
         .{ S.routeSrc(0), S.src_lfo1 }, .{ S.routeDst(0), @floatFromInt(S.at(0, S.s.cutoff1) + 1) }, .{ S.routeDepth(0), 0.3 },
         .{ S.routeSrc(1), S.src_macro1 }, .{ S.routeDst(1), @floatFromInt(S.at(0, S.s.res1) + 1) }, .{ S.routeDepth(1), 0.6 },
         .{ S.sync0, 1 },
+        .{ S.lfoAt(0, 1, 0), C.type_drawn }, .{ S.lfoAt(0, 2, 0), C.type_steps }, // drawn LFOs on the pitch and the level
+        .{ S.routeSrc(2), S.src_lfo1 + 1 }, .{ S.routeDst(2), @floatFromInt(S.at(0, S.s.pitch) + 1) }, .{ S.routeDepth(2), 0.2 },
+        .{ S.routeSrc(3), S.src_lfo1 + 2 }, .{ S.routeDst(3), @floatFromInt(S.at(0, S.s.volume) + 1) }, .{ S.routeDepth(3), -0.3 },
     };
     for (sets) |x| _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = d, .param = @intCast(x[0]), .value = x[1] } });
+    _ = try p.apply(gpa, .{ .set_station_curve = .{ .device = d, .lfo = 1, .shape = .{ .src = .random, .sp = .{ 7, 3, 1, 0 } } } });
     const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = q(8) } })).created;
     for ([_]u8{ 45, 57, 60, 64 }, 0..) |k, i| _ = try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = q(@as(f64, @floatFromInt(i)) * 0.37), .length = q(1.2), .key = k, .velocity = 0.7 } });
     // automation of an engine param and of a macro
@@ -175,6 +181,83 @@ test "station: offline == realtime (1 and 4 workers, odd blocks), nothing alloca
         try testing.expectEqual(@as(f32, 0), worst);
     }
     std.debug.print("\n[station] peak {d:.3}; realtime (1 and 4 workers, odd blocks) == offline\n", .{pk});
+}
+
+test "station: a drawn and a stepped LFO play exactly the curve, and a new curve at once" {
+    if (!station.available) return error.SkipZigTest;
+    var drawn = C.default(C.type_drawn);
+    const list = [_]station.Curves.One{ .{ .slot = C.slotOf(0, 0), .shape = drawn }, .{ .slot = C.slotOf(0, 7), .shape = C.default(C.type_steps) } };
+    var r = try Rig.init();
+    defer r.deinit();
+    const hz = 3.0;
+    for ([_]usize{ 0, 7 }, [_]usize{ C.type_drawn, C.type_steps }, 0..) |l, ty, i| {
+        r.set(S.lfoAt(0, l, 0), @floatFromInt(ty));
+        r.set(S.lfoAt(0, l, 1), hz);
+        r.set(S.routeSrc(i), @floatFromInt(S.src_lfo1 + l));
+        r.set(S.routeDst(i), @floatFromInt(S.at(0, S.s.res1) + 1 + i));
+        r.set(S.routeDepth(i), 0.1);
+    }
+    r.cv = .{ .list = &list, .key = 1 };
+    r.build();
+    var l: [block]f32 = undefined;
+    var rr: [block]f32 = undefined;
+    const step = hz * block / 48_000.0;
+    var worst: [2]f64 = @splat(0);
+    var off: [2]f64 = @splat(0); // where in the cycle the first block is
+    for (0..1500) |k| { // three cycles
+        r.run(if (k == 0) &.{.{ .offset = 0, .kind = .on, .key = 50, .value = 0.8, .note_id = 1 }} else &.{}, &l, &rr);
+        for ([_]usize{ 0, 7 }, 0..) |lfo, i| {
+            const got: f64 = r.e.?.e.source(0, S.src_lfo1 + lfo);
+            const at = struct {
+                fn f(s: *const core.project.Shape, x: f64) f64 {
+                    return 2 * core.project.curves.eval(s, @mod(x, 1)) - 1;
+                }
+            }.f;
+            const s = &list[i].shape;
+            if (k == 0) { // the engine may have moved on by a block or two
+                var best: f64 = 9;
+                for (0..4) |d| {
+                    const x = step * @as(f64, @floatFromInt(d));
+                    if (@abs(at(s, x) - got) < best) {
+                        best = @abs(at(s, x) - got);
+                        off[i] = x;
+                    }
+                }
+            }
+            const x = off[i] + step * @as(f64, @floatFromInt(k));
+            // at a jump, either side: the engine's rate table is a little off (< 0.3 % of a cycle here)
+            worst[i] = @max(worst[i], @min(@abs(at(s, x) - got), @min(@abs(at(s, x + 3e-3) - got), @abs(at(s, x - 3e-3) - got))));
+        }
+    }
+    std.debug.print("\n[station] drawn LFO: off by {d:.5}, steps: {d:.5}\n", .{ worst[0], worst[1] });
+    try testing.expect(worst[0] < 0.02 and worst[1] < 1e-5);
+    // an edit while the note is held: heard at the next block, on the same engine
+    for (drawn.points[0..drawn.n]) |*x| x.y = 0.25;
+    r.cv = .{ .list = &.{.{ .slot = 1, .shape = drawn }}, .key = 2 };
+    r.run(&.{}, &l, &rr);
+    r.run(&.{}, &l, &rr);
+    try testing.expectApproxEqAbs(@as(f32, -0.5), r.e.?.e.source(0, S.src_lfo1), 1e-4);
+    // Deform keeps working, the ends stay
+    r.set(S.lfoAt(0, 0, 4), 1);
+    r.run(&.{}, &l, &rr);
+    r.run(&.{}, &l, &rr);
+    try testing.expect(r.e.?.e.source(0, S.src_lfo1) > 0);
+}
+
+test "station: the graph carries the curves of the LFOs that are drawn" {
+    var s = try song();
+    defer s.p.deinit(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const t = s.p.findTrack(s.track).?;
+    const a = try station.Curves.of(arena.allocator(), t, &t.devices.items[0]);
+    try testing.expectEqual(@as(usize, 2), a.list.len);
+    try testing.expectEqual(C.slotOf(0, 1), a.list[0].slot);
+    try testing.expectEqual(t.lanes.items[0].shape, a.list[0].shape);
+    try testing.expectEqual(C.default(C.type_steps), a.list[1].shape); // never drawn: the default
+    _ = try s.p.apply(gpa, .{ .edit_curve = .{ .target = t.lanes.items[0].id, .op = .flip } });
+    const b = try station.Curves.of(arena.allocator(), t, &t.devices.items[0]);
+    try testing.expect(a.key != b.key);
 }
 
 test "station: 3DAW's own wavetables are the ones that sound" {
