@@ -63,6 +63,11 @@ pub const Lane = struct {
     segs: []const Seg,
     hash: u64,
 
+    pub fn covers(l: *const Lane, x: i64) bool {
+        const i = firstAfter(l.segs, x);
+        return i < l.segs.len and x >= l.segs[i].a;
+    }
+
     /// The curve value 0..1 at `x` (samples from the origin): what a curve input reads.
     pub fn valueAt(l: *const Lane, x: f64, phase: f64, rest: f32) f32 {
         const xi: i64 = @intFromFloat(@floor(x));
@@ -73,6 +78,30 @@ pub const Lane = struct {
         return @floatCast(S.evalCurve(&g.shape, c - @floor(c)));
     }
 };
+
+/// Automation: the blocks of a parameter's lane over `under`, what the parameter does without
+/// them. A block's edges fade over `edge` samples inside it, blocks that touch blend.
+pub fn over(l: *const Lane, x: i64, under: f32, edge: i64) f32 {
+    const i = firstAfter(l.segs, x);
+    if (i == l.segs.len or x < l.segs[i].a) return under;
+    const g = &l.segs[i];
+    const v = overOne(g, x, under);
+    const n = @max(1, @min(edge, @divTrunc(g.b - g.a, 2)));
+    const before = i > 0 and l.segs[i - 1].b == g.a;
+    if (x - g.a < n and !(before and g.join == .same)) {
+        const from = if (before) overOne(&l.segs[i - 1], g.a - 1, under) else under;
+        return from + (v - from) * @as(f32, @floatFromInt(x - g.a)) / @as(f32, @floatFromInt(n));
+    }
+    const after = i + 1 < l.segs.len and l.segs[i + 1].a == g.b;
+    if (g.b - x < n and !after) return under + (v - under) * @as(f32, @floatFromInt(g.b - x)) / @as(f32, @floatFromInt(n));
+    return v;
+}
+
+fn overOne(g: *const Seg, x: i64, under: f32) f32 {
+    const c = (@as(f64, @floatFromInt(x)) - g.org) / g.w + g.shape.phase;
+    const y: f32 = @floatCast(S.evalCurve(&g.shape, c - @floor(c)));
+    return if (g.shape.depth == 1) y else under + (y - under) * g.shape.depth;
+}
 
 pub fn hashOf(segs: []const Seg) u64 {
     var h: std.hash.Wyhash = .init(192);

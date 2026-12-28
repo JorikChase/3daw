@@ -188,7 +188,7 @@ pub const ShaperRef = struct {
 pub const CurveInput = union(enum) {
     none,
     shape: struct { shape: core.project.Shape, origin: f64 },
-    points: []const automation.Point,
+    points: struct { pts: []const automation.Point, placed: ?*const dsp.shaper.placed.Lane },
     /// D192: a lane with blocks; between them it reads the tool's rest value.
     placed: struct { lane: *const dsp.shaper.placed.Lane, origin: f64, phase: f32, rest: f32 },
 
@@ -202,7 +202,7 @@ pub const CurveInput = union(enum) {
                 break :blk @floatCast(dsp.shaper.evalShape64(&sh.shape, if (cyc > 0) (x - sh.origin) / cyc else 0));
             },
             .points => |pts| blk: {
-                const t: automation.Target = .{ .addr = .{ .owner = 0, .param = 0 }, .kind = .track_gain, .base = 0, .points = pts };
+                const t: automation.Target = .{ .addr = .{ .owner = 0, .param = 0 }, .kind = .track_gain, .base = 0, .points = pts.pts, .placed = pts.placed };
                 break :blk t.auto(@intFromFloat(@floor(x)));
             },
         };
@@ -227,7 +227,8 @@ fn resolveInput(a: std.mem.Allocator, p: *const core.Project, id: core.Id, bpm: 
     }
     if (p.findAutoLane(id)) |loc| {
         const pts = try automation.compilePoints(a, p.tracks.items[loc.track].auto_points.items, id, bpm, sr);
-        return if (pts.len == 0) .none else .{ .points = pts };
+        const pl = try compileBlocks(a, p, id, bpm, sr);
+        return if (pts.len == 0 and pl == null) .none else .{ .points = .{ .pts = pts, .placed = if (pl) |x| x.lane else null } };
     }
     return .none; // a removed source: the shape's own curve
 }
@@ -1904,13 +1905,18 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
         for (t.auto_lanes.items) |l| {
             if (!l.on) continue;
             const pts = try A.compilePoints(a, t.auto_points.items, l.id, p.tempo_bpm, sample_rate);
-            if (pts.len == 0) continue;
+            const pl = try compileBlocks(a, p, l.id, p.tempo_bpm, sample_rate);
+            if (pts.len == 0 and pl == null) continue;
             const r = resolve(p, tracks, l.addr) orelse continue;
             const b = find(&bs, l.addr) orelse blk: {
                 try bs.append(a, .{ .ti = r[0], .t = .{ .addr = l.addr, .kind = r[1], .base = r[2] }, .routes = .empty });
                 break :blk &bs.items[bs.items.len - 1];
             };
             b.t.points = pts;
+            if (pl) |x| {
+                b.t.placed = x.lane;
+                b.t.edge = @intFromFloat(@round(dsp.shaper.placed.edge_ms * 0.001 * sample_rate));
+            }
         }
         for (t.routes.items) |rt| {
             const mi = for (mod_ids.items, 0..) |id, i| {

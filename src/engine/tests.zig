@@ -3775,3 +3775,79 @@ test "D130: a plug-in track with parameter and on/off automation freezes to medi
     const re2 = try exp_.prepareTrack(gpa, &s.p, &s.store, null, t, .freeze, null, 0);
     re2.destroy();
 }
+
+test "D192 step 4: blocks on a parameter's lane: volume and EQ; untouched outside; realtime == offline" {
+    const n = 192_000; // 8 beats at 120
+    const qt = core.time.ticks_per_quarter;
+    const pm = core.project.params;
+    const af = @import("automation.zig");
+    var s = try blockSong(n);
+    defer s.p.deinit(gpa);
+    defer s.store.deinit();
+    const eq = (try s.p.apply(gpa, .{ .add_device = .{ .track = s.track, .kind = .eq } })).created;
+    _ = try s.p.apply(gpa, .{ .set_eq_band = .{ .device = eq, .band = 0, .value = .{ .on = true, .freq_hz = 400 } } });
+    const dry = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (dry) |c| gpa.free(c);
+    const gl = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = s.track, .param = pm.track_gain } } })).created;
+    const el = (try s.p.apply(gpa, .{ .add_auto_lane = .{ .track = s.track, .addr = .{ .owner = eq, .param = pm.eq(0, pm.eq_gain) } } })).created;
+    // lanes with nothing in them change nothing
+    const empty = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (empty) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, dry[0], empty[0]);
+    var flat: core.project.Shape = .{ .n = 2 };
+    flat.points[0] = .{ .x = 0, .y = af.fromReal(.gain_db, -12) };
+    flat.points[1] = .{ .x = 1, .y = af.fromReal(.gain_db, -12) };
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = gl, .start = 2 * qt, .length = qt, .shape = flat } });
+    flat.points[0].y = af.fromReal(.eq_gain, 9);
+    flat.points[1].y = flat.points[0].y;
+    _ = try s.p.apply(gpa, .{ .add_block = .{ .lane = el, .start = 5 * qt, .length = qt, .shape = flat } });
+    const off = try engine.renderToBuffers(gpa, &s.p, &s.store, .{});
+    defer for (off) |c| gpa.free(c);
+    try testing.expectEqualSlices(f32, dry[0][0..48_000], off[0][0..48_000]);
+    try testing.expectEqualSlices(f32, dry[0][73_000..120_000], off[0][73_000..120_000]);
+    const k = std.math.pow(f32, 10, -12.0 / 20.0);
+    for (dry[0][50_000..70_000], off[0][50_000..70_000]) |a, b| try testing.expectApproxEqAbs(a * k, b, 2e-3);
+    var d: f64 = 0;
+    for (dry[0][125_000..140_000], off[0][125_000..140_000]) |a, b| d += @abs(a - b);
+    try testing.expect(d / 15_000 > 1e-3);
+
+    const e = try engine.Engine.create(gpa, .{ .io = testing.io, .device = .none, .sample_rate = 48_000 });
+    defer e.destroy();
+    try e.publish(&s.p, &s.store);
+    try e.transport(.play);
+    const rl = try gpa.alloc(f32, n);
+    defer gpa.free(rl);
+    const rr = try gpa.alloc(f32, n);
+    defer gpa.free(rr);
+    const sizes = [_]usize{ 1, 61, 97, 128, 1024, 7, 333 };
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (pos < n) : (i += 1) {
+        const m = @min(sizes[i % sizes.len], n - pos);
+        e.processCycle(&.{}, rl[pos..][0..m], rr[pos..][0..m]);
+        pos += m;
+    }
+    try testing.expectEqualSlices(f32, off[0], rl);
+
+    // over breakpoints: the block replaces them; half an amount is half way
+    const at = struct {
+        fn f(p: *const core.Project, st: anytype, lane: core.project.ParamAddr, x: i64) !f32 {
+            var slots: graph.SlotMap = .{};
+            defer slots.deinit(gpa);
+            const g = try graph.compile(gpa, p, st, 48_000, &slots);
+            defer g.destroy(gpa);
+            for (g.tracks[0].targets) |*t| if (t.addr.eql(lane)) return t.auto(x);
+            return error.NoTarget;
+        }
+    }.f;
+    const addr: core.project.ParamAddr = .{ .owner = s.track, .param = pm.track_gain };
+    _ = try s.p.apply(gpa, .{ .add_auto_point = .{ .lane = gl, .tick = 0, .value = 0.4 } });
+    const y = af.fromReal(.gain_db, -12);
+    try testing.expectApproxEqAbs(@as(f32, 0.4), try at(&s.p, &s.store, addr, 10_000), 1e-6);
+    try testing.expectApproxEqAbs(y, try at(&s.p, &s.store, addr, 60_000), 1e-6);
+    const b = s.p.tracks.items[0].blocks.items[0];
+    var half = b.shape;
+    half.depth = 0.5;
+    _ = try s.p.apply(gpa, .{ .set_block_shape = .{ .block = b.id, .shape = half } });
+    try testing.expectApproxEqAbs((y + 0.4) / 2, try at(&s.p, &s.store, addr, 60_000), 1e-6);
+}
