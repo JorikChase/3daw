@@ -143,9 +143,9 @@ pub const Keep = struct {
     running: std.atomic.Value(bool) = .init(true),
     next: std.atomic.Value(?*Plan) = .init(null),
     cur: ?*Plan = null,
-    st_bytes: std.atomic.Value(u64) = .init(0),
-    st_failed: std.atomic.Value(u64) = .init(0),
-    st_plans: std.atomic.Value(u64) = .init(0),
+    st_bytes: core.rt.Atomic(u64) = .init(0),
+    st_failed: core.rt.Atomic(u64) = .init(0),
+    st_plans: core.rt.Atomic(u64) = .init(0),
 
     pub fn create(gpa: std.mem.Allocator, sr: f64, hq_mem: []const u8, ctx: *anyopaque, where: *const fn (*anyopaque) Where) !*Keep {
         const k = try gpa.create(Keep);

@@ -384,6 +384,7 @@ pub const Engine = struct {
         if (keep_mod.supported and (cfg.keep orelse (cfg.device != .none))) {
             e.keepFixed(true);
             e.keep = keep_mod.Keep.create(gpa, sr, std.mem.sliceAsBytes(renderer.hq), e.rt, keepWhere) catch null;
+            if (e.keep == null) e.keepFixed(false);
         }
         if (cfg.device == .none) if (cfg.workers) |w| if (w > 0) try e.setWorkers(w);
         return e;
