@@ -140,3 +140,5 @@ Found by looking at them, and fixed:
 - A curve holds 32 points, so fast LFO cycles in a long span reach a limit.
 - Saved curves can be used over MCP only through the UI tools; `curve_edit` has the built-in ones.
 - Export to Ableton Live leaves timeline shaper lanes out, with or without blocks, as before.
+- Blocks on parameters are not exported to Ableton Live either.
+- The handle needs audio: it does not show on tracks with only MIDI.
