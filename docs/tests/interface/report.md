@@ -70,12 +70,12 @@ Layout & Look (⌘⌥⇧W, or the grid button's menu):
 | [Production](shots/26-preset-production.png) | browser, patterns, step sequencer, note editor |
 | [Mixing](shots/27-preset-mixing.png) | mixer, devices and one big device editor |
 | [Mastering](shots/28-preset-mastering.png) | arrives on Main, with its devices and a big editor |
-| [Sound design](shots/29-preset-sound_design.png) | Organism, Specimen Lab or Synth Station, sample orbs |
+| [Sound design](shots/29-preset-sound_design.png) | Organism or Specimen Lab, sample orbs |
 | [Recording](shots/30-preset-recording.png) | tall tracks with inputs, mixer below |
 | [Editing](shots/31-preset-editing.png) | edit modes, wide arrangement, clip, clip list |
 
 Changes to a preset are remembered; "Reset layout" restores it, "Save as mine" keeps a copy.
-The Specimen guide now uses Sound design (D177 J6); its steps were not walked again.
+The Specimen guide now uses Sound design (D177 J6): walked by hand, skipped and with Show me, 32/32.
 
 Found and fixed on the way: the mixer panel could not scroll, so tracks past its width were out of
 reach (now the wheel scrolls it and Main stays at the right); a saved copy of Arrange + Session lost
@@ -103,6 +103,11 @@ the Live headers; the clip gain line was drawn over the docked Main track; "Min:
 - A big device editor with nothing selected shows the selected track's first device; the rack then
   shows that device as a narrow card.
 - In a small window a side panel that would be squeezed below its minimum is left out.
+
+## Tests
+
+Full suite with main merged in: 118/118 steps, 1197 passed, 21 skipped. On a first run under heavy
+load one Link timing test failed (it compares against the real clock); it passed on the rerun.
 
 ## Not finished
 

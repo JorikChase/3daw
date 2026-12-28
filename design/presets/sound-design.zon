@@ -1,4 +1,4 @@
-// 3DAW workflow preset "Sound design" (D160): the instrument in the middle (Organism, Specimen Lab, Synth Station), sample orbs, devices below.
+// 3DAW workflow preset "Sound design" (D160): the instrument in the middle (Organism or Specimen Lab), sample orbs, devices below.
 // Live's gestures, headers and shortcuts stay (`headers`); sizes are logical pt at 100 % zoom.
 // Schema: src/ui/workspace.zig, docs/workspaces/README.md.
 .{
@@ -19,7 +19,7 @@
                 .{ .id = "orbs", .kind = .area, .editor = "orbs", .size = 280, .min = 150, .collapse = .hide, .toggle = "view.orbs", .source = "ours" },
             } },
             .{ .id = "right", .kind = .column, .children = .{
-                .{ .id = "organism", .kind = .area, .editor = "organism", .alt_editors = .{ "organism", "specimen_lab", "synth_station" }, .min = 240, .toggle = "view.synth.swap", .source = "ours" },
+                .{ .id = "organism", .kind = .area, .editor = "organism", .alt_editors = .{ "organism", "specimen_lab" }, .min = 240, .toggle = "view.synth.swap", .source = "ours" },
                 .{ .id = "main", .kind = .area, .editor = "arrangement", .alt_editors = .{ "arrangement", "session" }, .min = 48, .toggle = "view.main.swap", .size = 130, .source = "ours" },
                 .{ .id = "detail", .kind = .area, .editor = "device_chain", .alt_editors = .{ "device_chain", "clip" }, .size = 220, .min = 72, .collapse = .strip, .toggle = "view.detail.swap", .source = "ours" },
             } },

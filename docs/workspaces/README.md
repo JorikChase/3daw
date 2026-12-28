@@ -41,7 +41,7 @@ shortcuts (`.headers = "live"`).
 | ⌃⌥2 | Production | browser, patterns, arrangement, step sequencer, clip / devices | ⌘⌥L patterns, ⌘⌥T steps |
 | ⌃⌥3 | Mixing | arrangement (small), mixer, devices, one device's big editor | ⌘⌥M mixer, ⌘⌥T editor |
 | ⌃⌥4 | Mastering | arrives on Main: big editor, its devices, mixer, Min:Sec ruler | ⌘⌥T editor, ⌘⌥N ruler |
-| ⌃⌥5 | Sound design | browser, sample orbs, Organism / Specimen Lab / Synth Station, devices | ⌘⌥Y next synth view, ⌘⌥L orbs, ⌘⌥T editor |
+| ⌃⌥5 | Sound design | browser, sample orbs, Organism / Specimen Lab, devices | ⌘⌥Y the other synth view, ⌘⌥L orbs, ⌘⌥T big editor (Synth Station too) |
 | ⌃⌥6 | Recording | tall tracks with inputs, mixer, Min:Sec ruler | ⌘⌥M mixer |
 | ⌃⌥7 | Editing | edit modes, rulers, wide arrangement, clip, clip list | F1 / F2 / F4 modes, ⌘⌥L clip list |
 
