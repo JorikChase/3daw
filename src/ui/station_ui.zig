@@ -1850,7 +1850,11 @@ fn paramOfHit(p: *const core.Project, dev: Id, c: u32) ?usize {
     };
 }
 pub fn valueOfHit(p: *const core.Project, dev: Id, c: u32) ?values.Val {
-    return valueOf(p, dev, paramOfHit(p, dev, c) orelse return null);
+    var x = valueOf(p, dev, paramOfHit(p, dev, c) orelse return null) orelse return null;
+    // a switch or a list is copied and pasted by name, but is not a number to reset (as everywhere:
+    // two quick clicks step twice)
+    if (hitOf(c) == .pick or hitOf(c) == .toggle) x.def = null;
+    return x;
 }
 pub fn setHit(v: *View, p: *const core.Project, dev: Id, c: u32, x: f32, key: u64) void {
     const i = paramOfHit(p, dev, c) orelse return;

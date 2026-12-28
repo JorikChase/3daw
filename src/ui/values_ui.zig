@@ -668,7 +668,9 @@ fn put(v: *View, p: *const core.Project, t: Target, str: []const u8, verb: []con
     var b: [64]u8 = undefined;
     const c = &v.val.copied;
     const clean = std.mem.trim(u8, str, " \t\r\n");
-    const same = c.len > 0 and std.mem.eql(u8, clean, c.text[0..c.len]) and c.unit == val.unit and val.unit != .host and val.unit != .station;
+    const same = c.len > 0 and std.mem.eql(u8, clean, c.text[0..c.len]) and c.unit == val.unit and val.unit != .host and
+        // the station's knobs share a unit, not a range: exact only where the number reads the same
+        (val.unit != .station or std.mem.eql(u8, clean, format(v, val, c.x, &b)));
     const res: Parsed = if (same) .{ .ok = c.x } else parse(v, val, str);
     switch (res) {
         .ok => |x| {
