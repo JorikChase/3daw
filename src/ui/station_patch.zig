@@ -792,7 +792,7 @@ fn modCables(c: *const Ctx, sc: usize, sp: *const Spots) void {
         if (square) U.hud.path(c.e, &.{ a0, .{ a0[0], lane }, .{ b0[0] + 10, lane }, .{ b0[0] + 10, b0[1] }, b0 }, wd, col, c.clip) else curve(c.e, a0, c1, c2, b0, wd, col, c.clip);
         if (!lit) continue;
         // the bead: how deep, spread along the cable so neighbours do not cover each other
-        const u = 0.3 + 0.07 * @as(f32, @floatFromInt(k % 5));
+        const u = @as(f32, if (square) 0.6 else 0.3) + 0.07 * @as(f32, @floatFromInt(k % 5)); // square: past the caption
         const m = if (square) [2]f32{ a0[0] + (b0[0] + 10 - a0[0]) * u, lane } else bez(a0, c1, c2, b0, u);
         const w: f32 = 30;
         const q: Rect = .{ .x = m[0] - w / 2, .y = m[1] - 7, .w = w, .h = 14 };
