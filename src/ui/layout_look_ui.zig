@@ -29,6 +29,7 @@ const fglass = @import("float_glass.zig");
 const wg = @import("layout/widgets.zig");
 const sm = @import("settings_menu.zig");
 const cm = @import("ctx_menu.zig");
+const plooks = @import("panel_looks.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -55,7 +56,7 @@ pub const State = struct {
 };
 
 /// What a click does (`Target.ll` = op << 16 | value).
-pub const Op = enum(u8) { tab, ws, ws_save, ws_rename, ws_reset, default_setup, look, glass_app, menus, lab_look, panel, view, more, place, glass, size, split, remove, done };
+pub const Op = enum(u8) { tab, ws, ws_save, ws_rename, ws_reset, default_setup, look, glass_app, menus, lab_look, panel, view, more, place, glass, size, split, remove, panel_look, panel_pal, done };
 
 pub fn code(op: Op, val: u16) u32 {
     return @as(u32, @intFromEnum(op)) << 16 | val;
@@ -277,6 +278,10 @@ pub fn swapViews(v: *View, a: u16, b: u16) void {
     if (fixedView(ea) or fixedView(eb)) return av.say(v, "The {s} stays where it is", .{if (fixedView(ea)) ea.label() else eb.label()});
     _ = av.apply(v, a, .{ .set_editor = eb }) catch |e| return av.say(v, "Panel: {s}", .{@errorName(e)});
     _ = av.apply(v, b, .{ .set_editor = ea }) catch |e| return av.say(v, "Panel: {s}", .{@errorName(e)});
+    // D196: a view keeps its look and glass when it moves
+    std.mem.swap(at.Name, &t.nodes[a].look, &t.nodes[b].look);
+    std.mem.swap(at.Name, &t.nodes[a].palette, &t.nodes[b].palette);
+    std.mem.swap(at.Glass, &t.nodes[a].glass, &t.nodes[b].glass);
     v.ll.sel = b;
     av.say(v, "{s} \u{2194} {s}", .{ ea.label(), eb.label() });
 }
@@ -356,6 +361,9 @@ pub fn run(v: *View, c: u32) void {
             _ = av.apply(v, st.sel, .close) catch |e| return av.say(v, "Panel: {s}", .{@errorName(e)});
             st.sel = defaultPanel(v);
         },
+        // D196: 0 = same as the app (the look's own colours), else 1 + index into the looks
+        .panel_look => if (validArea(v, st.sel)) plooks.set(v, st.sel, if (val == 0) "" else sm.themes[@min(val, sm.themes.len) - 1].id, null),
+        .panel_pal => if (validArea(v, st.sel)) plooks.set(v, st.sel, null, if (val == 0) "" else sm.themes[@min(val, sm.themes.len) - 1].id),
         .done => close(v),
     }
 }
@@ -372,23 +380,23 @@ pub fn swatchOf(t: *const tk.Tokens) Swatch {
 
 pub const swatches = [sm.themes.len]Swatch{
     // generated: zig build test-ui -Dtest-filter="D191 look swatches" (prints the right rows)
-    .{ .bg = 0xff262422, .inset = 0xff1a1816, .panel = 0xff3a3735, .raised = 0xff4a4745, .header = 0xff403e3c, .accent = 0xff3aa3f2, .text = 0xffcac7c4, .dim = 0xff84817f, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // classic [0]
-    .{ .bg = 0xff262422, .inset = 0xff1a1816, .panel = 0xff3a3735, .raised = 0xff4a4745, .header = 0xff403e3c, .accent = 0xff3aa3f2, .text = 0xffcac7c4, .dim = 0xff84817f, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // classic-tuning [1]
-    .{ .bg = 0xff0c0603, .inset = 0xff120a05, .panel = 0xff1c110a, .raised = 0xff24170e, .header = 0xff1c110a, .accent = 0xff3ab2ff, .text = 0xfff2e4d6, .dim = 0xff87715d, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // console [2]
-    .{ .bg = 0xff1f1d1c, .inset = 0xff191716, .panel = 0xff2a2726, .raised = 0xff353130, .header = 0xff2e2b2a, .accent = 0xff3aa3f2, .text = 0xffe3e6e6, .dim = 0xff716c6b, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // studio-dark [3]
-    .{ .bg = 0xffcdcac9, .inset = 0xffeae9e9, .panel = 0xffd9d7d6, .raised = 0xffc3c0bf, .header = 0xffd1cecd, .accent = 0xff00559a, .text = 0xff181615, .dim = 0xff807c7b, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // studio-light [4]
-    .{ .bg = 0xff000000, .inset = 0xff000000, .panel = 0xff050505, .raised = 0xff0e0e0e, .header = 0xff050505, .accent = 0xff00ffc6, .text = 0xffe8e8e8, .dim = 0xff767676, .c0 = 0xff9a9a9a, .c1 = 0xff7a7a7a, .c2 = 0xffbababa }, // terminal [5]
+    .{ .bg = 0xff262422, .inset = 0xff1a1816, .panel = 0xff3a3735, .raised = 0xff4a4745, .header = 0xff403e3c, .accent = 0xff3aa3f2, .text = 0xffcac7c4, .dim = 0xffbab8b7, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // classic [0]
+    .{ .bg = 0xff262422, .inset = 0xff1a1816, .panel = 0xff3a3735, .raised = 0xff4a4745, .header = 0xff403e3c, .accent = 0xff3aa3f2, .text = 0xffcac7c4, .dim = 0xffbab8b7, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // classic-tuning [1]
+    .{ .bg = 0xff0c0603, .inset = 0xff120a05, .panel = 0xff1c110a, .raised = 0xff24170e, .header = 0xff1c110a, .accent = 0xff3ab2ff, .text = 0xfff2e4d6, .dim = 0xff968371, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // console [2]
+    .{ .bg = 0xff1f1d1c, .inset = 0xff191716, .panel = 0xff2a2726, .raised = 0xff353130, .header = 0xff2e2b2a, .accent = 0xff3aa3f2, .text = 0xffe3e6e6, .dim = 0xff9d9a99, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // studio-dark [3]
+    .{ .bg = 0xffcdcac9, .inset = 0xffeae9e9, .panel = 0xffd9d7d6, .raised = 0xffc3c0bf, .header = 0xffd1cecd, .accent = 0xff00559a, .text = 0xff181615, .dim = 0xff504e4d, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // studio-light [4]
+    .{ .bg = 0xff000000, .inset = 0xff000000, .panel = 0xff050505, .raised = 0xff0e0e0e, .header = 0xff050505, .accent = 0xff00ffc6, .text = 0xffe8e8e8, .dim = 0xff7f7f7f, .c0 = 0xff9a9a9a, .c1 = 0xff7a7a7a, .c2 = 0xffbababa }, // terminal [5]
     .{ .bg = 0xff0f0e0e, .inset = 0xff0b0a0a, .panel = 0xff0f0e0e, .raised = 0xff1e1c1c, .header = 0xff0f0e0e, .accent = 0xff2affe8, .text = 0xffeef2f2, .dim = 0xff8a8686, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // field [6]
-    .{ .bg = 0xff0a0808, .inset = 0xff060505, .panel = 0xff0d0b0b, .raised = 0xff171414, .header = 0xff0d0b0b, .accent = 0xff3ab2ff, .text = 0xffdfdcdc, .dim = 0xff766f6f, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // minimal [7]
-    .{ .bg = 0xff050505, .inset = 0xff000000, .panel = 0xff0a0b0b, .raised = 0xff101212, .header = 0xff0a0b0b, .accent = 0xff3aeef2, .text = 0xffe6f1f4, .dim = 0xff6a7577, .c0 = 0xff3aeef2, .c1 = 0xff8ad35f, .c2 = 0xffffb8c9 }, // 3die [8]
-    .{ .bg = 0xff04070a, .inset = 0xff020406, .panel = 0xff060b10, .raised = 0xff0a1017, .header = 0xff060b10, .accent = 0xff00b0ff, .text = 0xffb8e7ff, .dim = 0xff3a6a8a, .c0 = 0xff00b0ff, .c1 = 0xff2a8ac9, .c2 = 0xff00b0ff }, // 3die-amber [9]
-    .{ .bg = 0xff000000, .inset = 0xff000000, .panel = 0xff050505, .raised = 0xff0c0c0c, .header = 0xff050505, .accent = 0xffffffff, .text = 0xffffffff, .dim = 0xff6a6a6a, .c0 = 0xffffffff, .c1 = 0xffe0e0e0, .c2 = 0xffffffff }, // 3die-mono [10]
+    .{ .bg = 0xff0a0808, .inset = 0xff060505, .panel = 0xff0d0b0b, .raised = 0xff171414, .header = 0xff0d0b0b, .accent = 0xff3ab2ff, .text = 0xffdfdcdc, .dim = 0xff878181, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // minimal [7]
+    .{ .bg = 0xff050505, .inset = 0xff000000, .panel = 0xff0a0b0b, .raised = 0xff101212, .header = 0xff0a0b0b, .accent = 0xff3aeef2, .text = 0xffe6f1f4, .dim = 0xff737e80, .c0 = 0xff3aeef2, .c1 = 0xff8ad35f, .c2 = 0xffffb8c9 }, // 3die [8]
+    .{ .bg = 0xff04070a, .inset = 0xff020406, .panel = 0xff060b10, .raised = 0xff0a1017, .header = 0xff060b10, .accent = 0xff00b0ff, .text = 0xffb8e7ff, .dim = 0xff4c7895, .c0 = 0xff00b0ff, .c1 = 0xff2a8ac9, .c2 = 0xff00b0ff }, // 3die-amber [9]
+    .{ .bg = 0xff000000, .inset = 0xff000000, .panel = 0xff050505, .raised = 0xff0c0c0c, .header = 0xff050505, .accent = 0xffffffff, .text = 0xffffffff, .dim = 0xff7d7d7d, .c0 = 0xffffffff, .c1 = 0xffe0e0e0, .c2 = 0xffffffff }, // 3die-mono [10]
     .{ .bg = 0xffe6edef, .inset = 0xffffffff, .panel = 0xfff1f6f7, .raised = 0xffffffff, .header = 0xfff1f6f7, .accent = 0xff111111, .text = 0xff111111, .dim = 0xff62686a, .c0 = 0xff00d5e8, .c1 = 0xff6ba800, .c2 = 0xff00d5e8 }, // 3die-paper [11]
-    .{ .bg = 0xff080a06, .inset = 0xff040603, .panel = 0xff0d100a, .raised = 0xff13180f, .header = 0xff0d100a, .accent = 0xffc8f5b8, .text = 0xffe4f5df, .dim = 0xff687d5f, .c0 = 0xffc8f5b8, .c1 = 0xffa8b87f, .c2 = 0xffc8f5b8 }, // 3die-phosphor [12]
-    .{ .bg = 0xff060303, .inset = 0xff000000, .panel = 0xff0c0707, .raised = 0xff160d0d, .header = 0xff0c0707, .accent = 0xff6be9f6, .text = 0xfff5ebec, .dim = 0xff866f6f, .c0 = 0xffc87aff, .c1 = 0xff6be9f6, .c2 = 0xffc87aff }, // 3die-specimen [13]
+    .{ .bg = 0xff080a06, .inset = 0xff040603, .panel = 0xff0d100a, .raised = 0xff13180f, .header = 0xff0d100a, .accent = 0xffc8f5b8, .text = 0xffe4f5df, .dim = 0xff76896e, .c0 = 0xffc8f5b8, .c1 = 0xffa8b87f, .c2 = 0xffc8f5b8 }, // 3die-phosphor [12]
+    .{ .bg = 0xff060303, .inset = 0xff000000, .panel = 0xff0c0707, .raised = 0xff160d0d, .header = 0xff0c0707, .accent = 0xff6be9f6, .text = 0xfff5ebec, .dim = 0xff917d7d, .c0 = 0xffc87aff, .c1 = 0xff6be9f6, .c2 = 0xffc87aff }, // 3die-specimen [13]
     .{ .bg = 0xfff2c95f, .inset = 0xd81f1603, .panel = 0x247a4a0a, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff5ff7c9, .text = 0xfffffbf2, .dim = 0xfff8eed6, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio [14]
     .{ .bg = 0xff2a1204, .inset = 0xd81f1603, .panel = 0x20000000, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff39ffb4, .text = 0xfffffbf2, .dim = 0xfff8eed6, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio-abyss [15]
-    .{ .bg = 0xfffbc46c, .inset = 0xd81f1603, .panel = 0x247a4a0a, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff5ff7c9, .text = 0xfffffbf2, .dim = 0xfff8eed6, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio-daylight [16]
+    .{ .bg = 0xfffbc46c, .inset = 0xd81f1603, .panel = 0x247a4a0a, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff5ff7c9, .text = 0xfffffbf2, .dim = 0xfffcf7eb, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio-daylight [16]
     .{ .bg = 0xff2c2326, .inset = 0xff20191b, .panel = 0xff392d31, .raised = 0xff4a3a3f, .header = 0xff3f3338, .accent = 0xffa1b3ff, .text = 0xfff7e9ef, .dim = 0xffc3aab3, .c0 = 0xffa1b3ff, .c1 = 0xffb5e39d, .c2 = 0xffa0e8b5 }, // soft-console [17]
     .{ .bg = 0xfff0e5e9, .inset = 0xffe8d8de, .panel = 0xfffaf4f6, .raised = 0xffffffff, .header = 0xfff4eaee, .accent = 0xff334ab4, .text = 0xff2f2328, .dim = 0xff735861, .c0 = 0xff788de5, .c1 = 0xff93c46c, .c2 = 0xff6fcf8c }, // soft-console-light [18]
     .{ .bg = 0xff2b1214, .inset = 0xff220d0f, .panel = 0xff3d1b1e, .raised = 0xff58282c, .header = 0xff502226, .accent = 0xff2ecfff, .text = 0xfffff2f4, .dim = 0xffdca5ab, .c0 = 0xff6e3dff, .c1 = 0xffa8e62e, .c2 = 0xff3af0b6 }, // arcade [19]
@@ -790,15 +798,66 @@ fn inspector(v: *View, w: f32) void {
     if (nd.editor == .specimen_lab) {
         k.end();
         labLooksRow(v, @min(96, (w - 24) / 4), true);
-    } else {
-        k.text("uses the app look (Looks)", .{ .face = .micro, .color = t.text_dim });
-        k.end();
+        row(k, t, "Frame");
     }
+    lookGrid(v, "ll.panel_look", .panel_look, nd.look.slice(), "Same as app", v.tok.look.id.slice(), w - 64);
+    k.end();
+    row(k, t, "Colours");
+    lookGrid(v, "ll.panel_pal", .panel_pal, nd.palette.slice(), "The look's own", if (nd.look.len > 0) nd.look.slice() else v.tok.look.id.slice(), w - 64);
+    k.end();
     row(k, t, "Panel");
     chip(v, "ll.split", 0, .split, 0, "Split right", false, 0);
     chip(v, "ll.split", 1, .split, 1, "Split below", false, 0);
     chip(v, "ll.remove", null, .remove, 0, "Remove", false, 0);
     k.end();
+}
+
+/// The index of a look id in the lists (null: not one of them).
+pub fn lookIndex(id: []const u8) ?usize {
+    for (sm.themes, 0..) |x, i| if (std.mem.eql(u8, x.id, id)) return i;
+    return null;
+}
+
+/// D196: "same as the app" and every look as a small picture, with the picked one's name.
+fn lookGrid(v: *View, id: []const u8, op: Op, cur: []const u8, same: []const u8, same_id: []const u8, w: f32) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    const cw: f32 = 30;
+    const gap: f32 = 4;
+    const per: usize = @max(1, @as(usize, @intFromFloat((w + gap) / (cw + gap))));
+    k.box(.{ .w = .grow, .dir = .column, .gap = gap });
+    const ci: ?usize = if (cur.len == 0) null else lookIndex(cur);
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 20, .gap = 8, .cross = .center });
+    chip(v, id, 0, op, 0, same, cur.len == 0, 0);
+    if (cur.len > 0) k.text(if (ci) |i| sm.themes[i].label else k.fmt("{s}", .{cur}), .{ .face = .xs_medium, .color = t.text_primary });
+    k.end();
+    _ = same_id;
+    var i: usize = 0;
+    while (i < sm.themes.len) {
+        k.box(.{ .w = .grow, .gap = gap });
+        var c: usize = 0;
+        while (c < per and i < sm.themes.len) : ({
+            c += 1;
+            i += 1;
+        }) {
+            const on = ci != null and ci.? == i;
+            k.box(.{ .id = id, .idx = @intCast(i + 1), .tag = .{ .ll = code(op, @intCast(i + 1)) }, .role = "button", .name = sm.themes[i].label, .states = k.fmt(",\"checked\":{},\"look\":\"{s}\"", .{ on, sm.themes[i].id }), .actions = "[\"click\"]", .w = .fixed, .wv = cw, .pad = .all(2), .radius = 4, .border = if (on) t.accent else null });
+            k.leaf(.{ .w = .grow, .h = .fixed, .hv = 18, .custom = if (op == .panel_look) drawSwatch else drawColours, .custom_ctx = k.keep(SwatchCtx, .{ .s = swatches[i] }) });
+            k.end();
+        }
+        k.end();
+    }
+    k.end();
+}
+
+/// A palette: its panel colour with the accent, the text and two clip colours.
+fn drawColours(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const s = (@as(*const SwatchCtx, @ptrCast(@alignCast(ctx)))).s;
+    e.rect(r, s.bg | 0xff000000, 3, clip);
+    e.rect(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = r.h - 2 }, s.panel, 2, clip);
+    const cs = [_]u32{ s.accent, s.text, s.c0, s.c1 };
+    const w = (r.w - 6) / cs.len;
+    for (cs, 0..) |c, j| e.rect(.{ .x = r.x + 3 + w * @as(f32, @floatFromInt(j)), .y = r.y + 4, .w = w - 1, .h = r.h - 8 }, c | 0xff000000, 1, clip);
 }
 
 fn panelsPart(v: *View, inner: f32, map_h: f32) void {

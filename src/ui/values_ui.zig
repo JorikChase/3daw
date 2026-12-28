@@ -880,7 +880,7 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
     f.rect = r;
     const bg = t.text_primary | 0xff000000; // inverted, so it reads over any panel and look
     e.rect(r, bg, t.radius_md, full);
-    vw.textFit(e, .xs_medium, s, r.x + 8, r.y + 14, vw.inkOn(t, bg), w - 16, full);
+    vw.textFit(e, .xs_medium, s, r.x + 8, r.y + 14, vw.inkOn(t, bg), w - 15, full); // 1 pt over the measure: rounding must not cut it
 }
 
 pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.TreeFilter) !void {

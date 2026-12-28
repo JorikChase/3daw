@@ -132,7 +132,7 @@ fn ring(e: *draw.Emitter, n: vw.Node, c: tk.Rgba, w: f32) void {
 
 /// Last in the frame: hover, pressed and focus over whatever drew the control.
 pub fn emit(v: *View, e: *draw.Emitter) void {
-    const t = &v.tok;
+    const t = tokensAt(v, v.hover); // D196: the marks of the panel they lie on
     const pressed_on = v.pressed != .none and std.meta.eql(v.pressed, v.hover);
     // reverb knobs/handles and EQ v2 nodes/knobs draw their own round hover/pressed look
     // D109: so do the glass switches (the overlay would lie over the glass knob)
@@ -145,7 +145,15 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
         .button, .value, .grab => if (topNode(v, v.hover)) |n| overlay(e, n, if (pressed_on) t.state_pressed else t.state_hover, t.radius_sm),
         else => {},
     };
-    if (v.focus_visible) if (topNode(v, v.focus)) |n| ring(e, n, t.focus_ring, 1.5);
+    if (v.focus_visible) if (topNode(v, v.focus)) |n| ring(e, n, tokensAt(v, v.focus).focus_ring, 1.5);
+}
+
+/// The tokens of the panel a control sits in (a menu or dialog over it is the app's).
+fn tokensAt(v: *View, target: Target) *const @import("tokens.zig").Tokens {
+    if (v.dialog != .none or v.ctx.open or v.pal.open or v.ws.menu.open) return &v.tok;
+    const n = topNode(v, target) orelse return &v.tok;
+    const pl = @import("panel_looks.zig");
+    return pl.of(v, pl.under(v, n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2) orelse return &v.tok);
 }
 
 // ------------------------------------------------------------------ keyboard focus

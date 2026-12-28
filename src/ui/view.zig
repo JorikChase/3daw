@@ -36,6 +36,7 @@ const trackorg = @import("trackorg_ui.zig");
 /// Live-style Clip View for audio clips: property boxes + sample editor (docs/clip-view.md).
 pub const clip_view = @import("clip_view_ui.zig");
 pub const values = @import("values_ui.zig");
+pub const plooks = @import("panel_looks.zig");
 pub const wg = @import("layout/widgets.zig");
 pub const main_meter = @import("main_meter_ui.zig");
 pub const clip_view_midi = @import("clip_view_midi.zig");
@@ -1226,6 +1227,8 @@ pub const View = struct {
     focus_visible: bool = false,
     /// Bumped by `setTokens` (the window re-derives its clear colour).
     theme_gen: u32 = 0,
+    /// D196: panels with their own look (panel_looks.zig).
+    plook: plooks.State = .{},
     /// D65 animation clock (window.zig ticks it; headless stays at t = 0).
     anim: @import("anim.zig").Clock = .{},
     /// D109: the Liquid Glass switches' springs, per control id (Aero and 3die looks).
@@ -1303,6 +1306,7 @@ pub const View = struct {
         v.requests.deinit(v.gpa);
         v.nodes.deinit(v.gpa);
         v.val.labels.deinit(v.gpa);
+        v.plook.deinit(v.gpa);
         v.meters.deinit(v.gpa);
         v.gpa.free(v.instances);
         v.gpa.free(v.plot.buf);
@@ -2774,6 +2778,8 @@ pub const View = struct {
         trackorg.emit(v, &e, L, p, false); // D121 drop line over the mixer / Session
         if (L.arr.w > 0 and L.ruler.h > 0) {
             v.node(.arrangement, L.arr, L.arr);
+            const pl = plooks.beginDocked(v, &e, v.ws.arr); // D196: its own look
+            defer plooks.end(v, pl);
             v.emitArrangement(&e, L, p);
             arrsel.emit(v, &e, L, p); // time selection, insert marker, multi-selection
             stretch_ui.emit(v, &e, L, p); // D118 Shift-drag stretch preview
@@ -2788,8 +2794,14 @@ pub const View = struct {
             arrsel.emitMarkers(v, &e, L, p); // start / end markers (⌘F9, ⌘F12)
             collab_ui.emitArrangement(v, &e, L, p); // peers' playheads, view bands, media waits
         }
-        if (L.top.h > 0) v.emitTransport(&e, L, p);
+        if (L.top.h > 0) {
+            const pl = plooks.beginDocked(v, &e, v.ws.bar);
+            defer plooks.end(v, pl);
+            v.emitTransport(&e, L, p);
+        }
         if (L.panel.h > 0 and L.panel.w > 0) {
+            const pl = plooks.beginDocked(v, &e, v.ws.detail);
+            defer plooks.end(v, pl);
             clip_view.sync(v, p); // the Clip slot follows the selected clip (audio here, MIDI in the piano roll)
             if (clip_view.shown(v)) clip_view.emit(v, &e, L, p) else if (L.pr_embed and clip_view_midi.embedded(v)) clip_view_midi.emit(v, &e, L, p) else if (v.bottom == .piano) piano.emit(v, &e, L, p) else devices.emitPanel(v, &e, L, p);
         }
@@ -2893,7 +2905,8 @@ pub const View = struct {
 
     fn emitTransport(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) void {
         const t = &v.tok;
-        if (skin.framed(t)) return console.transport(v, e, L, p);
+        // the Live control row has controls the instrument transport lacks: a look never hides them
+        if (skin.framed(t) and L.live_bar.h <= 0) return console.transport(v, e, L, p);
         const s = v.status;
         const R = transportRects(L);
         const full = Rect{ .w = L.w, .h = L.h };
@@ -3618,6 +3631,7 @@ pub const View = struct {
         try av.writeTree(v, w, &first, filter, L); // workspace tabs, areas, dividers, corners (D27)
         try ctx_menu.writeTree(v, w, &first, filter); // D81
         try devtools.report.writeTree(v, w, &first, filter); // D157
+        try values.writeTree(v, w, &first, filter); // D193
         try help_ui.writeTree(v, w, &first, filter);
         try guide_ui.writeTree(@constCast(v), w, &first, filter); // D166
         try drop_ui.writeTree(v, w, &first, filter); // D188 drag preview

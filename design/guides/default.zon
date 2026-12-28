@@ -129,7 +129,7 @@
         // ---- mix
         .{
             .target = "arrangement.track.{sel}.header.gain",
-            .say = "Drag the volume up or down (or double-click it and type a value).",
+            .say = "Drag the volume up or down (or click it and type a value; double-click puts it back).",
             .done = .{ .{ .changes = "arrangement.track.{sel}.header.gain" } },
             .show = .{ .{ .drag = .{ .from = "arrangement.track.{sel}.header.gain", .dy = 12 } } },
         },

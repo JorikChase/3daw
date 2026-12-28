@@ -42,6 +42,9 @@ pub const Node = struct {
     tool_device: u64 = 0,
     /// Ours (D191): this panel's glass, "" / "auto", "clear" or "solid".
     glass: []const u8 = "",
+    /// Ours (D196): this panel's own look and palette (theme ids), "" = same as the app.
+    look: []const u8 = "",
+    palette: []const u8 = "",
     children: []const Node = &.{},
 };
 
@@ -216,6 +219,8 @@ fn addNode(t: *at.Tree, parent: u16, n: *const Node) LoadError!u16 {
         .zoom = if (n.zoom > 0) n.zoom else 1,
         .time_zoom = n.time_zoom,
         .glass = std.meta.stringToEnum(at.Glass, n.glass) orelse .auto,
+        .look = at.Name.from(n.look),
+        .palette = at.Name.from(n.palette),
     };
     for (n.alt_editors) |a| {
         if (node.n_alt == node.alt.len) break;
@@ -289,6 +294,8 @@ fn nodeOut(arena: std.mem.Allocator, t: *const at.Tree, i: u16) !Node {
         .time_zoom = n.time_zoom,
         .tool_device = n.tool_dev,
         .glass = if (n.glass == .auto) "" else @tagName(n.glass),
+        .look = try arena.dupe(u8, n.look.slice()),
+        .palette = try arena.dupe(u8, n.palette.slice()),
         .children = kids,
     };
 }
