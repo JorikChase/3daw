@@ -1,7 +1,7 @@
-# Synth Station: report (first part)
+# Synth Station: report (steps 1 to 4, and the presets)
 
-Steps 1 and 2 of the plan (engine choice, embedding), a basic usable panel and the presets. The
-panel's other designs and the HUD look are not started. Guide:
+Engine, embedding, presets, the modular panel with its patch view, three designs and saved layouts.
+The HUD look (step 5) is not started. Guide:
 [docs/synth-station.md](../../synth-station.md).
 
 ## Sound (measured in code, `src/engine/station_tests.zig`)
@@ -22,14 +22,21 @@ panel's other designs and the HUD look are not started. Guide:
 
 ## Panel (`scripts/usertest_synth_station.py`, offscreen, no sound)
 
-All checks pass (`results.json`): the panel in the rack (72 controls) and as an area (225), no knobs
-overlapping, a preset loads and is one undo step, a cable is made by dragging, a clip plays and the
-scope, spectrum and live dots move.
+24 of 24 checks pass (`results.json`), among them: no knobs or modules overlap; a typed "1.5 kHz"
+arrives, double-click resets, copy and paste work; switching designs leaves the project untouched; a
+cable is made by dragging in Page and in Patch; an effect is added and carried to the front of its
+chain; the pad moves two macros; a named layout is still there after quitting and starting again.
 
 | | |
 |---|---|
-| ![rack](shots/01-rack.png) In the device rack | ![playing](shots/06-playing.png) Full panel, playing |
-| ![presets](shots/03-presets.png) Presets | ![no engine](shots/20-engine-missing.png) A build without the engine |
+| ![page](shots/06-playing.png) Page, playing | ![patch](shots/17-patch-edited.png) Patch |
+| ![play](shots/18-play.png) Play | ![own layout](shots/20-layout-own.png) A layout of one's own |
+| ![light patch](shots/21-look-studio-light.png) Patch in a light look | ![black page](shots/22-look-terminal.png) Page in a black look |
+| ![rack patch](shots/24-rack-patch.png) Patch in the rack | ![rack play](shots/25-rack-play.png) Play in the rack |
+| ![presets](shots/03-presets.png) Presets | ![no engine](shots/26-engine-missing.png) A build without the engine (older panel) |
+
+The panel's own tests (`src/ui/station_test.zig`) draw every design at three sizes with every fifth
+preset, and check that each patch edit is one undo step.
 
 ## Tests
 
@@ -69,21 +76,31 @@ Full suite with `main` merged in (`zig build test`): exit 0, 118/118 steps, 1187
 - **Drums may be louder** (limit −8 dB instead of −11): a held 808-style boom, "Long Boom", is
   −9.3 dB, about 6 dB above the next loudest preset.
 - **No factory content** of the engine: own wavetables and presets only.
-- The panel takes the app's theme, and any section can fill it, instead of nested pages.
+- **The three designs are three ways of working**, not recolours: all controls, the signal's way, and
+  performing. All take the app's look or the panel's own (D196).
+- **Patch view places are computed**, not free: it stays tidy, needs nothing saved, and collaborators
+  see the same picture. Only what is on is shown.
+- **An effect with automation or a 3DAW modulator on it cannot be moved**, because both address the
+  slot. Moving those along would need a new kind of edit.
+- **Layouts are per user**, in the workspace's preferences, not in the project; the rack keeps its own
+  choice of design.
+- **Filter cables follow a measurement of the engine**: in the serial routings "Both" sounds the same
+  as "Filter 1", so no cable past filter 1 is drawn. A test holds this.
 
 ## Not finished
 
-- Steps 3 to 5: the full modular panel with a patch view, at least three switchable designs, the
-  HUD study and look.
+- Step 5: the HUD study and look.
 - No editor for the step-sequencer, drawn (MSEG) and formula LFO shapes; they are hidden from the
-  list. The oscillator with audio input, and the effects for Airwindows, convolution and audio
-  input, are not offered.
+  list. The drawn ones should reuse the timeline's curve editor (`claude/timeline-tools-6f5d08`, not
+  merged yet), and their points need storage beside the parameters: only 59 of the 1024 are free.
+- The oscillator with audio input, and the effects for Airwindows, convolution and audio input, are
+  not offered.
 - The web build has no engine.
 - After a stop in realtime, the noise inside the tape and spring effects does not start over, so a
   second playback can differ from an export in that noise.
 - Notes start on a grid of 32 samples (0.7 ms at 48 kHz).
 - The presets were judged by measurements only; nobody has listened to them.
-- The chosen section, scene and tabs of the panel are not saved between sessions.
+- In the low rack the patch view needs scrolling to reach the modulation sources.
 
 ## Seen, not changed
 

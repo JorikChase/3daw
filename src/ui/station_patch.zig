@@ -432,7 +432,7 @@ pub fn draw(c0: *const Ctx, r0: Rect) void {
     const b: Rect = .{ .x = r.x + r.w - 98, .y = r.y + r.h - 28, .w = 90, .h = 20 };
     c.spots = null;
     c.e.rect(b, c.acc, 4, c.clip);
-    c.centered("+ Add module", b, b.y + 13.5, U.onColor(c.t));
+    c.centered("+ Add module", b, b.y + 13.5, U.onColor(c.t, c.acc));
     c.hit(.add, 2, b);
 }
 
@@ -670,7 +670,7 @@ fn soundCables(c: *const Ctx, q: *const View, sc: usize) void {
             const e = into(q, t).?;
             const b: Rect = .{ .x = e[0] - 15, .y = e[1] - 6 + 13 * @as(f32, @floatFromInt(m % 3)), .w = 12, .h = 12 };
             c.e.rect(b, c.acc, 6, c.clip);
-            c.label("×", b.x + 3, b.y + 9.5, 10, U.onColor(c.t));
+            c.label("×", b.x + 3, b.y + 9.5, 10, U.onColor(c.t, c.acc));
             c.hit(.unroute, m * 2 + k, b);
         };
     }
@@ -780,13 +780,16 @@ fn modCables(c: *const Ctx, sc: usize, sp: *const Spots) void {
         const q: Rect = .{ .x = m[0] - w / 2, .y = m[1] - 7, .w = w, .h = 14 };
         c.e.rect(q, c.mod, 7, c.clip);
         var nb: [16]u8 = undefined;
-        c.centered(std.fmt.bufPrint(&nb, "{d:.0}", .{r.depth * 100}) catch "", q, q.y + 10.5, U.onColor(c.t));
+        c.centered(std.fmt.bufPrint(&nb, "{d:.0}", .{r.depth * 100}) catch "", q, q.y + 10.5, U.onColor(c.t, c.mod));
         c.hit(.wire, k, q);
     }
     if (elsewhere > 0) {
         var nb: [64]u8 = undefined;
         const at = s.pv[c.host].at;
-        c.label(std.fmt.bufPrint(&nb, "{d} more cable{s} in the other scene or on a part that is off", .{ elsewhere, if (elsewhere == 1) "" else "s" }) catch "", at.x + 10, at.y + at.h - 7, 330, c.dim);
+// on a plate of its own: in the low rack modules reach down here
+        const q: Rect = .{ .x = at.x + 6, .y = at.y + at.h - 20, .w = 300, .h = 16 };
+        c.e.rect(q, c.t.surface_inset, 3, c.clip);
+                c.label(std.fmt.bufPrint(&nb, "{d} more cable{s} in the other scene or on a part that is off", .{ elsewhere, if (elsewhere == 1) "" else "s" }) catch "", at.x + 10, at.y + at.h - 7, 330, c.dim);
     }
 }
 

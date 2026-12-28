@@ -205,7 +205,7 @@ pub const Ctx = struct {
     pub fn chip(c: *const Ctx, r: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
         const bg = if (on) c.acc else c.t.surface_raised;
         c.e.rect(r, bg, c.t.radius_sm, c.clip);
-        c.centered(s, r.inset(2), r.y + r.h / 2 + 3.5, if (on) onColor(c.t) else c.ink);
+        c.centered(s, r.inset(2), r.y + r.h / 2 + 3.5, if (on) onColor(c.t, c.acc) else c.ink);
         c.hit(h, i, r);
     }
 };
@@ -223,8 +223,14 @@ pub fn arrow(c: *const Ctx, cx: f32, cy: f32, dir: enum { down, left, right }, c
     }
 }
 
-pub fn onColor(t: *const tk.Tokens) tk.Rgba {
-    return if (t.text_on_accent != 0) t.text_on_accent else tk.rgba(0, 0, 0, 255);
+/// Text on a filled `bg`: the look's own colour when it can be read there, else black or white
+/// (one of those two always reaches 4.5:1).
+pub fn onColor(t: *const tk.Tokens, bg: tk.Rgba) tk.Rgba {
+    const th = @import("theme.zig");
+    if (t.text_on_accent != 0 and th.contrast(t.text_on_accent, bg) >= 4.5) return t.text_on_accent;
+    const k = tk.rgba(0, 0, 0, 255);
+    const w = tk.rgba(255, 255, 255, 255);
+    return if (th.contrast(k, bg) >= th.contrast(w, bg)) k else w;
 }
 
 /// Current value 0..1 of parameter `i`.
@@ -593,7 +599,7 @@ fn effects(c: *const Ctx, r: Rect, in: Rect, big: bool) void {
         const cr: Rect = .{ .x = gx + lab + w * @as(f32, @floatFromInt(k % 4)), .y = ch.y, .w = w - 2, .h = 15 };
         const on = c.p[S.fxType(S.fx_order[k])] != 0;
         const sel = s.slot == k;
-        c.e.rect(cr, if (on) tk.mix(c.t.surface_raised, c.acc, 0.55) else c.t.surface_inset, c.t.radius_sm, c.clip);
+        c.e.rect(cr, if (on) tk.mix(c.t.surface_raised, c.acc, 0.55) else c.t.surface_raised, c.t.radius_sm, c.clip);
         if (sel) c.e.rect(.{ .x = cr.x, .y = cr.y + cr.h - 2, .w = cr.w, .h = 2 }, c.ink, 0, c.clip);
         c.hit(.slot, k, cr);
     }
@@ -1008,7 +1014,7 @@ pub fn sourceStrip(c: *const Ctx, r: Rect) void {
         const q: Rect = .{ .x = x, .y = r.y, .w = w, .h = r.h };
         const on = s.src == src;
         c.e.rect(q, if (on) c.mod else c.t.surface_raised, r.h / 2, c.clip);
-        c.centered(name, q, r.y + r.h / 2 + 3.5, if (on) onColor(c.t) else c.ink);
+        c.centered(name, q, r.y + r.h / 2 + 3.5, if (on) onColor(c.t, c.mod) else c.ink);
         // its value now, as a line under the name
         const val = s.srcs[s.scene][S.sources[src].id];
         if (s.live and !on) c.e.rect(.{ .x = q.x + 7, .y = q.y + q.h - 2.5, .w = (q.w - 14) * std.math.clamp(@abs(val), 0, 1), .h = 1.5 }, c.mod, 0, c.clip);
@@ -1286,7 +1292,7 @@ pub fn popover(c: *const Ctx) void {
                 const q: Rect = .{ .x = box.x + 4 + cw * @as(f32, @floatFromInt(at / rows)), .y = box.y + 4 + rh * @as(f32, @floatFromInt(at % rows)), .w = cw - 2, .h = rh - 1 };
                 at += 1;
                 if (k == cur) c.e.rect(q, c.acc, 3, c.clip);
-                c.label(x, q.x + 7, q.y + 11.5, q.w - 9, if (k == cur) onColor(c.t) else c.ink);
+                c.label(x, q.x + 7, q.y + 11.5, q.w - 9, if (k == cur) onColor(c.t, c.acc) else c.ink);
                 c.hit(.choose, k, q);
             }
         },
@@ -1301,7 +1307,7 @@ pub fn popover(c: *const Ctx) void {
             for (cats, 0..) |k, i| {
                 const q: Rect = .{ .x = box.x + 4, .y = box.y + 4 + ch * @as(f32, @floatFromInt(i)), .w = 74, .h = ch - 1 };
                 if (s.cat == i) c.e.rect(q, c.acc, 3, c.clip);
-                c.label(k.label(), q.x + 7, q.y + ch / 2 + 3, q.w - 8, if (s.cat == i) onColor(c.t) else c.ink);
+                c.label(k.label(), q.x + 7, q.y + ch / 2 + 3, q.w - 8, if (s.cat == i) onColor(c.t, c.acc) else c.ink);
                 c.hit(.preset_cat, i, q);
             }
             const now = presetNow(c.p);
@@ -1313,7 +1319,7 @@ pub fn popover(c: *const Ctx) void {
                 const q: Rect = .{ .x = box.x + 86 + cw * @as(f32, @floatFromInt(at / rows)), .y = box.y + 4 + rh * @as(f32, @floatFromInt(at % rows)), .w = cw - 4, .h = rh - 1 };
                 at += 1;
                 c.e.rect(q, if (now == i) c.acc else c.t.surface_hover, 3, c.clip);
-                c.label(pr.name, q.x + 7, q.y + 12, q.w - 9, if (now == i) onColor(c.t) else c.ink);
+                c.label(pr.name, q.x + 7, q.y + 12, q.w - 9, if (now == i) onColor(c.t, c.acc) else c.ink);
                 c.hit(.preset_row, i, q);
             }
             c.label("Press to load, hold to hear it. Undo returns to your sound.", box.x + 88, box.y + box.h - 7, box.w - 94, c.dim);
@@ -1350,7 +1356,7 @@ fn arrList(c: *const Ctx) void {
 }
 pub fn listRow(c: *const Ctx, q: Rect, s: []const u8, on: bool, h: Hit, i: usize) void {
     if (on) c.e.rect(q, c.acc, 3, c.clip);
-    c.label(s, q.x + 7, q.y + q.h / 2 + 3.5, q.w - 9, if (on) onColor(c.t) else c.ink);
+    c.label(s, q.x + 7, q.y + q.h / 2 + 3.5, q.w - 9, if (on) onColor(c.t, c.acc) else c.ink);
     c.hit(h, i, q);
 }
 
@@ -1376,7 +1382,7 @@ pub fn carried(v: *View, e: *draw.Emitter, full: Rect, name: []const u8, ok: boo
     const t = &v.tok;
     const r: Rect = .{ .x = v.pointer[0] + 10, .y = v.pointer[1] + 6, .w = e.measure(.xs_medium, name) + 18, .h = 20 };
     e.rect(r, if (ok) t.accent else t.surface_hover, 5, full);
-    e.text(.xs_medium, name, r.x + 9, r.y + 14, if (ok) onColor(t) else t.text_primary, full);
+    e.text(.xs_medium, name, r.x + 9, r.y + 14, if (ok) onColor(t, t.accent) else t.text_primary, full);
 }
 /// The index of the `h` target under the pointer.
 pub fn hitAt(v: *const View, h: Hit) ?usize {

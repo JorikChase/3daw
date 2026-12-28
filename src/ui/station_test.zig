@@ -389,3 +389,16 @@ test "station playing view: the pad moves two macros in one undo step, a sound l
     try f.click(.preset_row, 0);
     try testing.expectEqual(@as(usize, 1), f.notes_on);
 }
+
+test "station panel: text on filled buttons reaches 4.5:1 on any colour" {
+    const th = @import("theme.zig");
+    var t: @import("tokens.zig").Tokens = .{};
+    for ([_]u32{ 0, 0xff202020, 0xfff0f0f0 }) |own| {
+        t.text_on_accent = own;
+        var i: u32 = 0;
+        while (i < 4096) : (i += 1) {
+            const bg = 0xff000000 | (i & 15) * 17 | ((i >> 4) & 15) * 17 << 8 | (i >> 8) * 17 << 16;
+            try testing.expect(th.contrast(st.onColor(&t, bg), bg) >= 4.5);
+        }
+    }
+}
