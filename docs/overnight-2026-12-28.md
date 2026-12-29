@@ -96,3 +96,33 @@ coloured fills hold 4.5:1. The compressor's Key button, the monitor switch's "Au
 number and the dividers over a maximised area are fixed ([report](tests/interface/report.md)).
 
 Open: dialogs still have see-through glass; the new HUD look was not checked in the app with these changes.
+
+### Merge 5: rows for any parameter, LFO editors, interface pass, dropout fix (cc5b696, 474c759)
+
+Suite on merged main: 118/118 steps, 1273 of 1294 tests passed, 21 skipped. User tests on the app built
+from it (0.1.874): timeline tools 32/32, handle 11/11, parameter rows 14/14, synth station 24/24.
+
+| | Works now | Report |
+|---|---|---|
+| Timeline steps 4 and 5 (D192) | rows of blocks for EQ, compressor, mixer and plug-in parameters; a handle on selected audio | [timeline tools](tests/timeline-tools/report.md) |
+| Synth Station (D194, D198) | step and drawn LFO editors | [synth station](tests/synth-station/report.md) |
+| Interface pass (D195, D196) | the six workflow presets walked by mouse and keys; clearer missing plug-ins dialog | [report](tests/interface/report.md), [design guide](ux/design-guide.md) |
+| Dropouts | the next 6 s of song audio stay in memory; stretched clips get ready early; offer of a larger buffer | [measurements](perf/2026-12-dropouts.md) |
+
+The run before had one failure, the Link test "alone, Play starts at once" again. The cause was the test:
+it pressed Play in the same moment as it switched Link on, while Link was still resetting its session, and
+other Link programs on the network joined in. It now lets the reset happen, waits for the hand-over and
+skips when it is not alone. The tolerance is the same: no failure in 637 repeats (254 of them skipped,
+run side by side on purpose).
+
+Open:
+
+- Parameter rows were not tried with a real plug-in. The handle works on one track, and its volume only
+  turns down.
+- The branch's click-through run passed 228 of 230 (interface 37/37). Keys only: recording pan automation
+  shows no pan lane (also before this work; app or script, not known), and the workspace step of the script
+  expects the old menu order.
+- Synth Station: scene button B is cut off in a narrow big editor. HUD look: the dot on a lit device tab is
+  hard to see. Recording preset at 1024 x 640: only one whole track above Main.
+- `usertest_timeline_*.py` always run `zig-out/bin/3daw` and ignore `--bin`: rebuild it first.
+- The dropout fix was measured without a sound device; the sampler, synth and plug-ins are not covered.
