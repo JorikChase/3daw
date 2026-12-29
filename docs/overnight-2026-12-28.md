@@ -100,7 +100,7 @@ Open: dialogs still have see-through glass; the new HUD look was not checked in 
 ### Merge 5: rows for any parameter, LFO editors, interface pass, dropout fix (cc5b696, 474c759)
 
 Suite on merged main: 118/118 steps, 1273 of 1294 tests passed, 21 skipped. User tests on the app built
-from it (0.1.874): timeline tools 32/32, handle 11/11, parameter rows 14/14, synth station 24/24.
+from it (0.1.874): timeline tools 32/32, handle 11/11, parameter rows 14/14, waveform after the tools 7/7, synth station 24/24.
 
 | | Works now | Report |
 |---|---|---|
