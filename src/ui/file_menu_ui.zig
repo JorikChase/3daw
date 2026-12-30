@@ -14,7 +14,7 @@ const View = vw.View;
 const Layout = vw.Layout;
 const Rect = draw.Rect;
 
-pub const Act = enum(u8) { new, open, save, save_as, save_copy, export_audio, export_als };
+pub const Act = enum(u8) { new, open, save, save_as, save_copy, history, export_audio, export_als, import_dawproject, export_dawproject };
 
 pub const items = [_]struct { act: Act, label: []const u8 }{
     .{ .act = .new, .label = "New  \u{2318}N" },
@@ -22,8 +22,11 @@ pub const items = [_]struct { act: Act, label: []const u8 }{
     .{ .act = .save, .label = "Save  \u{2318}S" },
     .{ .act = .save_as, .label = "Save As\u{2026}  \u{21e7}\u{2318}S" },
     .{ .act = .save_copy, .label = "Save a Copy\u{2026}" },
+    .{ .act = .history, .label = "Version History\u{2026}  \u{21e7}\u{2318}H" },
     .{ .act = .export_audio, .label = "Export Audio\u{2026}  \u{21e7}\u{2318}R" },
     .{ .act = .export_als, .label = "Export .als\u{2026}" },
+    .{ .act = .import_dawproject, .label = "Import .dawproject\u{2026}" },
+    .{ .act = .export_dawproject, .label = "Export .dawproject\u{2026}" },
 };
 
 pub const button_w: f32 = 44;
@@ -63,13 +66,16 @@ pub fn build(s: *@import("ctx_menu.zig").State) void {
 }
 
 pub fn act(v: *View, k: u8) void {
-    switch (@as(Act, @enumFromInt(@min(k, @intFromEnum(Act.export_als))))) {
+    switch (@as(Act, @enumFromInt(@min(k, @intFromEnum(Act.export_dawproject))))) {
         .new => v.req(.{ .file_action = .new }),
         .open => v.req(.{ .file_action = .open }),
         .save => v.req(.{ .file_action = .save }),
         .save_as => v.req(.{ .file_action = .save_as }),
         .save_copy => v.req(.{ .file_action = .save_copy }),
+        .history => @import("history_ui.zig").togglePanel(v),
         .export_audio => if (v.project) |p| @import("render_ui.zig").open(v, p),
         .export_als => v.req(.{ .file_action = .export_als }),
+        .import_dawproject => v.req(.{ .file_action = .import_dawproject }),
+        .export_dawproject => v.req(.{ .file_action = .export_dawproject }),
     }
 }

@@ -223,6 +223,7 @@ pub fn applyFile(t: *Tokens, root: Obj, warn: ?*Warnings) void {
         setEnum(lk.KnobStyle, &l.control.knob, c.get("knob"));
         if (num(c.get("ticks"))) |x| l.control.ticks = @intFromFloat(std.math.clamp(x, 0, 120));
         setEnum(lk.BarStyle, &l.control.bar, c.get("bar"));
+        setEnum(lk.ButtonStyle, &l.control.button, c.get("button"));
         setEnum(lk.MeterStyle, &l.control.meter, c.get("meter"));
         setEnum(lk.HandleStyle, &l.control.handle, c.get("handle"));
         setNum(&l.control.segment, c.get("segment"));

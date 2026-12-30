@@ -5,11 +5,15 @@
 //! and handlers need no swap. Resolved tokens are cached by look + palette.
 const std = @import("std");
 const tk = @import("tokens.zig");
+const lk = @import("look.zig");
+const prim = @import("prim.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const at = @import("area_tree.zig");
 const av = @import("areas_view.zig");
 const aero = @import("aero_ui.zig");
+const wsp = @import("workspace.zig");
+const sp = @import("style_packs.zig");
 
 const View = vw.View;
 const Rect = draw.Rect;
@@ -48,10 +52,136 @@ pub const Preview = union(enum) {
     none,
     app: struct { look: at.Name, pal: at.Name },
     area: struct { i: u16, look: at.Name, pal: at.Name },
+    pack: struct { id: at.Name },
+};
+
+/// D204: Zen-Browser color/atmosphere transforms + Blender-Preferences app-wide widget overrides.
+/// Every optional field defaults to `null` (= keep the active theme's own value).
+pub const StyleOverride = struct {
+    // Blender-style widget & chrome overrides
+    button: ?lk.ButtonStyle = null,
+    knob: ?lk.KnobStyle = null,
+    bar: ?lk.BarStyle = null,
+    meter: ?lk.MeterStyle = null,
+    tab: ?lk.TabStyle = null,
+    handle: ?lk.HandleStyle = null,
+    corner: ?prim.Corner = null,
+    radius: ?f32 = null,
+    frame: ?lk.Frame = null,
+    brackets: ?bool = null,
+    screws: ?bool = null,
+    viz: ?lk.VizStyle = null,
+    monochrome: ?bool = null,
+    numerals: ?lk.Numerals = null,
+    label_case: ?lk.Case = null,
+    glow: ?f32 = null,
+    // Zen-Browser live color & atmosphere controls
+    hue: f32 = 0,
+    saturation: f32 = 1,
+    lightness: f32 = 0,
+    contrast: f32 = 1,
+    tint_color: tk.Rgba = 0,
+    tint_strength: f32 = 0,
+    accent_color: tk.Rgba = 0,
+
+    pub fn isEmpty(o: StyleOverride) bool {
+        return o.button == null and o.knob == null and o.bar == null and o.meter == null and
+            o.tab == null and o.handle == null and o.corner == null and o.radius == null and
+            o.frame == null and o.brackets == null and o.screws == null and o.viz == null and
+            o.monochrome == null and o.numerals == null and o.label_case == null and o.glow == null and
+            @abs(o.hue) < 0.1 and @abs(o.saturation - 1) < 0.005 and @abs(o.lightness) < 0.005 and
+            @abs(o.contrast - 1) < 0.005 and (o.tint_color == 0 or o.tint_strength < 0.005) and
+            o.accent_color == 0;
+    }
+
+    pub fn apply(o: StyleOverride, t: *tk.Tokens) void {
+        if (o.isEmpty()) return;
+        const theme = @import("theme.zig");
+        const l = &t.look;
+        if (o.button) |x| l.control.button = x;
+        if (o.knob) |x| l.control.knob = x;
+        if (o.bar) |x| l.control.bar = x;
+        if (o.meter) |x| l.control.meter = x;
+        if (o.tab) |x| l.control.tab = x;
+        if (o.handle) |x| l.control.handle = x;
+        if (o.corner) |c| {
+            const classes = [_]lk.Class{ .panel, .device, .display, .control, .chip, .button, .header, .clip, .readout, .overlay };
+            for (classes) |cl| l.shape[@intFromEnum(cl)].corner = @splat(c);
+        }
+        if (o.radius) |r| {
+            const rr = std.math.clamp(r, 0, 12);
+            t.radius_sm = rr;
+            t.radius_md = std.math.clamp(rr * 1.4, rr, 14);
+            t.overlay_radius = @max(rr, 4);
+            const classes = [_]lk.Class{ .control, .chip, .button, .clip, .device, .display, .readout };
+            for (classes) |cl| l.shape[@intFromEnum(cl)].size = @splat(rr);
+        }
+        if (o.frame) |f| {
+            l.shape[@intFromEnum(lk.Class.device)].frame = f;
+            l.shape[@intFromEnum(lk.Class.panel)].frame = f;
+        }
+        if (o.brackets) |b| l.shape[@intFromEnum(lk.Class.device)].brackets = if (b) 8 else 0;
+        if (o.screws) |sc| l.shape[@intFromEnum(lk.Class.device)].screws = sc;
+        if (o.viz) |vz| {
+            l.viz.spectrum = vz;
+            l.viz.waveform = vz;
+            l.viz.gr = vz;
+            l.viz.pitch = vz;
+            l.viz.curve = vz;
+        }
+        if (o.monochrome) |m| l.viz.monochrome = m;
+        if (o.numerals) |n| l.type.numerals = n;
+        if (o.label_case) |lc| l.type.label_case = lc;
+        if (o.glow) |g| l.glow = std.math.clamp(g, 0, 1.5);
+
+        var touched_color = false;
+        if (o.tint_color != 0 and o.tint_strength > 0.005) {
+            const amt = std.math.clamp(o.tint_strength, 0, 0.45);
+            const tc = o.tint_color | 0xff000000;
+            const blend = struct {
+                fn f(dst: tk.Rgba, tint: tk.Rgba, k: f32) tk.Rgba {
+                    const a: u8 = @intCast((dst >> 24) & 0xff);
+                    return tk.withAlpha(tk.mix(dst, tint, k), a);
+                }
+            }.f;
+            t.bg_app = blend(t.bg_app, tc, amt);
+            t.surface_panel = blend(t.surface_panel, tc, amt * 0.9);
+            t.surface_inset = blend(t.surface_inset, tc, amt * 0.75);
+            t.surface_raised = blend(t.surface_raised, tc, amt * 0.85);
+            t.area_header = blend(t.area_header, tc, amt * 0.95);
+            l.device_body = blend(l.device_body, tc, amt * 0.85);
+            l.track_plate = blend(l.track_plate, tc, amt * 0.85);
+            l.display_well = blend(l.display_well, tc, amt * 0.65);
+            if (t.arrangement_lane != 0) t.arrangement_lane = blend(t.arrangement_lane, tc, amt * 0.8);
+            touched_color = true;
+        }
+        if (o.accent_color != 0) {
+            const ac = theme.readable(o.accent_color | 0xff000000, theme.over(t.surface_panel, t.bg_app), 3.0);
+            t.accent = ac;
+            t.accent_soft = tk.mix(t.surface_panel, ac, 0.30);
+            t.selection_inactive = tk.mix(t.surface_panel, ac, 0.16);
+            t.loop_bar = ac;
+            touched_color = true;
+        }
+        const xf = lk.Transform{
+            .hue = std.math.clamp(o.hue, -180, 180),
+            .saturation = std.math.clamp(o.saturation, 0, 2),
+            .lightness = std.math.clamp(o.lightness, -0.35, 0.35),
+            .contrast = std.math.clamp(o.contrast, 0.6, 1.6),
+        };
+        if (!xf.isIdentity()) {
+            const prev = l.transform;
+            l.transform = xf;
+            theme.applyTransform(t);
+            l.transform = prev;
+            touched_color = true;
+        }
+        if (touched_color) theme.fixText(t);
+    }
 };
 
 /// One step of the layout / look undo (⌘Z in the Layout & Look sheet).
-const Snap = struct { ws: at.Name, tree: at.Tree, sizes: av.Sizes, look: at.Name, pal: at.Name, glass_off: bool };
+const Snap = struct { ws: at.Name, tree: at.Tree, sizes: av.Sizes, look: at.Name, pal: at.Name, glass_off: bool, style: StyleOverride, active_pack: at.Name };
 const max_undo = 24;
 
 pub const State = struct {
@@ -68,6 +198,11 @@ pub const State = struct {
     base: tk.Tokens = .{},
     /// The app's palette ("" = the look's own).
     pal: at.Name = .{},
+    /// D204: live Zen + Blender style overrides layered on top of the active look & palette.
+    style: StyleOverride = .{},
+    /// R36: active curated Style Pack id ("" = none / custom) and panel role pairing preference.
+    active_pack: at.Name = .{},
+    pair_panels: bool = true,
     /// Palette to use with the look that was just asked for (undo, start).
     pal_next: ?at.Name = null,
     /// The saved look, asked for in the first frame.
@@ -145,7 +280,7 @@ pub fn tokens(v: *View, look: []const u8, pal: []const u8) ?*const tk.Tokens {
 
 /// The app's own tokens, whatever is previewed or drawing now.
 pub fn appTok(v: *const View) *const tk.Tokens {
-    if (v.plook.pv == .app and v.plook.raw != null) return &v.plook.base;
+    if ((v.plook.pv == .app or v.plook.pv == .pack) and v.plook.raw != null) return &v.plook.base;
     return if (v.plook.on) &v.plook.app else &v.tok;
 }
 
@@ -165,9 +300,69 @@ fn refreshApp(v: *View) void {
     if (s.raw == null) s.raw = v.tok;
     s.base = s.raw.?;
     if (!applyPal(v, &s.base, s.pal.slice())) s.pal = .{};
+    s.style.apply(&s.base);
     s.pv = .none;
     v.tok = s.base;
     v.theme_gen +%= 1;
+}
+
+/// D204: update the live Zen + Blender style overrides and re-resolve tokens immediately.
+pub fn setStyle(v: *View, o: StyleOverride) void {
+    endPreview(v);
+    v.plook.active_pack = .{};
+    v.plook.style = o;
+    refreshApp(v);
+}
+
+/// D204: clear all live style overrides back to the active look's native defaults.
+pub fn resetStyle(v: *View) void {
+    setStyle(v, .{});
+}
+
+/// R36: 1-click apply of a curated StylePack (base look, palette, glass, StyleOverride, and
+/// optional role-based panel pairings). Undoable in a single ⌘Z via `mark(v)`.
+pub fn applyPack(v: *View, pack: *const sp.StylePack, apply_pairings: bool) void {
+    endPreview(v);
+    mark(v);
+    const s = &v.plook;
+    s.active_pack = .from(pack.id);
+    s.style = pack.style;
+    if (pack.glass_off) |goff| v.glass_off = goff;
+    if (apply_pairings) {
+        const t = av.tree(v);
+        var touched = false;
+        for (t.nodes[0..t.n_nodes], 0..) |*n, i| {
+            if (!n.live or !t.isArea(@intCast(i))) continue;
+            n.look = .{};
+            n.palette = .{};
+            n.glass = .auto;
+            if (sp.pairingFor(pack, n.editor)) |pr| {
+                n.look = .from(pr.look);
+                n.palette = .from(pr.palette);
+                if (pr.glass) |g| n.glass = g;
+            }
+            touched = true;
+        }
+        if (touched) t.touch();
+    }
+    const cur = appTok(v).look.id.slice();
+    if (std.mem.eql(u8, cur, pack.base_look)) {
+        s.pal = .from(pack.base_palette);
+        refreshApp(v);
+    } else {
+        s.pal_next = .from(pack.base_palette);
+        if (s.loader) |ld| {
+            var loaded: tk.Tokens = .{};
+            if (ld.load(ld.ctx, pack.base_look, "", &loaded)) {
+                setApp(v, &loaded);
+            } else {
+                refreshApp(v);
+            }
+        } else {
+            refreshApp(v);
+        }
+        v.req(.{ .set_look = .{ .id = pack.base_look } });
+    }
 }
 
 /// The app's palette ("" = the look's own colours).
@@ -184,6 +379,7 @@ pub fn preview(v: *View, p: Preview) void {
         .none => return,
         .app => |x| if (s.pv.app.look.eql(x.look.slice()) and s.pv.app.pal.eql(x.pal.slice())) return,
         .area => |x| if (s.pv.area.i == x.i and s.pv.area.look.eql(x.look.slice()) and s.pv.area.pal.eql(x.pal.slice())) return,
+        .pack => |x| if (s.pv.pack.id.eql(x.id.slice())) return,
     };
     endPreview(v);
     if (p == .app) {
@@ -192,13 +388,22 @@ pub fn preview(v: *View, p: Preview) void {
         s.base = v.tok;
         v.tok = t.*;
         v.theme_gen +%= 1;
+    } else if (p == .pack) {
+        const pack = sp.find(p.pack.id.slice()) orelse return;
+        if (s.raw == null) s.raw = v.tok;
+        const t = tokens(v, pack.base_look, pack.base_palette) orelse return;
+        var tok = t.*;
+        pack.style.apply(&tok);
+        s.base = v.tok;
+        v.tok = tok;
+        v.theme_gen +%= 1;
     }
     s.pv = p;
 }
 
 pub fn endPreview(v: *View) void {
     const s = &v.plook;
-    if (s.pv == .app) {
+    if (s.pv == .app or s.pv == .pack) {
         v.tok = s.base;
         v.theme_gen +%= 1;
     }
@@ -262,7 +467,7 @@ fn snap(v: *View) ?*Snap {
     const w = av.cur(v);
     av.saveSizes(v, w);
     const x = v.gpa.create(Snap) catch return null;
-    x.* = .{ .ws = w.id, .tree = w.tree, .sizes = w.sizes, .look = .from(appTok(v).look.id.slice()), .pal = v.plook.pal, .glass_off = v.glass_off };
+    x.* = .{ .ws = w.id, .tree = w.tree, .sizes = w.sizes, .look = .from(appTok(v).look.id.slice()), .pal = v.plook.pal, .glass_off = v.glass_off, .style = v.plook.style, .active_pack = v.plook.active_pack };
     return x;
 }
 
@@ -299,10 +504,21 @@ pub fn step(v: *View, back: bool) bool {
         av.sync(v);
     }
     v.glass_off = x.glass_off;
+    v.plook.style = x.style;
+    v.plook.active_pack = x.active_pack;
     if (!std.mem.eql(u8, appTok(v).look.id.slice(), x.look.slice())) {
         s.pal_next = x.pal;
+        if (s.loader) |ld| {
+            var loaded: tk.Tokens = .{};
+            if (ld.load(ld.ctx, x.look.slice(), "", &loaded)) {
+                setApp(v, &loaded);
+            } else refreshApp(v);
+        } else refreshApp(v);
         v.req(.{ .set_look = .{ .id = v.batch.allocator().dupe(u8, x.look.slice()) catch return true } });
-    } else if (!s.pal.eql(x.pal.slice())) setAppPalette(v, x.pal.slice());
+    } else {
+        s.pal = x.pal;
+        refreshApp(v);
+    }
     return true;
 }
 
@@ -343,10 +559,12 @@ pub fn end(v: *View, was: bool) void {
 /// look's sky and glass).
 pub fn ground(v: *View, e: *draw.Emitter, r: Rect) void {
     const l = &v.tok.look;
+    e.aero_bubbles = false;
     e.rect(r, v.tok.bg_app | 0xff000000, 0, r);
     if (!l.aeroOn()) return;
     aero.emitBackdrop(v, e, r);
     if (l.aero.glass > 0) aero.glassPanel(e, l, r, false, r);
+    e.aero_bubbles = true;
 }
 
 /// `begin` plus the ground, for the docked areas the View draws itself.
@@ -378,9 +596,125 @@ pub fn toRgb(c: tk.Rgba) u32 {
     return (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
 }
 
-/// From the prefs file: own palettes, then the app's look and colours. A look given on the command
-/// line (anything but the default) wins.
-pub fn restore(v: *View, palettes: []const @import("workspace.zig").OwnPalette, look: []const u8, pal: []const u8) void {
+fn f32Bits(x: f32) u32 {
+    return @bitCast(if (x == 0) @as(f32, 0) else x);
+}
+
+/// D204/R36: serialize active Style Pack + StyleOverride to compact ZON-friendly prefs.
+pub fn toStylePrefs(s: *const State) wsp.StylePrefs {
+    const o = s.style;
+    return .{
+        .pack = s.active_pack.slice(),
+        .pair_panels = s.pair_panels,
+        .button = if (o.button) |x| @tagName(x) else "",
+        .knob = if (o.knob) |x| @tagName(x) else "",
+        .bar = if (o.bar) |x| @tagName(x) else "",
+        .meter = if (o.meter) |x| @tagName(x) else "",
+        .tab = if (o.tab) |x| @tagName(x) else "",
+        .handle = if (o.handle) |x| @tagName(x) else "",
+        .corner = if (o.corner) |x| @tagName(x) else "",
+        .radius = o.radius,
+        .frame = if (o.frame) |x| @tagName(x) else "",
+        .brackets = o.brackets,
+        .screws = o.screws,
+        .viz = if (o.viz) |x| @tagName(x) else "",
+        .monochrome = o.monochrome,
+        .numerals = if (o.numerals) |x| @tagName(x) else "",
+        .label_case = if (o.label_case) |x| @tagName(x) else "",
+        .glow = o.glow,
+        .zen = .{
+            .hue = if (o.hue == 0) 0 else o.hue,
+            .saturation = o.saturation,
+            .lightness = if (o.lightness == 0) 0 else o.lightness,
+            .contrast = o.contrast,
+            .tint_rgb = if (o.tint_color != 0) toRgb(o.tint_color) else 0,
+            .tint_strength = if (o.tint_strength == 0) 0 else o.tint_strength,
+            .accent_rgb = if (o.accent_color != 0) toRgb(o.accent_color) else 0,
+        },
+    };
+}
+
+/// D204/R36: parse ZON StylePrefs back into a live StyleOverride.
+pub fn fromStylePrefs(p: *const wsp.StylePrefs) StyleOverride {
+    return .{
+        .button = if (p.button.len > 0) std.meta.stringToEnum(lk.ButtonStyle, p.button) else null,
+        .knob = if (p.knob.len > 0) std.meta.stringToEnum(lk.KnobStyle, p.knob) else null,
+        .bar = if (p.bar.len > 0) std.meta.stringToEnum(lk.BarStyle, p.bar) else null,
+        .meter = if (p.meter.len > 0) std.meta.stringToEnum(lk.MeterStyle, p.meter) else null,
+        .tab = if (p.tab.len > 0) std.meta.stringToEnum(lk.TabStyle, p.tab) else null,
+        .handle = if (p.handle.len > 0) std.meta.stringToEnum(lk.HandleStyle, p.handle) else null,
+        .corner = if (p.corner.len > 0) std.meta.stringToEnum(prim.Corner, p.corner) else null,
+        .radius = p.radius,
+        .frame = if (p.frame.len > 0) std.meta.stringToEnum(lk.Frame, p.frame) else null,
+        .brackets = p.brackets,
+        .screws = p.screws,
+        .viz = if (p.viz.len > 0) std.meta.stringToEnum(lk.VizStyle, p.viz) else null,
+        .monochrome = p.monochrome,
+        .numerals = if (p.numerals.len > 0) std.meta.stringToEnum(lk.Numerals, p.numerals) else null,
+        .label_case = if (p.label_case.len > 0) std.meta.stringToEnum(lk.Case, p.label_case) else null,
+        .glow = p.glow,
+        .hue = p.zen.hue,
+        .saturation = p.zen.saturation,
+        .lightness = p.zen.lightness,
+        .contrast = p.zen.contrast,
+        .tint_color = if (p.zen.tint_rgb != 0) tk.fromRgb24(p.zen.tint_rgb) else 0,
+        .tint_strength = p.zen.tint_strength,
+        .accent_color = if (p.zen.accent_rgb != 0) tk.fromRgb24(p.zen.accent_rgb) else 0,
+    };
+}
+
+/// Hash style override & active pack deterministically (no struct padding or -0.0 jitter).
+pub fn hashStyle(s: *const State, h: *std.hash.Wyhash) void {
+    h.update(s.active_pack.slice());
+    h.update(std.mem.asBytes(&s.pair_panels));
+    const o = s.style;
+    const tagOpt = struct {
+        fn put(hh: *std.hash.Wyhash, x: anytype) void {
+            if (x) |val| {
+                const b: u8 = @as(u8, @intFromEnum(val)) + 1;
+                hh.update(&.{b});
+            } else hh.update(&.{0});
+        }
+        fn putBool(hh: *std.hash.Wyhash, x: ?bool) void {
+            const b: u8 = if (x) |val| (if (val) 2 else 1) else 0;
+            hh.update(&.{b});
+        }
+        fn putF32(hh: *std.hash.Wyhash, x: ?f32) void {
+            if (x) |val| {
+                hh.update(&.{1});
+                const bits = f32Bits(val);
+                hh.update(std.mem.asBytes(&bits));
+            } else hh.update(&.{0});
+        }
+    };
+    tagOpt.put(h, o.button);
+    tagOpt.put(h, o.knob);
+    tagOpt.put(h, o.bar);
+    tagOpt.put(h, o.meter);
+    tagOpt.put(h, o.tab);
+    tagOpt.put(h, o.handle);
+    tagOpt.put(h, o.corner);
+    tagOpt.putF32(h, o.radius);
+    tagOpt.put(h, o.frame);
+    tagOpt.putBool(h, o.brackets);
+    tagOpt.putBool(h, o.screws);
+    tagOpt.put(h, o.viz);
+    tagOpt.putBool(h, o.monochrome);
+    tagOpt.put(h, o.numerals);
+    tagOpt.put(h, o.label_case);
+    tagOpt.putF32(h, o.glow);
+    for ([_]f32{ o.hue, o.saturation, o.lightness, o.contrast, o.tint_strength }) |f| {
+        const bits = f32Bits(f);
+        h.update(std.mem.asBytes(&bits));
+    }
+    h.update(std.mem.asBytes(&o.tint_color));
+    h.update(std.mem.asBytes(&o.accent_color));
+}
+
+/// From the prefs file: own palettes, style overrides, then the app's look and colours.
+/// A look given on the command line (anything but the default) wins for the base theme,
+/// while saved StyleOverrides / active Style Pack are always restored.
+pub fn restore(v: *View, palettes: []const wsp.OwnPalette, look: []const u8, pal: []const u8, style: *const wsp.StylePrefs) void {
     const s = &v.plook;
     s.n_own = 0;
     for (palettes) |p| {
@@ -388,13 +722,23 @@ pub fn restore(v: *View, palettes: []const @import("workspace.zig").OwnPalette, 
         s.own[s.n_own] = .{ .id = .from(p.id), .label = .from(if (p.label.len > 0) p.label else p.id), .bg = tk.fromRgb24(p.bg), .main = tk.fromRgb24(p.main), .second = tk.fromRgb24(p.second) };
         s.n_own += 1;
     }
+    s.active_pack = .from(style.pack);
+    s.pair_panels = style.pair_panels;
+    s.style = fromStylePrefs(style);
     s.gen +%= 1;
     const cur = appTok(v).look.id.slice();
-    if (!std.mem.eql(u8, cur, "classic")) return;
-    if (look.len > 0 and !std.mem.eql(u8, look, cur)) {
-        s.pal_next = .from(pal);
-        s.look_next = .from(look);
-    } else if (pal.len > 0) setAppPalette(v, pal);
+    if (std.mem.eql(u8, cur, "classic")) {
+        if (look.len > 0 and !std.mem.eql(u8, look, cur)) {
+            s.pal_next = .from(pal);
+            s.look_next = .from(look);
+            refreshApp(v);
+            return;
+        } else if (pal.len > 0) {
+            setAppPalette(v, pal);
+            return;
+        }
+    }
+    refreshApp(v);
 }
 
 /// `ui_palette`: the app's colours, or a new own palette from "bg,main,second" hex colours.

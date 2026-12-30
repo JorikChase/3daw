@@ -22,29 +22,40 @@ pub fn haveSdk(b: *std.Build, target: std.Build.ResolvedTarget) bool {
 
 /// The `link` module for `target` (the web build calls this too and gets the stub).
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return moduleEx(b, target, optimize, false);
+}
+
+fn moduleEx(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, dynamic: bool) *std.Build.Module {
     const have = haveSdk(b, target);
     const opts = b.addOptions();
     opts.addOption(bool, "available", have);
     const mod = b.createModule(.{ .root_source_file = b.path("src/link/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
     mod.addOptions("link_build", opts);
-    if (have) mod.linkLibrary(library(b, target));
+    if (have) {
+        mod.linkLibrary(library(b, target, dynamic));
+        if (dynamic) {
+            mod.addRPathSpecial("@executable_path");
+            mod.addRPathSpecial("@loader_path");
+        }
+    }
     return mod;
 }
 
-/// libabl_link.a, once per target (the SDK's C binding, always optimised: it runs on the audio
-/// thread and its asio code is slow in Debug).
-fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+/// libabl_link (.a or .dylib under D199), once per (os, arch, linkage), always optimised.
+fn library(b: *std.Build, target: std.Build.ResolvedTarget, dynamic: bool) *std.Build.Step.Compile {
+    const Key = struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, dynamic: bool };
     const S = struct {
         var owner: ?*std.Build = null;
-        var libs: [4]?*std.Build.Step.Compile = @splat(null);
-        var tags: [4]std.Target.Os.Tag = undefined;
+        var libs: [8]?*std.Build.Step.Compile = @splat(null);
+        var keys: [8]Key = undefined;
         var n: usize = 0;
     };
     if (S.owner != b) {
         S.owner = b;
         S.n = 0;
     }
-    for (0..S.n) |i| if (S.tags[i] == target.result.os.tag) return S.libs[i].?;
+    const key: Key = .{ .os = target.result.os.tag, .arch = target.result.cpu.arch, .dynamic = dynamic };
+    for (0..S.n) |i| if (std.meta.eql(S.keys[i], key)) return S.libs[i].?;
     const os = target.result.os.tag;
     const lmod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true });
     const flags: []const []const u8 = &.{ "-std=c++17", "-fexceptions", "-Wno-deprecated-declarations" };
@@ -55,17 +66,21 @@ fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Comp
     lmod.addCMacro("LINK_PLATFORM_UNIX", "1");
     if (os == .macos) lmod.addCMacro("LINK_PLATFORM_MACOSX", "1") else lmod.addCMacro("LINK_PLATFORM_LINUX", "1");
     if (os == .linux) lmod.linkSystemLibrary("atomic", .{});
-    const lib = b.addLibrary(.{ .name = "abl_link", .linkage = .static, .root_module = lmod });
+    const lib = b.addLibrary(.{ .name = "abl_link", .linkage = if (dynamic) .dynamic else .static, .root_module = lmod });
+    if (dynamic) {
+        const inst = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .bin } });
+        b.getInstallStep().dependOn(&inst.step);
+    }
     if (S.n < S.libs.len) {
         S.libs[S.n] = lib;
-        S.tags[S.n] = os;
+        S.keys[S.n] = key;
         S.n += 1;
     }
     return lib;
 }
 
 pub fn add(b: *std.Build, c: *Ctx) void {
-    const mod = module(b, c.target, c.optimize);
+    const mod = moduleEx(b, c.target, c.audio_optimize, c.dynamic_deps);
     c.link = mod;
     c.addTests(b, "link", mod);
 }

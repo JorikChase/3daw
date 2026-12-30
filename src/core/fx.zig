@@ -42,6 +42,17 @@ pub const Kind = enum {
     tune,
     // ---- Reverb
     reverb,
+    // ---- Wave 3 SOTA Native FX (R37 §3)
+    utility,
+    modfx,
+    autofilter,
+    deesser,
+    gate_trans,
+    lofi,
+    // ---- Wave 3 Native MIDI FX (R37 §3 Priority 6)
+    arpeggiator,
+    chord,
+    scale_lock,
     // ---- D79 analysis devices (audio passes through; meters only)
     scope,
     correlation,
@@ -77,6 +88,8 @@ pub const comp = struct {
     pub const lookahead = 6;
     pub const makeup = 7;
     pub const mix = 8;
+    pub const sc_hpf = 9;
+    pub const auto_release = 10;
 };
 /// Ratio at the top of the range means ∞:1 (dsp.dyn.ratio_inf).
 const comp_specs = [_]Spec{
@@ -89,9 +102,11 @@ const comp_specs = [_]Spec{
     .{ .name = "Lookahead", .unit = "ms", .min = 0, .max = 20, .def = 0, .automatable = false },
     .{ .name = "Makeup", .unit = "dB", .min = -24, .max = 24, .def = 0 },
     .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+    .{ .name = "SC HPF", .unit = "Hz", .min = 20, .max = 500, .def = 20, .scale = .log },
+    .{ .name = "Auto Release", .min = 0, .max = 1, .def = 0, .scale = .toggle },
 };
 
-// ---- delay
+// ---- delay (Echo v2, R37 §2.1: indices 0..7 backward-compatible, 8..20 appended)
 pub const delay = struct {
     pub const sync = 0;
     pub const division = 1;
@@ -101,7 +116,23 @@ pub const delay = struct {
     pub const hp = 5;
     pub const lp = 6;
     pub const mix = 7;
+    pub const mode = 8;
+    pub const r_division = 9;
+    pub const r_time = 10;
+    pub const offset = 11;
+    pub const time_mode = 12;
+    pub const drive = 13;
+    pub const mod_rate = 14;
+    pub const mod_depth = 15;
+    pub const ducking = 16;
+    pub const freeze = 17;
+    pub const width = 18;
+    pub const filter_q = 19;
+    pub const mix_law = 20;
 };
+pub const delay_modes = [_][]const u8{ "Stereo", "Ping-Pong", "Dual L/R", "Mid/Side" };
+pub const delay_time_modes = [_][]const u8{ "Fade", "Repitch", "Jump" };
+pub const delay_mix_laws = [_][]const u8{ "Equal Power", "Linear" };
 pub const divisions = [_][]const u8{ "1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2", "1 bar", "2 bars" };
 /// Length of each division in quarter notes (bars use the project's beats per bar).
 pub fn divisionQuarters(i: usize, beats_per_bar: u8) f64 {
@@ -122,6 +153,19 @@ const delay_specs = [_]Spec{
     .{ .name = "High-pass", .unit = "Hz", .min = 20, .max = 2000, .def = 40, .scale = .log },
     .{ .name = "Low-pass", .unit = "Hz", .min = 500, .max = 20000, .def = 12000, .scale = .log },
     .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 0.3 },
+    .{ .name = "Mode", .min = 0, .max = delay_modes.len - 1, .def = 0, .scale = .choice, .choices = &delay_modes },
+    .{ .name = "R Division", .min = 0, .max = divisions.len - 1, .def = 5, .scale = .choice, .choices = &divisions },
+    .{ .name = "R Time", .unit = "ms", .min = 1, .max = 5000, .def = 250, .scale = .log },
+    .{ .name = "Offset", .unit = "%", .min = -0.5, .max = 0.5, .def = 0 },
+    .{ .name = "Time Mode", .min = 0, .max = delay_time_modes.len - 1, .def = 0, .scale = .choice, .choices = &delay_time_modes },
+    .{ .name = "Drive", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Mod Rate", .unit = "Hz", .min = 0.05, .max = 8, .def = 0.6, .scale = .log },
+    .{ .name = "Mod Depth", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Ducking", .unit = "dB", .min = 0, .max = 30, .def = 0 },
+    .{ .name = "Freeze", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Width", .unit = "%", .min = 0, .max = 2, .def = 1 },
+    .{ .name = "Filter Q", .min = 0.5, .max = 4.0, .def = 0.707, .scale = .log },
+    .{ .name = "Mix Law", .min = 0, .max = delay_mix_laws.len - 1, .def = 0, .scale = .choice, .choices = &delay_mix_laws },
 };
 
 // ---- saturator
@@ -130,12 +174,16 @@ pub const sat = struct {
     pub const curve = 1;
     pub const output = 2;
     pub const mix = 3;
+    pub const bias = 4;
+    pub const auto_gain = 5;
 };
 const sat_specs = [_]Spec{
     .{ .name = "Drive", .unit = "dB", .min = 0, .max = 36, .def = 6 },
     .{ .name = "Curve", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Soft", "Hard", "Tube", "Fold" } },
     .{ .name = "Output", .unit = "dB", .min = -24, .max = 12, .def = 0 },
     .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+    .{ .name = "Bias", .unit = "%", .min = -0.5, .max = 0.5, .def = 0 },
+    .{ .name = "Auto Gain", .min = 0, .max = 1, .def = 0, .scale = .toggle },
 };
 
 // ---- limiter
@@ -144,12 +192,14 @@ pub const lim = struct {
     pub const ceiling = 1;
     pub const release = 2;
     pub const lookahead = 3;
+    pub const true_peak = 4;
 };
 const lim_specs = [_]Spec{
     .{ .name = "Input", .unit = "dB", .min = 0, .max = 24, .def = 0 },
     .{ .name = "Ceiling", .unit = "dB", .min = -24, .max = 0, .def = -1 },
     .{ .name = "Release", .unit = "ms", .min = 1, .max = 1000, .def = 80, .scale = .log },
     .{ .name = "Lookahead", .unit = "ms", .min = 0.5, .max = 10, .def = 1.5, .automatable = false },
+    .{ .name = "True Peak", .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &.{ "On", "Off" } },
 };
 
 // ---- multiband compressor (3 bands)
@@ -203,12 +253,17 @@ pub const tune = struct {
     pub const vib_depth = 9;
     pub const vib_rate = 10;
     pub const sensitivity = 11;
+    // ---- Tune v2 / R38 vocal-chain controls (slots 12..14)
+    pub const flex_tune = 12;
+    pub const breathiness = 13;
+    pub const voice_range = 14;
     /// Hidden: 1 = the voicing curve below was learned for this singer (D87), 0 = default.
     pub const cal_learned = 15;
     /// Hidden: the 16 points of the voicing calibration curve (`dsp.calib`).
     pub const cal0 = 16;
 };
 pub const tune_mode_names = [_][]const u8{ "Auto", "Live", "Mix" };
+pub const tune_voice_ranges = [_][]const u8{ "Auto", "Soprano", "Alto", "Tenor", "Baritone", "Bass" };
 
 /// Factory presets of the Tune device: param overrides (key, scale, mode and the voicing curve
 /// are left as they are). Applied by the editor's preset chips and MCP `tune_preset`.
@@ -247,9 +302,9 @@ const tune_specs = [_]Spec{
     .{ .name = "Vibrato rate", .unit = "Hz", .min = 3, .max = 9, .def = 5.5 },
     // calibrated voicing probability below which a frame stays dry (D85)
     .{ .name = "Sensitivity", .unit = "%", .min = 0.05, .max = 0.95, .def = 0.5 },
-    .{ .name = "Reserved 12", .min = 0, .max = 1, .def = 0, .automatable = false, .hidden = true },
-    .{ .name = "Reserved 13", .min = 0, .max = 1, .def = 0, .automatable = false, .hidden = true },
-    .{ .name = "Reserved 14", .min = 0, .max = 1, .def = 0, .automatable = false, .hidden = true },
+    .{ .name = "Flex-Tune", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Breathiness", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Voice range", .min = 0, .max = tune_voice_ranges.len - 1, .def = 0, .scale = .choice, .choices = &tune_voice_ranges, .automatable = false },
     .{ .name = "Voicing curve learned", .min = 0, .max = 1, .def = 0, .scale = .toggle, .automatable = false, .hidden = true },
 } ++ calSpecs();
 
@@ -308,7 +363,7 @@ pub const reverb = struct {
     pub const post_low = 27;
     pub const post_high = 28;
 };
-pub const reverb_styles = [_][]const u8{ "Modern", "Vintage", "Plate" };
+pub const reverb_styles = [_][]const u8{ "Modern", "Vintage", "Plate", "Shimmer" };
 pub const predelay_syncs = [_][]const u8{ "Off", "1/4", "1/8", "1/16", "1/32" };
 pub fn predelaySyncQuarters(i: usize) f64 {
     return switch (i) {
@@ -806,6 +861,238 @@ pub fn liveMidiSpecs(uid: []const u8) ?[]const Spec {
     return null;
 }
 
+// ---- Wave 3 SOTA Native FX parameter tables (R37 §3)
+pub const util = struct {
+    pub const gain_db = 0;
+    pub const pan = 1;
+    pub const width = 2;
+    pub const mono = 3;
+    pub const bass_mono = 4;
+    pub const bass_freq = 5;
+    pub const bass_audition = 6;
+    pub const phase_l = 7;
+    pub const phase_r = 8;
+    pub const channel_mode = 9;
+    pub const dc_filter = 10;
+    pub const mute = 11;
+};
+const util_specs = [_]Spec{
+    .{ .name = "Gain", .unit = "dB", .min = -96, .max = 35, .def = 0 },
+    .{ .name = "Pan", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Width", .unit = "%", .min = 0, .max = 4, .def = 1 },
+    .{ .name = "Mono", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Bass Mono", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Bass Freq", .unit = "Hz", .min = 50, .max = 500, .def = 120, .scale = .log },
+    .{ .name = "Bass Audition", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Phase L", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Phase R", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Channel", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Stereo", "Swap", "Left", "Right" } },
+    .{ .name = "DC Filter", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Mute", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+};
+
+pub const modfx = struct {
+    pub const mode = 0;
+    pub const rate_hz = 1;
+    pub const sync = 2;
+    pub const division = 3;
+    pub const depth = 4;
+    pub const feedback = 5;
+    pub const delay_ms = 6;
+    pub const stages = 7;
+    pub const stereo_phase = 8;
+    pub const warmth = 9;
+    pub const hpf_hz = 10;
+    pub const mix = 11;
+};
+const modfx_specs = [_]Spec{
+    .{ .name = "Mode", .min = 0, .max = 2, .def = 0, .scale = .choice, .choices = &.{ "Chorus", "Flanger", "Phaser" } },
+    .{ .name = "Rate", .unit = "Hz", .min = 0.05, .max = 10, .def = 0.5, .scale = .log },
+    .{ .name = "Sync", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Division", .min = 0, .max = divisions.len - 1, .def = 8, .scale = .choice, .choices = &divisions },
+    .{ .name = "Depth", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+    .{ .name = "Feedback", .unit = "%", .min = -0.95, .max = 0.95, .def = 0.2 },
+    .{ .name = "Delay / Center", .unit = "ms", .min = 0.3, .max = 30, .def = 10, .scale = .log },
+    .{ .name = "Voices / Stages", .min = 0, .max = 3, .def = 1, .scale = .choice, .choices = &.{ "2 / 4", "3 / 6", "4 / 8", "4 / 12" } },
+    .{ .name = "Stereo Phase", .unit = "°", .min = 0, .max = 180, .def = 90 },
+    .{ .name = "Warmth", .unit = "%", .min = 0, .max = 1, .def = 0.25 },
+    .{ .name = "Wet HPF", .unit = "Hz", .min = 20, .max = 1000, .def = 20, .scale = .log },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 0.5 },
+};
+
+pub const autofilter = struct {
+    pub const topology = 0;
+    pub const ftype = 1;
+    pub const cutoff_hz = 2;
+    pub const resonance = 3;
+    pub const drive_db = 4;
+    pub const env_amt = 5;
+    pub const env_atk_ms = 6;
+    pub const env_rel_ms = 7;
+    pub const lfo_shape = 8;
+    pub const lfo_rate_hz = 9;
+    pub const lfo_sync = 10;
+    pub const lfo_div = 11;
+    pub const lfo_amt = 12;
+    pub const lfo_phase = 13;
+    pub const mix = 14;
+    pub const output_db = 15;
+};
+const autofilter_specs = [_]Spec{
+    .{ .name = "Topology", .min = 0, .max = 2, .def = 0, .scale = .choice, .choices = &.{ "SVF 12", "SVF 24", "Ladder 24" } },
+    .{ .name = "Type", .min = 0, .max = 4, .def = 0, .scale = .choice, .choices = &.{ "Low-pass", "High-pass", "Band-pass", "Notch", "Morph" } },
+    .{ .name = "Cutoff", .unit = "Hz", .min = 20, .max = 20000, .def = 1200, .scale = .log },
+    .{ .name = "Resonance", .unit = "%", .min = 0, .max = 1, .def = 0.25 },
+    .{ .name = "Drive", .unit = "dB", .min = 0, .max = 24, .def = 0 },
+    .{ .name = "Env Amount", .unit = "%", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Env Attack", .unit = "ms", .min = 0.5, .max = 200, .def = 10, .scale = .log },
+    .{ .name = "Env Release", .unit = "ms", .min = 5, .max = 1000, .def = 120, .scale = .log },
+    .{ .name = "LFO Shape", .min = 0, .max = 4, .def = 0, .scale = .choice, .choices = &.{ "Sine", "Tri", "Saw", "Square", "S&H" } },
+    .{ .name = "LFO Rate", .unit = "Hz", .min = 0.05, .max = 20, .def = 1, .scale = .log },
+    .{ .name = "LFO Sync", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "LFO Div", .min = 0, .max = divisions.len - 1, .def = 8, .scale = .choice, .choices = &divisions },
+    .{ .name = "LFO Amount", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "LFO Phase", .unit = "°", .min = 0, .max = 180, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+    .{ .name = "Output", .unit = "dB", .min = -24, .max = 24, .def = 0 },
+};
+
+pub const deesser = struct {
+    pub const mode = 0;
+    pub const freq_hz = 1;
+    pub const q = 2;
+    pub const thresh_db = 3;
+    pub const range_db = 4;
+    pub const atk_ms = 5;
+    pub const rel_ms = 6;
+    pub const listen = 7;
+};
+const deesser_specs = [_]Spec{
+    .{ .name = "Mode", .min = 0, .max = 1, .def = 0, .scale = .choice, .choices = &.{ "Split-Band", "Wideband" } },
+    .{ .name = "Frequency", .unit = "Hz", .min = 2000, .max = 16000, .def = 6500, .scale = .log },
+    .{ .name = "Q", .min = 0.5, .max = 4, .def = 1.4, .scale = .log },
+    .{ .name = "Threshold", .unit = "dB", .min = -60, .max = 0, .def = -24 },
+    .{ .name = "Range", .unit = "dB", .min = -24, .max = 0, .def = -10 },
+    .{ .name = "Attack", .unit = "ms", .min = 0.1, .max = 10, .def = 1, .scale = .log },
+    .{ .name = "Release", .unit = "ms", .min = 10, .max = 200, .def = 40, .scale = .log },
+    .{ .name = "Listen", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+};
+
+pub const gate_trans = struct {
+    pub const mode = 0;
+    pub const thresh_db = 1;
+    pub const hysteresis_db = 2;
+    pub const floor_db = 3;
+    pub const atk_ms = 4;
+    pub const hold_ms = 5;
+    pub const rel_ms = 6;
+    pub const sc_hpf_hz = 7;
+    pub const trans_attack = 8;
+    pub const trans_sustain = 9;
+    pub const mix = 10;
+};
+const gate_trans_specs = [_]Spec{
+    .{ .name = "Mode", .min = 0, .max = 2, .def = 2, .scale = .choice, .choices = &.{ "Gate", "Transient", "Both" } },
+    .{ .name = "Threshold", .unit = "dB", .min = -80, .max = 0, .def = -40 },
+    .{ .name = "Hysteresis", .unit = "dB", .min = 0, .max = 12, .def = 4 },
+    .{ .name = "Floor", .unit = "dB", .min = -80, .max = 0, .def = -60 },
+    .{ .name = "Attack", .unit = "ms", .min = 0.1, .max = 50, .def = 1, .scale = .log },
+    .{ .name = "Hold", .unit = "ms", .min = 0, .max = 500, .def = 30 },
+    .{ .name = "Release", .unit = "ms", .min = 5, .max = 1000, .def = 120, .scale = .log },
+    .{ .name = "SC HPF", .unit = "Hz", .min = 20, .max = 500, .def = 20, .scale = .log },
+    .{ .name = "Transient Atk", .unit = "%", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Transient Sus", .unit = "%", .min = -1, .max = 1, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+
+pub const lofi = struct {
+    pub const bit_depth = 0;
+    pub const downsample = 1;
+    pub const jitter = 2;
+    pub const dither = 3;
+    pub const pre_filter = 4;
+    pub const post_lp_hz = 5;
+    pub const wow_flutter = 6;
+    pub const noise = 7;
+    pub const drive_db = 8;
+    pub const mix = 9;
+};
+const lofi_specs = [_]Spec{
+    .{ .name = "Bits", .unit = "bit", .min = 1, .max = 24, .def = 24 },
+    .{ .name = "Downsample", .unit = "×", .min = 1, .max = 64, .def = 1, .scale = .log },
+    .{ .name = "Jitter", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Dither", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Pre-Filter", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Post LP", .unit = "Hz", .min = 500, .max = 20000, .def = 20000, .scale = .log },
+    .{ .name = "Wow / Flutter", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Vinyl Noise", .unit = "%", .min = 0, .max = 1, .def = 0 },
+    .{ .name = "Drive", .unit = "dB", .min = 0, .max = 24, .def = 0 },
+    .{ .name = "Mix", .unit = "%", .min = 0, .max = 1, .def = 1 },
+};
+
+pub const arp = struct {
+    pub const style = 0;
+    pub const rate_div = 1;
+    pub const gate = 2;
+    pub const octaves = 3;
+    pub const swing = 4;
+    pub const hold = 5;
+    pub const vel_mode = 6;
+};
+const arp_specs = [_]Spec{
+    .{ .name = "Style", .min = 0, .max = 5, .def = 0, .scale = .choice, .choices = &.{ "Up", "Down", "Up-Down", "Random", "Order", "Chord" } },
+    .{ .name = "Rate", .min = 0, .max = 5, .def = 3, .scale = .choice, .choices = &.{ "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" } },
+    .{ .name = "Gate", .unit = "%", .min = 0.1, .max = 2.0, .def = 0.8 },
+    .{ .name = "Octaves", .min = 1, .max = 4, .def = 1, .scale = .step },
+    .{ .name = "Swing", .unit = "%", .min = -0.5, .max = 0.5, .def = 0 },
+    .{ .name = "Hold", .min = 0, .max = 1, .def = 0, .scale = .toggle },
+    .{ .name = "Velocity", .min = 0, .max = 2, .def = 0, .scale = .choice, .choices = &.{ "As Played", "Accent", "Ramp" } },
+};
+
+pub const chord_fx = struct {
+    pub const shift1 = 0;
+    pub const shift2 = 1;
+    pub const shift3 = 2;
+    pub const shift4 = 3;
+    pub const shift5 = 4;
+    pub const shift6 = 5;
+    pub const vel1 = 6;
+    pub const vel2 = 7;
+    pub const vel3 = 8;
+    pub const vel4 = 9;
+    pub const vel5 = 10;
+    pub const vel6 = 11;
+    pub const strum_ms = 12;
+};
+const chord_specs = [_]Spec{
+    .{ .name = "Shift 1", .unit = "st", .min = -24, .max = 24, .def = 4, .scale = .step },
+    .{ .name = "Shift 2", .unit = "st", .min = -24, .max = 24, .def = 7, .scale = .step },
+    .{ .name = "Shift 3", .unit = "st", .min = -24, .max = 24, .def = 0, .scale = .step },
+    .{ .name = "Shift 4", .unit = "st", .min = -24, .max = 24, .def = 0, .scale = .step },
+    .{ .name = "Shift 5", .unit = "st", .min = -24, .max = 24, .def = 0, .scale = .step },
+    .{ .name = "Shift 6", .unit = "st", .min = -24, .max = 24, .def = 0, .scale = .step },
+    .{ .name = "Vel 1", .unit = "%", .min = 0, .max = 1.5, .def = 1 },
+    .{ .name = "Vel 2", .unit = "%", .min = 0, .max = 1.5, .def = 1 },
+    .{ .name = "Vel 3", .unit = "%", .min = 0, .max = 1.5, .def = 1 },
+    .{ .name = "Vel 4", .unit = "%", .min = 0, .max = 1.5, .def = 1 },
+    .{ .name = "Vel 5", .unit = "%", .min = 0, .max = 1.5, .def = 1 },
+    .{ .name = "Vel 6", .unit = "%", .min = 0, .max = 1.5, .def = 1 },
+    .{ .name = "Strum", .unit = "ms", .min = 0, .max = 80, .def = 0 },
+};
+
+pub const scale_lock = struct {
+    pub const root = 0;
+    pub const scale = 1;
+    pub const mode = 2;
+    pub const transpose = 3;
+};
+const scale_lock_specs = [_]Spec{
+    .{ .name = "Root", .min = 0, .max = 11, .def = 0, .scale = .choice, .choices = &key_names },
+    .{ .name = "Scale", .min = 0, .max = scale_names.len - 1, .def = 1, .scale = .choice, .choices = &scale_names },
+    .{ .name = "Mode", .min = 0, .max = 3, .def = 0, .scale = .choice, .choices = &.{ "Nearest", "Fold Up", "Fold Down", "Filter" } },
+    .{ .name = "Transpose", .unit = "st", .min = -24, .max = 24, .def = 0, .scale = .step },
+};
+
 pub fn specs(k: Kind) []const Spec {
     return switch (k) {
         .compressor => &comp_specs,
@@ -815,6 +1102,15 @@ pub fn specs(k: Kind) []const Spec {
         .multiband => &mb_specs,
         .tune => &tune_specs,
         .reverb => &reverb_specs,
+        .utility => &util_specs,
+        .modfx => &modfx_specs,
+        .autofilter => &autofilter_specs,
+        .deesser => &deesser_specs,
+        .gate_trans => &gate_trans_specs,
+        .lofi => &lofi_specs,
+        .arpeggiator => &arp_specs,
+        .chord => &chord_specs,
+        .scale_lock => &scale_lock_specs,
         .scope => &scope_specs,
         .correlation => &correlation_specs,
         .spectrum => &spectrum_specs,

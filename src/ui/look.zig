@@ -134,6 +134,7 @@ pub const KnobStyle = enum {
 };
 /// fill: solid value fill; outline: LED cells (Console); rule: hairline box + 1 px value rule.
 pub const BarStyle = enum { fill, outline, rule };
+pub const ButtonStyle = enum { flat, tinted, outline, bevel, pill, chamfer, gel };
 pub const MeterStyle = enum { bar, led };
 pub const HandleStyle = enum { disc, ring, square, diamond };
 pub const VizStyle = enum { line, terrain, cells, dots };
@@ -147,6 +148,8 @@ pub const Control = struct {
     /// Ticks on a dial ring (R14 Console: 30 intervals).
     ticks: u8 = 30,
     bar: BarStyle = .fill,
+    /// D204: button chrome style (default `.flat` keeps every existing look unchanged).
+    button: ButtonStyle = .flat,
     meter: MeterStyle = .bar,
     handle: HandleStyle = .disc,
     /// LED meter cell length and gap (points).

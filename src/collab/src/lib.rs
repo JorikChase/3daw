@@ -79,8 +79,8 @@ const K_AUTH: u8 = 0x10;
 const K_AUTH_OK: u8 = 0x11;
 const K_AUTH_FAIL: u8 = 0x12;
 const MAX_FRAME: usize = 256 << 20;
-const KINDS: [&str; 23] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "warp_marker", "blob", "midi_clip", "note", "source", "playlist", "gain_point", "scene", "tune_note", "zone", "pad", "transient", "locator", "block"];
-const SUBS: [&str; 17] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients", "blocks"];
+const KINDS: [&str; 24] = ["track", "clip", "device", "lane", "media", "auto_lane", "auto_point", "modulator", "route", "warp_marker", "blob", "midi_clip", "note", "source", "playlist", "gain_point", "scene", "tune_note", "zone", "pad", "transient", "locator", "block", "fx_clip"];
+const SUBS: [&str; 18] = ["clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients", "blocks", "fx_clips"];
 
 pub const E_ARG: i64 = -2;
 pub const E_TICKET: i64 = -3;
@@ -1408,7 +1408,24 @@ pub extern "C" fn c3d_dump(s: *mut Session, out: *mut *mut u8, out_len: *mut usi
     let doc = &s.sh.doc;
     let mut o = Vec::with_capacity(4096);
     dump_map(&mut o, "project", &doc.get_map("project"));
-    for kind in KINDS {
+    // D200: dynamically union baseline kinds/subs with our own rules and any peer-declared
+    // schemas so new Zig entity kinds & order lists round-trip without Rust rebuilds.
+    let mut kind_set: HashSet<String> = KINDS.iter().map(|s| (*s).to_string()).collect();
+    let mut sub_set: HashSet<String> = SUBS.iter().map(|s| (*s).to_string()).collect();
+    if let Some(own) = s.sh.rules.lock().unwrap().as_ref() {
+        kind_set.extend(own.entity_kinds());
+        sub_set.extend(own.order_subs());
+    }
+    {
+        let decl = s.sh.declared.lock().unwrap();
+        kind_set.extend(decl.entity_kinds());
+        sub_set.extend(decl.order_subs());
+    }
+    let mut kinds: Vec<String> = kind_set.into_iter().collect();
+    kinds.sort();
+    let mut subs: Vec<String> = sub_set.into_iter().collect();
+    subs.sort();
+    for kind in &kinds {
         let idx = doc.get_map(format!("idx:{kind}").as_str());
         let mut keys: Vec<String> = idx.keys().map(|k| k.to_string()).collect();
         keys.sort();
@@ -1422,7 +1439,7 @@ pub extern "C" fn c3d_dump(s: *mut Session, out: *mut *mut u8, out_len: *mut usi
         if kind == "track" {
             dump_list(&mut o, "order:tracks", &doc.get_movable_list("order:tracks"));
             for k in &keys {
-                for sub in SUBS {
+                for sub in &subs {
                     let name = format!("order:{sub}:{k}");
                     dump_list(&mut o, &name, &doc.get_movable_list(name.as_str()));
                 }

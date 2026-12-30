@@ -65,6 +65,8 @@ pub const Editor = enum(u8) {
     syslog,
     /// R27 H3 (D131): the project history as a branching timeline (milestones + actions).
     history,
+    /// R39: Live 3D PDB 8EE9 Protein–DNA `ATG` Structural Slice & Genomic Codon Sequencer.
+    helix_slice,
 
     pub fn label(e: Editor) []const u8 {
         return switch (e) {
@@ -95,6 +97,7 @@ pub const Editor = enum(u8) {
             .cmdline => "Command line",
             .syslog => "System log",
             .history => "History",
+            .helix_slice => "Helix ATG Slice",
         };
     }
 
@@ -110,6 +113,7 @@ pub const Editor = enum(u8) {
             .{ "status", .status_bar },     .{ "tool_editor", .tool },      .{ "help", .info },
             .{ "synth", .organism },        .{ "sound_organism", .organism }, .{ "sample_orbs", .orbs }, .{ "lab", .specimen_lab }, .{ "specimen", .specimen_lab }, .{ "station", .synth_station }, .{ "3magic", .magic }, .{ "alchemy", .magic },
             .{ "command_line", .cmdline },  .{ "console", .cmdline },       .{ "log", .syslog },          .{ "system_log", .syslog }, .{ "devtools", .inspector }, .{ "undo", .history }, .{ "undo_tree", .history }, .{ "timeline", .history },
+            .{ "helix", .helix_slice },     .{ "atg", .helix_slice },       .{ "genoma", .helix_slice },  .{ "dna", .helix_slice },
             .{ "", .empty },
         };
         for (aliases) |a| if (std.mem.eql(u8, a[0], s)) return a[1];
@@ -117,7 +121,7 @@ pub const Editor = enum(u8) {
     }
 
     /// Shown in the "change editor" menu and accepted by `area_set_editor`.
-    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .specimen_lab, .synth_station, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .history, .empty };
+    pub const choosable = [_]Editor{ .arrangement, .session, .device_chain, .clip, .mixer, .browser, .info, .overview, .groove_pool, .tool, .step_seq, .patterns, .clip_list, .organism, .specimen_lab, .synth_station, .orbs, .magic, .edit_tools, .time_ruler, .status_bar, .control_bar, .inspector, .cmdline, .syslog, .history, .helix_slice, .empty };
 };
 
 pub const Kind = enum(u8) { row, column, area, bar };

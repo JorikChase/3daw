@@ -60,7 +60,7 @@ pub fn nameRight(role: M.TrackRole, row: Rect, hw: f32) f32 {
     const H = vw.headerParts(row, hw);
     const f = foldRect(row, hw);
     const left = switch (role) {
-        .group, .ret => f.x,
+        .group, .ret, .fx_layer => f.x,
         .main => f.x - 8,
         .normal => H.mute.x - 36, // automation_ui.autoToggleRect
     };
@@ -121,9 +121,14 @@ pub fn emitHeader(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             e.rect(r, t.accent_soft, 2, clip);
             e.text(.micro, "MAIN", r.x + 1, r.y + 11, t.accent, clip);
         },
+        .fx_layer => {
+            const r = foldRect(row, L.headers.w);
+            e.rect(r, t.accent_soft, 2, clip);
+            e.text(.micro, "FX", r.x + 3.5, r.y + 11, t.accent, clip);
+        },
         .normal => {},
     };
-    if (tr.role == .ret or tr.role == .main or row.h < 54 or !@import("live_hdr_ui.zig").shown(v, .sends)) return;
+    if (tr.role == .ret or tr.role == .main or tr.role == .fx_layer or row.h < 54 or !@import("live_hdr_ui.zig").shown(v, .sends)) return;
     var k: usize = 0;
     var buf: [8]u8 = undefined;
     for (p.tracks.items) |*rt| {

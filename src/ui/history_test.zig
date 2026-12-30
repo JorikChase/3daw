@@ -508,3 +508,57 @@ test "history panel D132: a link to a copy is a marker named after it; a click o
     try testing.expectEqual(T.HistoryOp.locate_link, f.reqs.items[f.reqs.items.len - 1].history.op);
     try testing.expectEqual(@as(u32, 0), f.reqs.items[f.reqs.items.len - 1].history.branch);
 }
+
+test "history panel save timeline: Prev/Next Save jump, Save checkpoint button, drag-pan, File menu toggle" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try setup(&f);
+    // File ▸ Version History… toggles the panel directly
+    try testing.expect(!shown(&f));
+    @import("file_menu_ui.zig").act(&f.v, @intFromEnum(@import("file_menu_ui.zig").Act.history));
+    try f.frame();
+    try f.frame();
+    try testing.expect(shown(&f));
+    // Create edits with 2 save checkpoints + unsaved edits after save 2
+    try f.edits(4);
+    try f.h.markSaved(f.gpa, &f.p);
+    const save1 = f.h.headNode();
+    try f.edits(5);
+    try f.h.markSaved(f.gpa, &f.p);
+    const save2 = f.h.headNode();
+    try f.edits(3);
+    try f.frame();
+    try f.frame();
+    // Prev Save jumps back to save2, then save1; Next Save jumps forward to save2
+    try testing.expect(f.rectOf("history.prev_save") != null);
+    try f.click("history.prev_save", null);
+    try testing.expectEqual(save2, f.h.headNode());
+    try f.frame();
+    try f.click("history.prev_save", null);
+    try testing.expectEqual(save1, f.h.headNode());
+    try f.frame();
+    try f.click("history.next_save", null);
+    try testing.expectEqual(save2, f.h.headNode());
+    // Save button emits file_action = .save
+    try f.click("history.save_now", null);
+    var saw_save = false;
+    for (f.reqs.items) |req| if (req == .file_action and req.file_action == .save) {
+        saw_save = true;
+    };
+    try testing.expect(saw_save);
+    // Drag-to-pan on the timeline canvas moves scroll_x
+    try f.click("history.zoom_in", null);
+    try f.click("history.zoom_in", null);
+    const sx0 = f.v.hist.scroll_x;
+    const gr = f.rectOf("history.graph").?;
+    try f.v.inject(.{ .pointer_move = .{ .x = gr.x + gr.w - 20, .y = gr.y + gr.h - 20 } });
+    try f.v.inject(.{ .pointer_down = .{ .x = gr.x + gr.w - 20, .y = gr.y + gr.h - 20, .clicks = 1 } });
+    try f.v.inject(.{ .pointer_move = .{ .x = gr.x + gr.w - 100, .y = gr.y + gr.h - 20 } });
+    try f.v.inject(.{ .pointer_up = .{ .x = gr.x + gr.w - 100, .y = gr.y + gr.h - 20 } });
+    try f.frame();
+    try testing.expect(f.v.hist.scroll_x != sx0);
+    // Narrow width compaction (640x400) produces zero duplicate IDs
+    f.v.resize(640, 400, 2);
+    try f.frame();
+    try testing.expectEqual(@as(u32, 0), f.v.lk.duplicates);
+}

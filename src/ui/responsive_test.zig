@@ -470,3 +470,63 @@ test "D168 the Export Audio dialog at every ladder size (one chooser open): insi
     }
     try testing.expectEqual(@as(usize, 0), fails);
 }
+
+test "D96 extreme resize (640x400, 720x900) and native window snap shortcuts + Alien Studio all-bubbles" {
+    const pd = presetsDir() orelse return error.SkipZigTest;
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    av.setDirs(&f.v, pd, null);
+    av.openShipped(&f.v);
+    try f.frame();
+    const extremes = [_]Size{
+        .{ .w = 640, .h = 400, .name = "min-win" },
+        .{ .w = 720, .h = 900, .name = "half-scr" },
+        .{ .w = 1440, .h = 400, .name = "wide-flat" },
+    };
+    for (extremes) |s| {
+        f.v.resize(s.w, s.h, 2);
+        try f.settle();
+        const tr = try f.tree();
+        defer testing.allocator.free(tr);
+        const r = try check(testing.allocator, tr);
+        std.debug.print("[responsive] extreme {s:<9} {d:>4.0}x{d:<4.0} zero {d} outside {d} tiny {d} overlap {d} {s} {s} {s} {s}\n", .{ s.name, s.w, s.h, r.zero, r.outside, r.tiny, r.overlap, r.msg(0), r.msg(1), r.msg(2), r.msg(3) });
+        try testing.expectEqual(@as(usize, 0), r.zero + r.outside + r.tiny + r.overlap);
+    }
+    // Window snap keyboard shortcuts: ⌃⌥← (left_half), ⌃⌥→ (right_half), ⌃⌥↩ (fill_toggle)
+    const cases = [_]struct { key: T.Key, want: T.WindowSnap }{
+        .{ .key = .left, .want = .left_half },
+        .{ .key = .right, .want = .right_half },
+        .{ .key = .enter, .want = .fill_toggle },
+    };
+    for (cases) |c| {
+        try f.v.inject(.{ .key = .{ .key = c.key, .mods = .{ .ctrl = true, .alt = true } } });
+        const reqs = f.v.update(&f.p, .{}, .{});
+        var got: ?T.WindowSnap = null;
+        for (reqs) |req| switch (req) {
+            .window_snap => |ws| got = ws,
+            else => {},
+        };
+        try testing.expectEqual(@as(?T.WindowSnap, c.want), got);
+    }
+    // Alien Studio emits aero_bubble_flag on controls/value fields; Studio Dark emits 0
+    const draw = @import("draw.zig");
+    const theme = @import("theme.zig");
+    var store = theme.Store.init(testing.allocator, "design/tokens.json", "design/themes");
+    defer store.deinit();
+    f.v.resize(1440, 900, 2);
+    try f.settle();
+    var studio_bubbles: usize = 0;
+    for (f.v.drawList()) |it| if ((it.kind & draw.aero_bubble_flag) != 0) {
+        studio_bubbles += 1;
+    };
+    try testing.expectEqual(@as(usize, 0), studio_bubbles);
+    if (store.load("alien-studio")) |alien_tok| {
+        f.v.tok = alien_tok;
+        try f.settle();
+        var alien_bubbles: usize = 0;
+        for (f.v.drawList()) |it| if ((it.kind & draw.aero_bubble_flag) != 0) {
+            alien_bubbles += 1;
+        };
+        try testing.expect(alien_bubbles > 20);
+    } else |_| {}
+}

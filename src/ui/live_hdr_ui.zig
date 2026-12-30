@@ -410,7 +410,7 @@ pub fn emitHeaderRight(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pro
     e.rect(.{ .x = c.mix.x, .y = row.y, .w = 1, .h = c.strip.h }, t.line_divider, 0, clip);
     var buf: [24]u8 = undefined;
     switch (tr.role) {
-        .normal, .group, .ret => {
+        .normal, .group, .ret, .fx_layer => {
             var ab: [8]u8 = undefined;
             v.button(e, H.mute, activatorLabel(p, tr, &ab), !tr.mute, t.accent, clip);
             v.node(.{ .mute = tr.id }, H.mute, clip);
@@ -535,6 +535,7 @@ pub fn emitIo(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const M.T
     const in: []const u8 = switch (tr.role) {
         .ret, .main => "Sends",
         .group => "Group",
+        .fx_layer => "FX Layer",
         .normal => if (tr.kind == .midi) (if (tr.midi_in_device.len > 0) tr.midi_in_device.slice() else "All Ins") else "Ext. In",
     };
     const s = std.fmt.bufPrint(&buf, "In {s} \u{00b7} Out {s}", .{ in, outputName(p, tr) }) catch "";

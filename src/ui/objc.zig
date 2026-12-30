@@ -78,6 +78,15 @@ pub fn shutdown() void {
     drop_arena.deinit();
 }
 pub var should_close: bool = false;
+/// Synchronous hit-check called from `onMouseDown`: returns true only when (x, y) is empty,
+/// non-interactive topbar chrome (no button, dropdown, menu, or dialog under the pointer).
+pub var topbar_hit_empty: ?*const fn (ctx: *anyopaque, x: f32, y: f32) bool = null;
+pub var topbar_hit_ctx: ?*anyopaque = null;
+/// Synchronous redraw callback invoked from `windowDidResize:` during AppKit live-resize tracking.
+pub var live_resize_cb: ?*const fn (ctx: *anyopaque) void = null;
+pub var live_resize_ctx: ?*anyopaque = null;
+var in_live_resize: bool = false;
+var saved_normal_frame: ?CGRect = null;
 
 /// Call after the window has drained `queue` (drop paths live until then).
 pub fn clearQueue() void {
@@ -223,6 +232,21 @@ pub const AuxWindow = struct {
 fn onMouseDown(self: id, _: SEL, ev: id) callconv(.c) void {
     const p = evPoint(self, ev);
     const clicks = msg(i64, ev, "clickCount", .{});
+    // Only empty non-interactive topbar chrome drags/zooms the main window; buttons & dropdowns never drag it.
+    const o = auxOffset(self);
+    if (o[0] == 0 and o[1] == 0) {
+        if (topbar_hit_empty) |is_empty| if (topbar_hit_ctx) |ctx| if (is_empty(ctx, p[0], p[1])) {
+            const win = msg(id, self, "window", .{});
+            if (win != null) {
+                if (clicks >= 2) {
+                    snapWindow(win, .fill_toggle);
+                } else {
+                    msg(void, win, "performWindowDragWithEvent:", .{ev});
+                }
+                return;
+            }
+        };
+    }
     push(.{ .pointer_down = .{ .x = p[0], .y = p[1], .mods = mods(msg(u64, ev, "modifierFlags", .{})), .clicks = @intCast(std.math.clamp(clicks, 1, 255)) } });
 }
 fn onRightMouseDown(self: id, _: SEL, ev: id) callconv(.c) void {
@@ -486,6 +510,9 @@ pub fn copyToClipboard(text: []const u8) void {
 fn yes(_: id, _: SEL) callconv(.c) bool {
     return true;
 }
+fn no(_: id, _: SEL) callconv(.c) bool {
+    return false;
+}
 fn yesWithArg(_: id, _: SEL, _: id) callconv(.c) bool {
     return true;
 }
@@ -522,6 +549,60 @@ fn onWindowClose(_: id, _: SEL, _: id) callconv(.c) void {
     should_close = true;
 }
 
+fn onWindowResize(_: id, _: SEL, _: id) callconv(.c) void {
+    if (!active or in_live_resize) return;
+    if (live_resize_cb) |cb| if (live_resize_ctx) |ctx| {
+        in_live_resize = true;
+        defer in_live_resize = false;
+        cb(ctx);
+    };
+}
+
+fn screenVisibleFrame(win: id) CGRect {
+    var scr = msg(id, win, "screen", .{});
+    if (scr == null) scr = msg(id, cls("NSScreen"), "mainScreen", .{});
+    if (scr == null) return .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 1440, .height = 900 } };
+    return msg(CGRect, scr, "visibleFrame", .{});
+}
+
+fn rectNear(a: CGRect, b: CGRect) bool {
+    return @abs(a.origin.x - b.origin.x) <= 6 and @abs(a.origin.y - b.origin.y) <= 6 and
+        @abs(a.size.width - b.size.width) <= 6 and @abs(a.size.height - b.size.height) <= 6;
+}
+
+fn onWindowStandardFrame(_: id, _: SEL, win: id, _: CGRect) callconv(.c) CGRect {
+    return screenVisibleFrame(win);
+}
+
+fn snapWindow(win: id, mode: T.WindowSnap) void {
+    const vf = screenVisibleFrame(win);
+    const cur = msg(CGRect, win, "frame", .{});
+    const half_w = @floor(vf.size.width * 0.5);
+    const left_r = CGRect{ .origin = vf.origin, .size = .{ .width = half_w, .height = vf.size.height } };
+    const right_r = CGRect{ .origin = .{ .x = vf.origin.x + half_w, .y = vf.origin.y }, .size = .{ .width = vf.size.width - half_w, .height = vf.size.height } };
+    const is_snapped = rectNear(cur, vf) or rectNear(cur, left_r) or rectNear(cur, right_r);
+    if (!is_snapped) saved_normal_frame = cur;
+
+    const target: CGRect = switch (mode) {
+        .fill_toggle => if (rectNear(cur, vf)) (saved_normal_frame orelse CGRect{
+            .origin = .{ .x = vf.origin.x + @floor((vf.size.width - @min(1440.0, vf.size.width * 0.85)) * 0.5), .y = vf.origin.y + @floor((vf.size.height - @min(900.0, vf.size.height * 0.85)) * 0.5) },
+            .size = .{ .width = @min(1440.0, vf.size.width * 0.85), .height = @min(900.0, vf.size.height * 0.85) },
+        }) else vf,
+        .left_half => left_r,
+        .right_half => right_r,
+        .center => blk: {
+            const base = saved_normal_frame orelse CGRect{
+                .origin = .{ .x = 0, .y = 0 },
+                .size = .{ .width = @min(1440.0, vf.size.width * 0.85), .height = @min(900.0, vf.size.height * 0.85) },
+            };
+            const w = @min(base.size.width, vf.size.width);
+            const h = @min(base.size.height, vf.size.height);
+            break :blk .{ .origin = .{ .x = vf.origin.x + @floor((vf.size.width - w) * 0.5), .y = vf.origin.y + @floor((vf.size.height - h) * 0.5) }, .size = .{ .width = w, .height = h } };
+        },
+    };
+    msg(void, win, "setFrame:display:animate:", .{ target, true, true });
+}
+
 var classes_registered = false;
 fn registerClasses() void {
     if (classes_registered) return;
@@ -546,12 +627,15 @@ fn registerClasses() void {
     add(v, "flagsChanged:", @ptrCast(&onFlagsChanged), "v@:@");
     add(v, "acceptsFirstResponder", @ptrCast(&yes), "c@:");
     add(v, "acceptsFirstMouse:", @ptrCast(&yesWithArg), "c@:@");
+    add(v, "mouseDownCanMoveWindow", @ptrCast(&no), "c@:");
     add(v, "draggingEntered:", @ptrCast(&onDragEnter), "Q@:@");
     add(v, "draggingUpdated:", @ptrCast(&onDragEnter), "Q@:@");
     add(v, "performDragOperation:", @ptrCast(&onPerformDrag), "c@:@");
     objc_registerClassPair(v);
     const d = objc_allocateClassPair(objc_getClass("NSObject"), "TDAWDelegate", 0);
     add(d, "windowWillClose:", @ptrCast(&onWindowClose), "v@:@");
+    add(d, "windowDidResize:", @ptrCast(&onWindowResize), "v@:@");
+    add(d, "windowWillUseStandardFrame:defaultFrame:", @ptrCast(&onWindowStandardFrame), "{CGRect={CGPoint=dd}{CGSize=dd}}@:@{CGRect={CGPoint=dd}{CGSize=dd}}");
     objc_registerClassPair(d);
     const ad = objc_allocateClassPair(objc_getClass("NSObject"), "TDAWAuxDelegate", 0);
     add(ad, "windowWillClose:", @ptrCast(&onAuxClose), "v@:@");
@@ -592,8 +676,11 @@ pub const Window = struct {
         msg(void, win, "setTitle:", .{nsString(title)});
         msg(void, win, "setTitlebarAppearsTransparent:", .{true});
         msg(void, win, "setTitleVisibility:", .{@as(i64, 1)}); // hidden: the transport bar is the chrome
+        msg(void, win, "setMovableByWindowBackground:", .{false});
+        msg(void, win, "setContentMinSize:", .{CGSize{ .width = 640, .height = 400 }});
         msg(void, win, "setReleasedWhenClosed:", .{false});
         msg(void, win, "setAcceptsMouseMovedEvents:", .{true});
+        saved_normal_frame = null;
 
         var view = msg(id, cls("TDAWView"), "alloc", .{});
         view = msg(id, view, "initWithFrame:", .{local});
@@ -628,6 +715,9 @@ pub const Window = struct {
             msg(void, win, "setCollectionBehavior:", .{@as(u64, (1 << 0) | (1 << 8))});
             msg(void, win, "setLevel:", .{@as(i64, 25)});
             msg(void, win, "orderFrontRegardless", .{});
+        } else {
+            // Enable native macOS green-button hover menu (Fill / Left / Right / Fullscreen)
+            msg(void, win, "setCollectionBehavior:", .{@as(u64, 1 << 7)});
         }
         msg(void, app, "finishLaunching", .{});
         msg(void, app, "activateIgnoringOtherApps:", .{true});
@@ -682,6 +772,12 @@ pub const Window = struct {
 
     pub fn setContentSize(self: *Window, w: f64, h: f64) void {
         msg(void, self.window, "setContentSize:", .{CGSize{ .width = w, .height = h }});
+    }
+
+    pub fn snap(self: *Window, mode: T.WindowSnap) void {
+        const pool = objc_autoreleasePoolPush();
+        defer objc_autoreleasePoolPop(pool);
+        snapWindow(self.window, mode);
     }
 
     pub fn visible(self: *const Window) bool {

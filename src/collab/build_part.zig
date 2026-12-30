@@ -20,17 +20,27 @@ pub fn add(b: *std.Build, c: anytype) void {
     // would need that target's Rust std, a download not approved yet (docs/ports/README.md):
     // they link `unavailable.zig`, the same C ABI where opening a session fails cleanly.
     const native = c.target.query.isNativeOs() and c.target.query.isNativeCpu();
+    const dynamic = if (@hasField(@TypeOf(c.*), "dynamic_deps")) c.dynamic_deps else false;
     if (native and c.target.result.os.tag == .macos) {
-        const cargo = b.addSystemCommand(&.{ "cargo", "build", "--release", "--quiet" });
+        const cargo = b.addSystemCommand(&.{ "/bin/sh", "build-lib.sh", if (dynamic) "dylib" else "a" });
         cargo.setCwd(b.path("src/collab"));
         cargo.has_side_effects = true;
         cargo.setName("cargo build libcollab");
         const lib = b.allocator.create(std.Build.GeneratedFile) catch @panic("OOM");
-        lib.* = .{ .step = &cargo.step, .path = b.pathFromRoot("src/collab/target/release/libcollab.a") };
-        mod.addObjectFile(.{ .generated = .{ .file = lib } });
-        for ([_][]const u8{ "SystemConfiguration", "CoreFoundation", "Foundation", "Security" }) |f| mod.linkFramework(f, .{});
-        mod.linkSystemLibrary("iconv", .{});
-        mod.linkSystemLibrary("objc", .{});
+        if (dynamic) {
+            lib.* = .{ .step = &cargo.step, .path = b.pathFromRoot("src/collab/target/release/libcollab.dylib") };
+            mod.addObjectFile(.{ .generated = .{ .file = lib } });
+            mod.addRPathSpecial("@executable_path");
+            mod.addRPathSpecial("@loader_path");
+            mod.addRPath(b.path("src/collab/target/release"));
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(.{ .generated = .{ .file = lib } }, .bin, "libcollab.dylib").step);
+        } else {
+            lib.* = .{ .step = &cargo.step, .path = b.pathFromRoot("src/collab/target/release/libcollab.a") };
+            mod.addObjectFile(.{ .generated = .{ .file = lib } });
+            for ([_][]const u8{ "SystemConfiguration", "CoreFoundation", "Foundation", "Security" }) |f| mod.linkFramework(f, .{});
+            mod.linkSystemLibrary("iconv", .{});
+            mod.linkSystemLibrary("objc", .{});
+        }
     } else {
         const stub = b.addObject(.{ .name = "collab_unavailable", .root_module = b.createModule(.{
             .root_source_file = b.path("src/collab/unavailable.zig"),

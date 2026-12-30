@@ -70,6 +70,22 @@ const F = struct {
     fn active(f: *const F) []const u8 {
         return av.cur(&f.v).id.slice();
     }
+    fn rclick(f: *F, target: view.Target) !void {
+        const n = f.v.findNode(target) orelse return error.NoTarget;
+        const x = n.rect.x + n.rect.w / 2;
+        const y = n.rect.y + n.rect.h / 2;
+        try f.v.inject(.{ .pointer_down = .{ .x = x, .y = y, .button = .right } });
+        try f.v.inject(.{ .pointer_up = .{ .x = x, .y = y } });
+        _ = f.frame();
+    }
+    fn click(f: *F, target: view.Target) !void {
+        const n = f.v.findNode(target) orelse return error.NoTarget;
+        const x = n.rect.x + n.rect.w / 2;
+        const y = n.rect.y + n.rect.h / 2;
+        try f.v.inject(.{ .pointer_down = .{ .x = x, .y = y } });
+        try f.v.inject(.{ .pointer_up = .{ .x = x, .y = y } });
+        _ = f.frame();
+    }
     fn key(f: *F, k: T.Key, mods: T.Mods) void {
         f.v.inject(.{ .key = .{ .key = k, .mods = mods } }) catch {};
         _ = f.frame();
@@ -193,12 +209,18 @@ test "D122 top bar: no workspace tabs and no look toggle; one workspace menu rig
     try testing.expect(std.mem.indexOf(u8, tr, "\"role\":\"menuitemradio\"") != null);
 }
 
-test "D122 workspace menu: every workspace and every look, the current ones checked; a click switches" {
+test "D122 workspace menu: left-click opens Layout & Look Studio; right-click opens every workspace and look" {
     var f = try F.init(testing.allocator);
     defer f.deinit();
     av.startup(&f.v, presetsDir(), null);
     _ = f.frame();
-    presence.pointerDown(&f.v, .layouts_button);
+    // Left-click on unified layouts_button toggles the visual Layout & Look Studio directly
+    try f.click(.layouts_button);
+    try testing.expectEqual(view.Dialog.layout_look, f.v.dialog);
+    try f.click(.layouts_button);
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    // Right-click on layouts_button opens the quick .layouts dropdown menu
+    try f.rclick(.layouts_button);
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .layouts and f.v.ctx.style == .list);
     // the Live default first, then the others; built-in and library presets at the top level
     var eb: [64]av.Entry = undefined;
@@ -210,9 +232,13 @@ test "D122 workspace menu: every workspace and every look, the current ones chec
         try testing.expectEqual(@as(?bool, e.active), f.v.ctx.items[k].checked);
     }
     try testing.expectEqual(@as(?bool, true), f.v.ctx.items[f.find(cm.nil, "Arrange + Session").?].checked);
-    // every look in a submenu headed by the current one
+    // every look in categorized submenus headed by the current one
     const lk = f.findPrefix(cm.nil, "Look: ").?;
-    for (sm.themes) |t| try testing.expect(f.find(lk, t.label) != null);
+    const ll = @import("layout_look_ui.zig");
+    for (sm.themes) |t| {
+        const cat = f.find(lk, ll.categoryOf(t.id).label()) orelse return error.CategoryMissing;
+        try testing.expect(f.find(cat, t.label) != null);
+    }
     // workspace actions as before (save, reset) plus rename and reset-all
     const wm = f.find(cm.nil, "Workspace").?;
     for ([_][]const u8{ "Save as a new workspace", "Reset to its preset", "Reset all to the default setup" }) |l| try testing.expect(f.find(wm, l) != null);
@@ -222,9 +248,10 @@ test "D122 workspace menu: every workspace and every look, the current ones chec
     _ = try f.choose(&.{"Edit + Mix"});
     try testing.expectEqualStrings("edit_mix", f.active());
     try testing.expect(!f.v.ctx.open);
-    // the look: chosen in the submenu, asked of the shell
-    presence.pointerDown(&f.v, .layouts_button);
-    const r = try f.choose(&.{ "Look: ", "Console" });
+    _ = f.frame();
+    // the look: chosen in the categorized submenu, asked of the shell
+    try f.rclick(.layouts_button);
+    const r = try f.choose(&.{ "Look: ", "Hardware", "Console" });
     try testing.expectEqualStrings("console", r[r.len - 1].set_look.id);
 }
 
@@ -247,13 +274,18 @@ test "D122 workspace menu by keyboard: ⌘⌥W or Tab to the button, Return; arr
     f.key(.enter, .{});
     try testing.expectEqualStrings(want, f.active());
     try testing.expect(!f.v.ctx.open);
-    // where Tab walks the controls (3DAW Default), it reaches the button; Return opens the menu
+    // where Tab walks the controls (3DAW Default), it reaches layouts_button; Return opens Layout & Look Studio
     av.switchTo(&f.v, av.findWs(&f.v, "3daw_default").?);
     _ = f.frame();
     var tabs: usize = 0;
     while (f.v.focus != .layouts_button and tabs < 400) : (tabs += 1) f.key(.tab, .{});
     try testing.expect(f.v.focus == .layouts_button);
     f.key(.enter, .{});
+    try testing.expectEqual(view.Dialog.layout_look, f.v.dialog);
+    f.key(.escape, .{});
+    try testing.expectEqual(view.Dialog.none, f.v.dialog);
+    // ⌘⌥W opens the quick .layouts dropdown on 3DAW Default too
+    f.key(.w, .{ .cmd = true, .alt = true });
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .layouts);
     try testing.expectEqualStrings("3DAW Default", f.v.ctx.items[f.v.ctx.hot].text());
     for (0..1 + av.n_workflows) |_| f.key(.up, .{}); // Arrange + Session is first, then the workflow presets
@@ -314,12 +346,12 @@ test "D122 save, rename, delete (user workspaces) and reset all to the default s
     try testing.expect(av.openDefault(&f.v));
     _ = f.frame();
     // Save as a new workspace (the menu's Workspace ▸ Save …): it is the user's and shown
-    presence.pointerDown(&f.v, .layouts_button);
+    av.openWorkspaceMenu(&f.v);
     _ = try f.choose(&.{ "Workspace", "Save as a new workspace" });
     try testing.expect(av.cur(&f.v).user);
     try testing.expectEqualStrings("user_arrange___session", f.active());
     // Rename …: the palette opens on "rename workspace "; typing the name and Return renames
-    presence.pointerDown(&f.v, .layouts_button);
+    av.openWorkspaceMenu(&f.v);
     _ = try f.choose(&.{ "Workspace", "Rename " });
     try testing.expect(f.v.pal.open);
     try testing.expectEqualStrings(av.rename_prefix, f.v.pal.query());
@@ -334,7 +366,7 @@ test "D122 save, rename, delete (user workspaces) and reset all to the default s
     for (av.entries(&f.v, &eb)) |e| mine += @intFromBool(e.user);
     try testing.expectEqual(@as(usize, 1), mine);
     // Delete (only offered for the user's own): back to the Live default, file kept aside
-    presence.pointerDown(&f.v, .layouts_button);
+    av.openWorkspaceMenu(&f.v);
     _ = try f.choose(&.{ "Workspace", "Delete " });
     try testing.expectEqualStrings(wsp.live_default_id, f.active());
     for (av.entries(&f.v, &eb)) |e| try testing.expect(!e.user);
@@ -344,7 +376,7 @@ test "D122 save, rename, delete (user workspaces) and reset all to the default s
     testing.allocator.free(src);
     // Reset all: every workspace back to its preset, Arrange + Session, the Live look asked for
     av.switchTo(&f.v, av.findWs(&f.v, "3magic").?);
-    presence.pointerDown(&f.v, .layouts_button);
+    av.openWorkspaceMenu(&f.v);
     const r = try f.choose(&.{ "Workspace", "Reset all to the default setup" });
     try testing.expectEqualStrings(wsp.live_default_id, f.active());
     var looked = false;

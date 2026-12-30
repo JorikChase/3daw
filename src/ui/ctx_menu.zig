@@ -74,8 +74,14 @@ pub const Panel = enum {
     file,
     /// D177 J2: the top bar's Edit menu (always a list).
     edit,
+    /// D202: the top bar's Track, View, and preset overflow dropdown menus (always lists).
+    track,
+    view,
+    preset_overflow,
     /// D164 round 2: the Specimen Lab (its looks and journeys).
     specimen,
+    /// D201: right-click on an Effect Region (`FxClip`).
+    fx_clip,
 
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -104,7 +110,11 @@ pub const Panel = enum {
             .help => "Help",
             .file => "File",
             .edit => "Edit",
+            .track => "Track",
+            .view => "View",
+            .preset_overflow => "More workspaces",
             .specimen => "Specimen",
+            .fx_clip => "Effect region",
         };
     }
 };
@@ -129,6 +139,9 @@ pub const Act = union(enum) {
     add_track,
     add_midi_track,
     add_return,
+    add_fx_layer,
+    add_fx_layer_sel,
+    fx_clip: u8,
     fit_song,
     add_eq,
     add_shaper,
@@ -212,6 +225,9 @@ pub const Act = union(enum) {
     file: u8,
     /// D177 J2: an Edit menu entry (edit_menu_ui.act).
     edit: u8,
+    /// D202: Track / View topbar dropdown entries.
+    track_menu: u8,
+    view_menu: u8,
 };
 
 pub const Item = struct {
@@ -390,7 +406,7 @@ fn ownRightClick(t: vw.Target) bool {
 pub fn open(v: *View, panel: Panel, area: u16, x: f32, y: f32) void {
     const pref = v.ctx.pref;
     const on_notes = v.ctx.on_notes and panel == .piano;
-    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice or panel == .help or panel == .file or panel == .edit) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
+    v.ctx = .{ .open = true, .style = if (panel == .settings or panel == .layouts or panel == .choice or panel == .help or panel == .file or panel == .edit or panel == .track or panel == .view or panel == .preset_overflow) .list else pref, .pref = pref, .panel = panel, .area = area, .x = x, .y = y, .on_notes = on_notes, .x0 = x, .y0 = y, .lx = x, .ly = y, .rel = true };
     build(v);
     v.ws.menu.open = false;
     if (v.pal.open) palette.close(v);
@@ -411,7 +427,7 @@ fn build(v: *View) void {
 fn addReport(v: *View) void {
     const s = &v.ctx;
     switch (s.panel) {
-        .settings, .layouts, .help, .file, .edit => return,
+        .settings, .layouts, .help, .file, .edit, .track, .view, .preset_overflow => return,
         .choice => if (v.lv.menu_kind != .br_place) return,
         else => {},
     }
@@ -429,7 +445,11 @@ fn buildItems(v: *View) void {
     if (s.panel == .help) return @import("guide_ui.zig").buildMenu(v, s);
     if (s.panel == .file) return @import("file_menu_ui.zig").build(s);
     if (s.panel == .edit) return @import("edit_menu_ui.zig").build(s);
+    if (s.panel == .track) return @import("topbar_nav_ui.zig").buildTrackMenu(v, s);
+    if (s.panel == .view) return @import("topbar_nav_ui.zig").buildViewMenu(v, s);
+    if (s.panel == .preset_overflow) return @import("topbar_nav_ui.zig").buildPresetOverflowMenu(v, s);
     if (s.panel == .clip) return buildClip(v);
+    if (s.panel == .fx_clip) return @import("fx_layer_ui.zig").buildClipMenu(v, s);
     if (s.panel == .pad) return buildPad(v);
     if (s.panel == .sample) return buildSample(v);
     if (s.panel == .choice) return @import("live_ui.zig").buildChoice(v, s);
@@ -438,6 +458,7 @@ fn buildItems(v: *View) void {
         .arrangement => {
             _ = add(s, top, "Add audio track", .add_track, null);
             _ = add(s, top, "Add MIDI track", .add_midi_track, null);
+            _ = add(s, top, "Add Effect Layer", .add_fx_layer, null);
             _ = add(s, top, "Fit song", .fit_song, null);
         },
         .selection => { // Live's lane / time-selection menu
@@ -447,6 +468,8 @@ fn buildItems(v: *View) void {
         .headers, .mixer => {
             _ = add(s, top, "Add audio track", .add_track, null);
             _ = add(s, top, "Add MIDI track", .add_midi_track, null);
+            _ = add(s, top, "Add Effect Layer", .add_fx_layer, null);
+            if (v.sel_track != null) _ = add(s, top, "Effect Layer for Selected", .add_fx_layer_sel, null);
             _ = add(s, top, "Add return", .add_return, null);
             if (v.sel_track) |tid| if (v.project) |p| if (p.trackIndex(tid)) |ti| {
                 const col = add(s, top, "Track colour", .sub, null);
@@ -682,6 +705,9 @@ fn run(v: *View, a: Act) void {
         .add_track => v.addAudioTrack(p),
         .add_midi_track => @import("arrsel_ui.zig").addMidiTrack(v, p),
         .add_return => v.req(.add_return),
+        .add_fx_layer => @import("fx_layer_ui.zig").addFxLayer(v, p, false),
+        .add_fx_layer_sel => @import("fx_layer_ui.zig").addFxLayer(v, p, true),
+        .fx_clip => |k| @import("fx_layer_ui.zig").clipMenuAct(v, k),
         .fit_song => zoom.fitSong(v, L, p),
         .add_eq, .add_shaper => if (v.sel_track) |tr| {
             v.edit(.{ .add_device = .{ .track = tr, .kind = if (a == .add_eq) .eq else .shaper } }, 0);
@@ -733,6 +759,8 @@ fn run(v: *View, a: Act) void {
         .help => |k| @import("guide_ui.zig").menuAct(v, k),
         .file => |k| @import("file_menu_ui.zig").act(v, k),
         .edit => |k| @import("edit_menu_ui.zig").act(v, k),
+        .track_menu => |k| @import("topbar_nav_ui.zig").trackAct(v, k),
+        .view_menu => |k| @import("topbar_nav_ui.zig").viewAct(v, k),
         .pad_rename, .pad_clear, .pad_duplicate, .pad_reverse, .pad_gate, .pad_choke => @import("inst_ui.zig").padAct(v, p, s.pad, a),
         .metronome => |on| v.req(.{ .transport = .{ .metronome = on } }),
         .metronome_db => |db| v.req(.{ .transport = .{ .metronome_level = @floatFromInt(db) } }),
@@ -940,7 +968,7 @@ pub fn setGlass(v: *View, on: bool) void {
 pub fn setStyle(v: *View, st: Style) void {
     if (v.ctx.pref == st) return;
     v.ctx.pref = st;
-    if (v.ctx.panel != .settings and v.ctx.panel != .layouts and v.ctx.panel != .choice) v.ctx.style = st;
+    if (v.ctx.panel != .settings and v.ctx.panel != .layouts and v.ctx.panel != .choice and v.ctx.panel != .preset_overflow) v.ctx.style = st;
     av.tree(v).touch();
 }
 

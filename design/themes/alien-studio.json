@@ -69,18 +69,21 @@
     "tune": { "a": "#ff4fd8" },
     "plugin": { "a": "#b4ff39" }
   },
+  "radius": { "sm": 12, "md": 18 },
   "shape": {
-    "chip": { "corner": "round", "size": 99, "material": "gel", "mat": 0.8 },
+    "chip": { "corner": "round", "size": 99, "material": "gel", "mat": 0.9 },
     "button": { "corner": "round", "size": 99, "material": "gel", "mat": 1 },
     "control": { "corner": "round", "size": 99, "material": "bubble", "mat": 1 },
-    "display": { "corner": "chamfer", "size": 8, "material": "scan", "mat": 0.06 },
-    "overlay": { "corner": "round", "size": 16, "material": "glass", "mat": 1 }
+    "display": { "corner": "round", "size": 18, "material": "glass", "mat": 0.5 },
+    "overlay": { "corner": "round", "size": 22, "material": "glass", "mat": 1 },
+    "clip": { "corner": "round", "size": 14, "material": "gel", "mat": 0.7 },
+    "readout": { "corner": "round", "size": 99, "material": "gel", "mat": 0.85 }
   },
-  "control": { "knob": "ring", "meter": "bar", "handle": "disc" },
-  "viz": { "curve.width": 1.6, "dataColour": "tool" },
-  "glow": 0.6,
-  "backdrop": { "kind": "lagoon", "sky": ["#c4f2ff", "#2aa8dc", "#06416e"], "floaters": 70, "shafts": 1 },
-  "glass": { "strength": 0.4, "tint": "#0c5486c8", "gutter": 6, "radius": 12, "shadow": "#03284c70", "shadow.blur": 12 },
+  "control": { "button": "gel", "knob": "ring", "meter": "bar", "handle": "disc", "tab": "pill" },
+  "viz": { "curve.width": 1.8, "dataColour": "tool" },
+  "glow": 0.75,
+  "backdrop": { "kind": "lagoon", "sky": ["#9ef2ff", "#20b2e6", "#055084"], "floaters": 95, "shafts": 1 },
+  "glass": { "strength": 0.55, "tint": "#0c5c94c4", "gutter": 6, "radius": 18, "shadow": "#03284c70", "shadow.blur": 14 },
   "orb": { "look": "aero" },
   "motion": { "enabled": true }
 }

@@ -39,6 +39,8 @@ pub const MidiClip = project.MidiClip;
 pub const Note = project.Note;
 pub const Block = project.Block;
 pub const blocks = project.blocks;
+pub const FxClip = project.FxClip;
+pub const fx_layer = project.fx_layer;
 pub const curves = project.curves;
 pub const TrackKind = project.TrackKind;
 
@@ -53,6 +55,7 @@ test {
     _ = project.auto_takes;
     _ = project.session;
     _ = project.blocks;
+    _ = project.fx_layer;
     _ = arrange;
     _ = tracks;
     _ = render_opts;

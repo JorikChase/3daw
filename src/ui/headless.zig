@@ -43,6 +43,8 @@ test {
     _ = @import("patlib_test.zig"); // D94 pattern library list
     _ = @import("takes_auto_test.zig");
     _ = @import("rows_test.zig"); // D192
+    _ = @import("fx_layer_ui.zig"); // D201 Effect Layers
+    _ = @import("topbar_nav_ui.zig"); // D202 Compact power topbar navigation
     _ = @import("session_test.zig");
     _ = @import("click_fixes_test.zig"); // click-through fixes, D188–D190
     _ = @import("edit_menu_ui.zig"); // D177 J2 Edit menu
@@ -61,6 +63,7 @@ test {
     _ = @import("devtools/panels.zig"); // Inspector, Command line, System log
     _ = @import("devtools_test.zig");
     _ = @import("history_test.zig"); // R27 H3 History panel
+    _ = @import("helix_ui.zig"); // R39 PDB 8EE9 ATG structural slice & codon sonifier
     _ = @import("settings_menu.zig");
     _ = @import("responsive_test.zig");
     _ = anim;

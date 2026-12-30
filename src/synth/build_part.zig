@@ -22,10 +22,10 @@ pub fn haveEngine(b: *std.Build, target: std.Build.ResolvedTarget) bool {
 
 /// The module without an engine: same API, `available = false` (web and cross builds).
 pub fn stub(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    return module(b, core, target, optimize, false);
+    return module(b, core, target, optimize, false, false);
 }
 
-fn module(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have: bool) *std.Build.Module {
+fn module(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, have: bool, dynamic: bool) *std.Build.Module {
     const opts = b.addOptions();
     opts.addOption(bool, "available", have);
     opts.addOption([]const u8, "part", "synth"); // not byte-equal to link's options: equal files collide
@@ -33,9 +33,12 @@ fn module(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarg
     mod.addOptions("synth_build", opts);
     mod.addImport("core", core);
     if (have) {
-        inline for (.{ "configuration.xml", "memoryWavetable.wt", "windows.wt" }) |f|
-            mod.addAnonymousImport(f, .{ .root_source_file = b.path(surge ++ "/resources/surge-shared/" ++ f) });
-        mod.linkLibrary(library(b, target));
+        const lib = library(b, target, dynamic);
+        mod.linkLibrary(lib);
+        if (dynamic) {
+            mod.addRPathSpecial("@executable_path");
+            mod.addRPathSpecial("@loader_path");
+        }
     }
     return mod;
 }
@@ -60,15 +63,24 @@ fn sources(b: *std.Build, out: *std.ArrayList([]const u8), rel: []const u8, skip
     }.lt);
 }
 
-/// libtdaw_synth.a, once per target, always optimised (it runs on the audio thread).
-fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+/// libtdaw_synth (.a or .dylib under D199), once per (os, arch, linkage), always optimised.
+fn library(b: *std.Build, target: std.Build.ResolvedTarget, dynamic: bool) *std.Build.Step.Compile {
+    const Key = struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, dynamic: bool };
     const S = struct {
         var owner: ?*std.Build = null;
-        var tag: std.Target.Os.Tag = undefined;
-        var lib: *std.Build.Step.Compile = undefined;
+        var keys: [8]Key = undefined;
+        var libs: [8]*std.Build.Step.Compile = undefined;
+        var n: usize = 0;
     };
-    if (S.owner == b and S.tag == target.result.os.tag) return S.lib;
-    const m = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true });
+    if (S.owner != b) {
+        S.owner = b;
+        S.n = 0;
+    }
+    const key: Key = .{ .os = target.result.os.tag, .arch = target.result.cpu.arch, .dynamic = dynamic };
+    for (0..S.n) |i| if (std.meta.eql(S.keys[i], key)) return S.libs[i];
+    const m = b.createModule(.{ .root_source_file = b.path("src/synth/resources.zig"), .target = target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true });
+    inline for (.{ "configuration.xml", "memoryWavetable.wt", "windows.wt" }) |f|
+        m.addAnonymousImport(f, .{ .root_source_file = b.path(surge ++ "/resources/surge-shared/" ++ f) });
     const x86 = target.result.cpu.arch == .x86_64;
     // rand: each engine draws from its own generator (synth_shim.cpp), never the process's, which the
     // engine would seed with the time and share between threads
@@ -129,15 +141,22 @@ fn library(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Comp
         .{ "TIXML_USE_STL", "1" },               .{ "SURGE_SKIP_JUCE_FOR_RACK", "1" },
     }) |d| m.addCMacro(d[0], d[1]);
     m.addCMacro(if (target.result.os.tag == .macos) "MAC" else "LINUX", "1");
-    const lib = b.addLibrary(.{ .name = "tdaw_synth", .linkage = .static, .root_module = m });
-    S.owner = b;
-    S.tag = target.result.os.tag;
-    S.lib = lib;
+    const lib = b.addLibrary(.{ .name = "tdaw_synth", .linkage = if (dynamic) .dynamic else .static, .root_module = m });
+    if (dynamic) {
+        const inst = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .bin } });
+        b.getInstallStep().dependOn(&inst.step);
+    }
+    if (S.n < S.libs.len) {
+        S.keys[S.n] = key;
+        S.libs[S.n] = lib;
+        S.n += 1;
+    }
     return lib;
 }
 
 pub fn add(b: *std.Build, c: *Ctx) void {
-    c.synth = module(b, c.core, c.target, c.optimize, haveEngine(b, c.target));
+    const have = haveEngine(b, c.target);
+    c.synth = module(b, c.core, c.target, c.audio_optimize, have, have and c.dynamic_deps);
     c.addTests(b, "synth", c.synth);
     // the engine's parameter tables as JSON lines (input of scripts/gen_station_table.py)
     const dump = b.addExecutable(.{ .name = "synth-dump", .root_module = b.createModule(.{ .root_source_file = b.path("src/synth/dump.zig"), .target = c.target, .optimize = c.optimize }) });

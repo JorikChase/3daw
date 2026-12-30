@@ -147,7 +147,7 @@ test "Workspace menu (R25, D122): every workspace, every look, the window action
     defer f.deinit();
     av.startup(&f.v, "design/presets", null);
     _ = f.frame();
-    presence.pointerDown(&f.v, .layouts_button);
+    av.openWorkspaceMenu(&f.v);
     try testing.expect(f.v.ctx.open and f.v.ctx.panel == .layouts and f.v.ctx.style == .list);
     for (f.v.ws.list.items) |w| try testing.expect(f.find(cm.nil, w.label.slice()) != null);
     try testing.expect(f.v.ws.library.items.len >= 5);
@@ -156,18 +156,22 @@ test "Workspace menu (R25, D122): every workspace, every look, the window action
     for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (it.parent == cm.nil and std.mem.startsWith(u8, it.text(), "Look: ")) {
         lk = @intCast(k);
     };
-    for (sm.themes) |t| try testing.expect(f.find(lk, t.label) != null);
+    const ll = @import("layout_look_ui.zig");
+    for (sm.themes) |t| {
+        const cat = f.find(lk, ll.categoryOf(t.id).label()) orelse return error.CategoryMissing;
+        try testing.expect(f.find(cat, t.label) != null);
+    }
     const win = f.find(cm.nil, "Window").?;
     for ([_][]const u8{ "Split right", "Split below", "Maximize / restore", "Float", "Open in its own window", "Density" }) |l|
         try testing.expect(f.find(win, l) != null);
     try testing.expect(f.find(f.find(cm.nil, "Workspace").?, "Save as a new workspace") != null);
     // choosing a look asks the shell; choosing a workspace switches
-    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (it.parent == lk and std.mem.eql(u8, it.text(), "Console")) {
+    for (f.v.ctx.items[0..f.v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Console") and it.parent != cm.nil and f.v.ctx.items[it.parent].parent == lk) {
         const before = f.v.requests.items.len;
         cm.choose(&f.v, @intCast(k));
         try testing.expectEqualStrings("console", f.v.requests.items[before..][0].set_look.id);
     };
-    presence.pointerDown(&f.v, .layouts_button);
+    av.openWorkspaceMenu(&f.v);
     const last = f.v.ws.list.items[f.v.ws.list.items.len - 1].label.slice();
     _ = try f.choose(&.{last});
     try testing.expectEqual(f.v.ws.list.items.len - 1, f.v.ws.active);

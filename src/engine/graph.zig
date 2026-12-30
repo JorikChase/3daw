@@ -482,6 +482,17 @@ pub const DelayPool = struct {
     }
 };
 
+/// D201: compiled Effect Region on an Effect Layer track (positions in song samples).
+pub const FxRegion = struct {
+    start_s: i64,
+    end_s: i64,
+    fade_in_s: i64,
+    fade_out_s: i64,
+    fade_shape: core.project.FadeShape,
+    mix: f32,
+    tail: core.fx_layer.TailMode,
+};
+
 pub const Track = struct {
     id: core.Id,
     /// Index into the renderer's persistent state pool (stable per track id).
@@ -500,6 +511,14 @@ pub const Track = struct {
     /// Freeze (docs/export.md): this rendered audio plays instead of the clips, session clips,
     /// notes, lanes and device chain (devices stay compiled, so plug-ins stay loaded).
     frozen: ?Clip = null,
+    /// D201 Effect Layer: compiled regions, wet-only flag, and PDC-aligned dry bypass delay.
+    is_fx_layer: bool = false,
+    fx_wet_only: bool = false,
+    fx_has_ring_out: bool = false,
+    fx_regions: []const FxRegion = &.{},
+    fx_chain_lat: u32 = 0,
+    fx_dry_delay: ?*DelayBox = null,
+    fx_declick_s: i64 = 0,
     eqs: []const Eq,
     armed: bool,
     input: u8,
@@ -1032,34 +1051,92 @@ fn compileEnv(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Proje
 /// Compile `p` for an engine running at `sample_rate`.
 /// One audio clip, compiled at its timeline position (`c.start`; 0 for a D75 session clip, which
 /// the renderer plays at its own loop position). `pinned`: run its clip-pinned shaper lanes.
-/// Tune graph notes of device `dev` (on `t`) as song-sample edits, sorted by start. A note is
-/// placed through its clip (start + offset, media rate → engine rate) and clamped to the clip;
-/// warped clips map by the clip's unwarped timing (docs/tune.md, limits).
-fn tuneEdits(a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, dev: core.Id, sample_rate: f64) ![]const dsp.tune.NoteEdit {
-    var out: std.ArrayList(dsp.tune.NoteEdit) = .empty;
-    for (t.tune_notes.items) |n| {
-        if (n.device != dev) continue;
-        const loc = p.findClip(n.clip) orelse continue;
-        const c = &p.tracks.items[loc.track].clips.items[loc.clip];
-        var mrate = sample_rate;
-        for (p.media.items) |m| if (m.id == c.media) {
-            mrate = m.sample_rate;
-        };
-        const start: f64 = core.time.tickToSample(c.start, p.tempo_bpm, sample_rate);
-        const end: f64 = core.time.tickToSample(c.start + c.length, p.tempo_bpm, sample_rate);
-        const k = sample_rate / mrate;
-        const off: f64 = @floatFromInt(c.offset);
-        const s0 = std.math.clamp(start + (@as(f64, @floatFromInt(n.start)) - off) * k, start, end);
-        const s1 = std.math.clamp(start + (@as(f64, @floatFromInt(n.end)) - off) * k, start, end);
+/// Emit Tune graph edits for one clip `c` and note `n` across all loop passes, warping through
+/// `c`'s markers when `c.warp.on` and shifting finite targets by `c.warp` transpose + detune.
+fn appendTuneClipEdits(
+    gpa: std.mem.Allocator,
+    a: std.mem.Allocator,
+    p: *const core.Project,
+    c: *const core.Clip,
+    n: core.project.TuneNote,
+    sample_rate: f64,
+    out: *std.ArrayList(dsp.tune.NoteEdit),
+) !void {
+    var mrate = sample_rate;
+    for (p.media.items) |m| if (m.id == c.media) {
+        mrate = m.sample_rate;
+    };
+    var warp_ms: std.ArrayList(core.project.WarpMarker) = .empty;
+    defer warp_ms.deinit(gpa);
+    if (c.warp.on) {
+        const all = try core.project.contentMarkers(gpa, p, c);
+        defer gpa.free(all);
+        for (all) |m| {
+            if (warp_ms.items.len > 0) {
+                const last = warp_ms.items[warp_ms.items.len - 1];
+                if (m.tick <= last.tick or m.frame <= last.frame) continue;
+            }
+            try warp_ms.append(gpa, m);
+        }
+    }
+    const warped = warp_ms.items.len >= 2;
+    const spt = 60.0 / (p.tempo_bpm * @as(f64, @floatFromInt(core.time.ticks_per_quarter))) * sample_rate;
+    const k = sample_rate / mrate;
+    const warp_st: f32 = if (c.warp.on) @as(f32, @floatFromInt(c.warp.transpose)) + c.warp.detune / 100.0 else 0;
+    const tgt: f32 = if (n.target < 0) std.math.nan(f32) else n.target + warp_st;
+
+    var pass_buf: [512]core.project.LoopPass = undefined;
+    const passes = core.project.audioPasses(gpa, p, c, &pass_buf);
+    for (passes) |ps| {
+        const p_start = core.time.tickToSample(ps.start, p.tempo_bpm, sample_rate);
+        const p_end = core.time.tickToSample(ps.start + ps.length, p.tempo_bpm, sample_rate);
+        var s0: f64 = undefined;
+        var s1: f64 = undefined;
+        if (warped) {
+            const tau0 = core.project.warpTickAt(warp_ms.items, @floatFromInt(ps.offset));
+            const t0 = @as(f64, @floatFromInt(ps.start)) + core.project.warpTickAt(warp_ms.items, @floatFromInt(n.start)) - tau0;
+            const t1 = @as(f64, @floatFromInt(ps.start)) + core.project.warpTickAt(warp_ms.items, @floatFromInt(n.end)) - tau0;
+            s0 = std.math.clamp(t0 * spt, p_start, p_end);
+            s1 = std.math.clamp(t1 * spt, p_start, p_end);
+        } else {
+            const off: f64 = @floatFromInt(ps.offset);
+            s0 = std.math.clamp(p_start + (@as(f64, @floatFromInt(n.start)) - off) * k, p_start, p_end);
+            s1 = std.math.clamp(p_start + (@as(f64, @floatFromInt(n.end)) - off) * k, p_start, p_end);
+        }
         if (s1 <= s0) continue;
         try out.append(a, .{
             .start = @intFromFloat(@round(s0)),
             .end = @intFromFloat(@round(s1)),
-            .target = if (n.target < 0) std.math.nan(f32) else n.target,
+            .target = tgt,
             .amount = n.amount,
             .speed_ms = n.speed_ms,
             .keep = n.keep,
         });
+    }
+}
+
+/// Tune graph notes of device `dev` (on `t`) as song-sample edits, sorted by start. Supports
+/// warped clips (`warp_markers` + transpose/detune), looped clips (`audioPasses`), and linked
+/// clips (notes match every clip instance sharing the clip's content key).
+fn tuneEdits(gpa: std.mem.Allocator, a: std.mem.Allocator, p: *const core.Project, t: *const core.Track, dev: core.Id, sample_rate: f64) ![]const dsp.tune.NoteEdit {
+    var out: std.ArrayList(dsp.tune.NoteEdit) = .empty;
+    for (t.tune_notes.items) |n| {
+        if (n.device != dev) continue;
+        const ref_link: core.Id = if (p.findClip(n.clip)) |loc| p.tracks.items[loc.track].clips.items[loc.clip].link else core.project.none;
+        var matched = false;
+        for (t.clips.items) |*c| {
+            if (c.lane != core.project.none) continue;
+            const same = c.id == n.clip or (c.link != core.project.none and (c.link == n.clip or (ref_link != core.project.none and c.link == ref_link)));
+            if (!same) continue;
+            matched = true;
+            try appendTuneClipEdits(gpa, a, p, c, n, sample_rate, &out);
+        }
+        if (!matched) {
+            if (p.findClip(n.clip)) |loc| {
+                const c = &p.tracks.items[loc.track].clips.items[loc.clip];
+                try appendTuneClipEdits(gpa, a, p, c, n, sample_rate, &out);
+            }
+        }
     }
     std.mem.sort(dsp.tune.NoteEdit, out.items, {}, struct {
         fn lt(_: void, x: dsp.tune.NoteEdit, y: dsp.tune.NoteEdit) bool {
@@ -1310,12 +1387,16 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
             }
             if (try compileAudioClip(g, gpa, a, p, t, c, store, sample_rate, sc, slots, true, c)) |cc| try clips.append(a, cc);
         }
-        // freeze: the rendered audio as one clip from `freeze.start`
+        // freeze: the rendered audio as one clip from `freeze.start`.
+        // D200: when not explicitly frozen, an older build that has foreign/unknown devices or
+        // role on this track automatically plays the newer peer's `compat_proxy` audio stem.
         var frozen: ?Clip = null;
-        if (t.freeze.media != 0 and t.role == .normal) if (p.findMedia(t.freeze.media)) |m| {
+        const use_proxy = t.freeze.media == 0 and t.compat_proxy.media != 0 and p.hasForeignTrackContent(t);
+        const fz = if (t.freeze.media != 0) t.freeze else if (use_proxy) t.compat_proxy else core.project.render_cmd.Freeze{};
+        if (fz.media != 0 and (t.role == .normal or use_proxy)) if (p.findMedia(fz.media)) |m| {
             const secs = @as(f64, @floatFromInt(m.frames)) / m.sample_rate;
             const len = core.time.sampleToTick(secs * sample_rate, p.tempo_bpm, sample_rate) + 1; // + 1: never short of the last frame
-            var z: core.Clip = .{ .id = t.id ^ (@as(core.Id, 0xF2) << 56), .media = t.freeze.media, .start = t.freeze.start, .length = len };
+            var z: core.Clip = .{ .id = t.id ^ (@as(core.Id, 0xF2) << 56), .media = fz.media, .start = fz.start, .length = len };
             frozen = try compileAudioClip(g, gpa, a, p, t, &z, store, sample_rate, sc, slots, false, null);
         };
         // D75: session clips (lane = a scene), looped from their own first sample
@@ -1416,7 +1497,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                 try plugs.append(a, .{ .box = b, .bypass = d.bypass });
             },
             // ---- M5 FX
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                 const k = core.project.fxKind(d.kind).?;
                 try fboxes.ensureUnusedCapacity(a, 1);
                 const b = try slots.fxs.get(gpa, slots.shapers.compiles, d.id, d.kind, sample_rate);
@@ -1444,7 +1525,7 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
                     .key_track = if (d.kind == .compressor and !d.bypass) d.sidechain else core.project.none,
                     .latency = if (d.bypass) 0 else fx.latencyOfArmed(k, &d.fx, sample_rate, t.arm and t.kind == .audio),
                     .armed = t.arm and t.kind == .audio,
-                    .edits = if (d.kind == .tune) try tuneEdits(a, p, t, d.id, sample_rate) else &.{},
+                    .edits = if (d.kind == .tune) try tuneEdits(gpa, a, p, t, d.id, sample_rate) else &.{},
                     .inst = inst,
                     .eng = eng,
                     .curves = if (k == .station) try fx.station.Curves.of(a, t, &d) else .{},
@@ -1454,12 +1535,41 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         var tlanes: std.ArrayList(ShaperRef) = .empty;
         for (t.lanes.items) |l| if (l.on and l.clip == core.project.none and l.host == core.project.none) try tlanes.append(a, try sc.ref(l.id, l.shape, false));
 
+        var fx_regs: std.ArrayList(FxRegion) = .empty;
+        var fx_has_ring_out = false;
+        if (t.role == .fx_layer and !p.isForeign(t.id)) {
+            const tick_s = core.time.tickToSample(1, p.tempo_bpm, sample_rate);
+            for (t.fx_clips.items) |fc| {
+                if (fc.mute) continue;
+                const s0 = clipEdge(core.time.tickToSample(fc.start, p.tempo_bpm, sample_rate), tick_s);
+                const s1 = clipEdge(core.time.tickToSample(fc.end(), p.tempo_bpm, sample_rate), tick_s);
+                if (s1 <= s0) continue;
+                const fi: i64 = @intFromFloat(@round(core.time.tickToSample(fc.fade_in, p.tempo_bpm, sample_rate)));
+                const fo: i64 = @intFromFloat(@round(core.time.tickToSample(fc.fade_out, p.tempo_bpm, sample_rate)));
+                if (fc.tail == .ring_out) fx_has_ring_out = true;
+                try fx_regs.append(a, .{
+                    .start_s = s0,
+                    .end_s = s1,
+                    .fade_in_s = @max(0, fi),
+                    .fade_out_s = @max(0, fo),
+                    .fade_shape = fc.fade_shape,
+                    .mix = std.math.clamp(fc.mix, 0, 1),
+                    .tail = fc.tail,
+                });
+            }
+        }
+        const declick_s: i64 = @max(1, @as(i64, @intFromFloat(@round(0.005 * sample_rate))));
         gt.* = .{
             .id = t.id,
             .slot = slot_of[ti].?,
             .gain = .{ gl, gr },
             .clips = clips.items,
             .frozen = frozen,
+            .is_fx_layer = t.role == .fx_layer and !p.isForeign(t.id),
+            .fx_wet_only = t.fx_layer.wet_only,
+            .fx_has_ring_out = fx_has_ring_out,
+            .fx_regions = fx_regs.items,
+            .fx_declick_s = declick_s,
             .eqs = eqs.items,
             .armed = t.arm and t.kind == .audio, // M4: armed MIDI tracks record notes, not audio
             .input = t.input,
@@ -1544,6 +1654,11 @@ pub fn compile(gpa: std.mem.Allocator, p: *const core.Project, store: ?*const io
         gt.out_align = want;
         gt.in_align = if (gt.bus) |b| in_lat[b] else 0;
         gt.delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id, gt.pdc);
+        // D201: Effect Layer dry bypass delay so dry<->wet fades stay phase-aligned with chain PDC
+        if (gt.is_fx_layer) {
+            gt.fx_chain_lat = out_lat[i] -| gt.in_align;
+            gt.fx_dry_delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, 0xFA) << 56), gt.fx_chain_lat);
+        }
         // M5 FX: sidechain alignment delays (chain input, and each early key)
         gt.pre_delay = try Del.box(gpa, a, slots, &dboxes, g, gt.id ^ (@as(core.Id, 0xFE) << 56), gt.pre);
         for (@constCast(gt.fxs)) |*f| if (f.key != null) {
@@ -1691,19 +1806,82 @@ fn compileMixer(a: std.mem.Allocator, g: *Graph, p: *const core.Project, tracks:
         };
         tracks[i].sends = sends.items;
     }
-    // order: deepest first (children before their groups), returns last
+    // D201: splice active Effect Layers into the bus graph (bottom-to-top so upper layers wrap
+    // lower layers cleanly without cycles). Muted/foreign layers stay out of the path (dry pass).
+    var bus_owner: [max_buses]?usize = @splat(null);
+    for (0..n) |i| if (bus_of[i]) |b| {
+        bus_owner[b] = i;
+    };
+    var rev = n;
+    while (rev > 0) {
+        rev -= 1;
+        const li = rev;
+        if (pt[li].role != .fx_layer or pt[li].mute or p.isForeign(pt[li].id)) continue;
+        const lb = bus_of[li] orelse continue;
+        for (0..n) |ti| {
+            if (!core.fx_layer.targetsTrack(p, li, ti)) continue;
+            // Walk up any already-spliced lower Effect Layer chain wrapping `ti`
+            var head = ti;
+            var hops: usize = 0;
+            while (hops < n) : (hops += 1) {
+                const db = tracks[head].dest orelse break;
+                const ow = bus_owner[db] orelse break;
+                if (ow == li or pt[ow].role != .fx_layer) break;
+                head = ow;
+            }
+            if (head == li or tracks[head].dest == lb) continue;
+            // Cycle guard: ensure `li`'s own downstream chain never reaches `head`
+            var cyclic = false;
+            var cur = li;
+            var ch: usize = 0;
+            while (ch < n) : (ch += 1) {
+                const db = tracks[cur].dest orelse break;
+                const ow = bus_owner[db] orelse break;
+                if (ow == head) {
+                    cyclic = true;
+                    break;
+                }
+                cur = ow;
+            }
+            if (!cyclic) tracks[head].dest = lb;
+        }
+    }
+    // Kahn topological sort over actual `dest` bus edges (covers nested groups + stacked/tagged
+    // Effect Layers), followed by returns, with Main last.
     var order = try a.alloc(u16, n);
-    var k: usize = 0;
-    var maxd: usize = 0;
-    for (depth) |d| maxd = @max(maxd, d);
-    var d = maxd + 1;
-    while (d > 0) {
-        d -= 1;
-        for (pt, 0..) |t, i| if (t.role != .ret and t.role != .main and depth[i] == d) {
-            order[k] = @intCast(i);
-            k += 1;
+    var in_deg = try a.alloc(u32, n);
+    var placed = try a.alloc(bool, n);
+    @memset(in_deg, 0);
+    @memset(placed, false);
+    for (pt, 0..) |t, i| {
+        if (t.role == .ret or t.role == .main) continue;
+        if (tracks[i].dest) |db| if (bus_owner[db]) |ow| {
+            if (pt[ow].role != .ret and pt[ow].role != .main) in_deg[ow] += 1;
         };
     }
+    var k: usize = 0;
+    while (true) {
+        var next_i: ?usize = null;
+        for (pt, 0..) |t, i| {
+            if (placed[i] or t.role == .ret or t.role == .main) continue;
+            if (in_deg[i] == 0) {
+                next_i = i;
+                break;
+            }
+        }
+        const pick = next_i orelse break;
+        placed[pick] = true;
+        order[k] = @intCast(pick);
+        k += 1;
+        if (tracks[pick].dest) |db| if (bus_owner[db]) |ow| {
+            if (pt[ow].role != .ret and pt[ow].role != .main and in_deg[ow] > 0) in_deg[ow] -= 1;
+        };
+    }
+    // Defensive fallback if anything remained
+    for (pt, 0..) |t, i| if (!placed[i] and t.role != .ret and t.role != .main) {
+        order[k] = @intCast(i);
+        k += 1;
+    };
     for (pt, 0..) |t, i| if (t.role == .ret) {
         order[k] = @intCast(i);
         k += 1;
@@ -1869,7 +2047,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                 .eq => eqi += 1,
                 .shaper => {},
                 .plugin => {},
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxi += 1,
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxi += 1,
             };
             switch (d.kind) {
                 .eq => {
@@ -1897,7 +2075,7 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
                     return null;
                 },
                 // ---- M5 FX
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                     const ss = core.fx.specs(core.project.fxKind(d.kind).?);
                     if (addr.param >= ss.len or !ss[addr.param].automatable) return null;
                     return .{ loc.track, .{ .fx = .{ .idx = @intCast(fxi), .param = @intCast(addr.param), .spec = ss[addr.param] } }, core.fx.toNorm(ss[addr.param], d.fx[addr.param]) };
@@ -1943,4 +2121,125 @@ fn compileTargets(a: std.mem.Allocator, g: *Graph, p: *const core.Project, track
         };
         gt.targets = list.items;
     }
+}
+
+test "D200 compat_proxy: ignored when track is known, played automatically when a device is foreign" {
+    const gpa = testing.allocator;
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    const x = [_]f32{0.5} ** 200;
+    _ = try store.putCopy(1, 48_000, &.{&x});
+    var p: core.Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    const tid = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Synth") } })).created;
+    const did = (try p.apply(gpa, .{ .add_device = .{ .track = tid, .kind = .eq } })).created;
+    try p.media.append(gpa, .{ .id = 1, .path = core.Name.from("media/proxy.wav"), .sample_rate = 48_000, .channels = 2, .frames = 200 });
+    _ = try p.apply(gpa, .{ .set_compat_proxy = .{ .track = tid, .proxy = .{ .media = 1, .start = 0 } } });
+
+    var slots: SlotMap = .{};
+    defer slots.deinit(gpa);
+    // Known build: compat_proxy is ignored so live editing works uninterrupted
+    const g1 = try compile(gpa, &p, &store, 48_000, &slots);
+    defer g1.destroy(gpa);
+    try testing.expect(g1.tracks[0].frozen == null);
+
+    // Older build marking `did` as foreign: compat_proxy plays automatically!
+    const c = try core.project.Compat.create(gpa);
+    try c.foreign.put(c.alloc(), did, "future_synth");
+    p.compat = c;
+    const g2 = try compile(gpa, &p, &store, 48_000, &slots);
+    defer g2.destroy(gpa);
+    try testing.expect(g2.tracks[0].frozen != null);
+}
+
+test "D201 fx_layer graph: below_in_group, tagged, and stacked layers splice in topological order" {
+    const gpa = testing.allocator;
+    var store = io.MediaStore.init(gpa, testing.io);
+    defer store.deinit();
+    var p: core.Project = .{ .tempo_bpm = 120 };
+    defer p.deinit(gpa);
+    const t1 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Drums") } })).created;
+    const t2 = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Synth") } })).created;
+    _ = try core.project.ensureMain(&p, gpa);
+
+    // Layer A (top, below_in_group) -> wraps Layer B (middle, tagged to Drums) -> Drums
+    const l_a = (try p.apply(gpa, .{ .add_fx_layer = .{ .name = core.Name.from("MasterFX"), .index = 0 } })).created;
+    const l_b = (try p.apply(gpa, .{ .add_fx_layer = .{ .name = core.Name.from("DrumFX"), .index = 1, .scope = .tagged, .initial_targets = blk: {
+        var arr: [16]core.Id = @splat(core.project.none);
+        arr[0] = t1;
+        break :blk arr;
+    }, .n_targets = 1 } })).created;
+
+    var slots: SlotMap = .{};
+    defer slots.deinit(gpa);
+    const g = try compile(gpa, &p, &store, 48_000, &slots);
+    defer g.destroy(gpa);
+
+    const ia = p.trackIndex(l_a).?;
+    const ib = p.trackIndex(l_b).?;
+    const ti1 = p.trackIndex(t1).?;
+    const ti2 = p.trackIndex(t2).?;
+    // Drums -> DrumFX -> MasterFX -> Main; Synth -> MasterFX -> Main
+    try testing.expectEqual(g.tracks[ib].bus, g.tracks[ti1].dest);
+    try testing.expectEqual(g.tracks[ia].bus, g.tracks[ib].dest);
+    try testing.expectEqual(g.tracks[ia].bus, g.tracks[ti2].dest);
+
+    // Verify topological order: ti1 before ib, ib and ti2 before ia, ia before Main
+    var pos: [8]usize = undefined;
+    for (g.order, 0..) |oi, idx| pos[oi] = idx;
+    try testing.expect(pos[ti1] < pos[ib]);
+    try testing.expect(pos[ib] < pos[ia]);
+    try testing.expect(pos[ti2] < pos[ia]);
+    try testing.expect(pos[ia] < pos[core.project.mainIndex(&p).?]);
+}
+
+test "Tune (R38): warped, looped, and linked clips align graph NoteEdits accurately" {
+    const gpa = testing.allocator;
+    const tpq = core.time.ticks_per_quarter;
+    var p: core.Project = .{ .tempo_bpm = 120, .sample_rate = 48_000 };
+    defer p.deinit(gpa);
+    const tr_id = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Vocal") } })).created;
+    const dev_id = (try p.apply(gpa, .{ .add_device = .{ .track = tr_id, .kind = .tune } })).created;
+    try p.media.append(gpa, .{ .id = 1, .path = core.Name.from("v.wav"), .sample_rate = 48_000, .frames = 96_000, .channels = 1 });
+
+    // 1. Warped + looped clip: 120 BPM (1 quarter = 24,000 smp).
+    // Warp markers map 48,000 source frames -> 1 quarter (2× speed!), loop [0, 48_000) across 2 quarters (2 passes), transpose +2 st.
+    const c1 = (try p.apply(gpa, .{ .add_clip = .{ .track = tr_id, .media = 1, .start = 0, .length = 2 * tpq } })).created;
+    const tr = &p.tracks.items[p.trackIndex(tr_id).?];
+    tr.clips.items[0].warp = .{ .on = true, .transpose = 2, .detune = 50 };
+    tr.clips.items[0].loop = .{ .on = true, .start = 0, .end = 48_000 };
+    try tr.warp_markers.append(gpa, .{ .id = 901, .clip = c1, .frame = 0, .tick = 0 });
+    try tr.warp_markers.append(gpa, .{ .id = 902, .clip = c1, .frame = 48_000, .tick = tpq });
+
+    // Note covering source frames [24_000, 48_000) (second half of loop) with target 60.0 ->
+    // at 2× warp speed each pass is 24,000 smp long, so the note lands at [12_000, 24_000) and [36_000, 48_000),
+    // with target shifted by +2.5 st -> 62.5!
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = dev_id, .clip = c1, .start = 24_000, .end = 48_000, .centre = 57, .target = 60 } });
+
+    // 2. Linked unwarped clip pair sharing link id 777: note tied to clip A applies to clip B at bar 2 (start = 4*tpq = 96_000 smp) too.
+    const ca = (try p.apply(gpa, .{ .add_clip = .{ .track = tr_id, .media = 1, .start = 4 * tpq, .length = 2 * tpq } })).created;
+    const cb = (try p.apply(gpa, .{ .add_clip = .{ .track = tr_id, .media = 1, .start = 8 * tpq, .length = 2 * tpq } })).created;
+    for (tr.clips.items) |*c| {
+        if (c.id == ca or c.id == cb) c.link = 777;
+    }
+    _ = try p.apply(gpa, .{ .add_tune_note = .{ .device = dev_id, .clip = ca, .start = 0, .end = 24_000, .centre = 64, .target = 65 } });
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const edits = try tuneEdits(gpa, arena.allocator(), &p, tr, dev_id, 48_000);
+    try testing.expectEqual(@as(usize, 4), edits.len);
+    // Pass 1 & Pass 2 of warped+looped clip c1
+    try testing.expectEqual(@as(i64, 12_000), edits[0].start);
+    try testing.expectEqual(@as(i64, 24_000), edits[0].end);
+    try testing.expectApproxEqAbs(@as(f32, 62.5), edits[0].target, 1e-4);
+    try testing.expectEqual(@as(i64, 36_000), edits[1].start);
+    try testing.expectEqual(@as(i64, 48_000), edits[1].end);
+    try testing.expectApproxEqAbs(@as(f32, 62.5), edits[1].target, 1e-4);
+    // Linked clip A & linked clip B
+    try testing.expectEqual(@as(i64, 96_000), edits[2].start);
+    try testing.expectEqual(@as(i64, 120_000), edits[2].end);
+    try testing.expectApproxEqAbs(@as(f32, 65.0), edits[2].target, 1e-4);
+    try testing.expectEqual(@as(i64, 192_000), edits[3].start);
+    try testing.expectEqual(@as(i64, 216_000), edits[3].end);
+    try testing.expectApproxEqAbs(@as(f32, 65.0), edits[3].target, 1e-4);
 }

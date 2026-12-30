@@ -145,6 +145,9 @@ pub const GlassKnob = struct { rect: Rect = .{}, grow: f32 = 0, glass: f32 = 0 }
 pub const pane_flag: u32 = 1 << 24;
 pub const backing_dark: u32 = 5; // under light text: veils the backdrop dark until 4.5:1
 pub const backing_light: u32 = 6; // under dark text: veils it light
+/// Alien Studio Frutiger Aero bubble-rect flags on Kind.rect (ui.wgsl `aeroBubbleRect`).
+pub const aero_bubble_flag: u32 = 1 << 16;
+pub const aero_panel_flag: u32 = 1 << 17;
 
 pub const GlassPane = struct {
     idx: usize, // the pane's instance index in `out`
@@ -172,6 +175,9 @@ pub const Emitter = struct {
     /// D187: the floating glass pane being drawn (float_glass.zig). Text whose run lies inside it
     /// gets a soft contrast backing, inserted right after the pane so it joins the pane's glass run.
     glass_pane: ?GlassPane = null,
+    /// Alien Studio Frutiger Aero: every non-hairline rect upgrades to circular bubble radii with
+    /// curved-dome Fresnel / meniscus / caustic light physics in ui.wgsl.
+    aero_bubbles: bool = false,
 
     pub fn px(e: *const Emitter, r: Rect) [4]f32 {
         return .{ r.x * e.s, r.y * e.s, (r.x + r.w) * e.s, (r.y + r.h) * e.s };
@@ -189,7 +195,24 @@ pub const Emitter = struct {
 
     pub fn rect(e: *Emitter, r: Rect, color: tk.Rgba, radius: f32, clip: Rect) void {
         if (r.w <= 0 or r.h <= 0) return;
-        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = @splat(0), .clip = e.px(clip), .color = color, .kind = @intFromEnum(Kind.rect), .radius = radius * e.s });
+        var kind: u32 = @intFromEnum(Kind.rect);
+        var rad = radius;
+        if (e.aero_bubbles) {
+            const mn = @min(r.w, r.h);
+            const alpha = color >> 24;
+            if (mn >= 6 and alpha >= 16) {
+                if (mn <= 46) {
+                    // Controls, value fields, buttons, pills, clips, headers: full circular bubble capsule
+                    rad = mn * 0.5;
+                    kind |= aero_bubble_flag;
+                } else {
+                    // Larger panels/containers: smooth generous glass bubble radius with gentle sheen
+                    rad = @max(radius, @min(22.0, mn * 0.25));
+                    kind |= aero_bubble_flag | aero_panel_flag;
+                }
+            }
+        }
+        e.push(.{ .rect = .{ r.x * e.s, r.y * e.s, r.w * e.s, r.h * e.s }, .uv = @splat(0), .clip = e.px(clip), .color = color, .kind = kind, .radius = rad * e.s });
     }
 
     pub fn triangle(e: *Emitter, r: Rect, color: tk.Rgba, clip: Rect) void {

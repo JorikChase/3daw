@@ -22,6 +22,7 @@ const core = @import("core");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const draw = @import("draw.zig");
+const prim = @import("prim.zig");
 const vw = @import("view.zig");
 const av = @import("areas_view.zig");
 const lib = @import("guide_lib");
@@ -1021,10 +1022,12 @@ pub fn menuAct(v: *View, k: u8) void {
     const gs = &v.guide;
     switch (k) {
         act_report => {
-            // the panel last clicked (the focused area) is "this panel"; the strip opens under ?
-            const r = helpRect(v.layout());
+            // the panel last clicked (the focused area) is "this panel"; the strip opens cleanly below the top bar
+            const L = v.layout();
+            const r = helpRect(L);
             const area = av.tree(v).focus;
-            @import("ctx_menu.zig").reportAt(v, area, .area, null, r.x + r.w - @import("devtools/report.zig").w_strip, r.y + r.h + 4);
+            const y = @max(r.y + r.h + 4, L.top.y + L.top.h + 4);
+            @import("ctx_menu.zig").reportAt(v, area, .area, null, r.x + r.w - @import("devtools/report.zig").w_strip, y);
         },
         act_keys => @import("help_ui.zig").open(v),
         act_resume => if (indexOf(v, resumeId(gs))) |g| start(v, g, gs.resume_step),
@@ -1048,23 +1051,22 @@ pub fn emitButton(v: *View, e: *draw.Emitter, L: vw.Layout) void {
     const open = v.ctx.open and v.ctx.panel == .help;
     const on = open or v.guide.active;
     v.button(e, r, "", on, t.accent, full);
-    // a bold question mark in strokes as thick as the gear's teeth, filling the button like the
-    // gear and grid icons (the text "?" read as a faint dot at this size)
+    // Crisp, optically centered 14 × 14 pt circle-"?" icon (5 pt top/bottom inset inside 30 × 24 button)
     const c: tk.Rgba = if (on) vw.inkOn(t, t.accent) else (if (t.control_text != 0) t.control_text else t.text_secondary);
     questionMark(e, r.x + r.w / 2, r.y + r.h / 2, c, full);
     v.node(.help_button, r, full);
 }
 
-/// A thick "?" 11 × 17 pt round (cx, cy): hook, bowl, stem and dot, 3.5 pt strokes.
+/// Crisp, optically centered 14 × 14 pt circle-"?" icon round (cx, cy), matching the weight and
+/// ≥ 5 pt inset of the Gear, 2×2 Grid, and Collab icons.
 pub fn questionMark(e: *draw.Emitter, cx: f32, cy: f32, c: tk.Rgba, clip: Rect) void {
-    const w: f32 = 3.5;
-    const rr = w / 2;
-    e.rect(.{ .x = cx - 5.5, .y = cy - 8.5, .w = 11, .h = w }, c, rr, clip); // top of the bowl
-    e.rect(.{ .x = cx - 5.5, .y = cy - 8.5, .w = w, .h = 6 }, c, rr, clip); // the hook's left end
-    e.rect(.{ .x = cx + 2, .y = cy - 8.5, .w = w, .h = 8 }, c, rr, clip); // the bowl's right side
-    e.rect(.{ .x = cx - 1.75, .y = cy - 2.5, .w = 7.25, .h = w }, c, rr, clip); // back to the middle
-    e.rect(.{ .x = cx - 1.75, .y = cy - 2.5, .w = w, .h = 6 }, c, rr, clip); // the stem
-    e.rect(.{ .x = cx - 1.75, .y = cy + 5, .w = w, .h = w }, c, rr, clip); // the dot
+    // Clean 14 × 14 pt outer ring (1.3 pt anti-aliased SDF stroke)
+    prim.shape(e, .{ .x = cx - 7, .y = cy - 7, .w = 14, .h = 14 }, c, .{ .corner = @splat(.round), .size = @splat(7), .stroke = 1.3 }, clip);
+    // Optically centered "?" inside the 11.4 pt inner diameter (1.55 pt top/bottom breathing room)
+    prim.arc(e, cx, cy - 1.7, 2.45, -0.52 * std.math.pi, 0.68 * std.math.pi, c, .{ .thickness = 1.3, .round_caps = true }, clip);
+    e.segment(cx + 1.52, cy - 0.74, cx, cy + 0.25, 1.3, c, clip);
+    e.segment(cx, cy + 0.25, cx, cy + 1.15, 1.3, c, clip);
+    e.rect(.{ .x = cx - 0.8, .y = cy + 2.55, .w = 1.6, .h = 1.6 }, c, 0.8, clip);
 }
 
 pub fn pressButton(v: *View) void {

@@ -96,10 +96,12 @@ test "guides: ? opens a menu (not a popup): Report a problem, the guides, shortc
     try testing.expect(f.item("Guide: ") != null);
     try testing.expect(f.item("Keyboard shortcuts") != null);
     try testing.expect(f.item("Report an issue") == null); // the right-click entry is not repeated
-    // Report a problem: the D157 strip, nothing sent yet
+    // Report a problem: the D157 strip, nothing sent yet, clean clearance below the top bar
     @import("ctx_menu.zig").choose(&f.v, f.item("Report a problem").?);
     try f.frame();
     try testing.expect(f.v.dt.report.open);
+    const L = f.v.layout();
+    try testing.expect(@import("devtools/report.zig").geo(&f.v).box.y >= L.top.y + L.top.h + 4);
 }
 
 test "guides: a step moves on when the real control is used; Skip, Back, Exit and Resume" {

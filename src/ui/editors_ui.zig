@@ -161,6 +161,11 @@ pub fn drawEditor(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project,
             bodyBg(v, e, i, b);
             @import("history_ui.zig").draw_(v, e, b);
         },
+        .helix_slice => {
+            const b = header(v, e, i, r, "");
+            bodyBg(v, e, i, b);
+            @import("helix_ui.zig").draw_(v, e, p, b);
+        },
         .orbs => {
             const b = header(v, e, i, r, "");
             bodyBg(v, e, i, b);
@@ -858,21 +863,28 @@ pub fn mixDrag(v: *View, y: f32, mods: T.Mods) void {
 
 // ------------------------------------------------------------------ tool editor (D67)
 
-/// The device a tool area shows: pinned, else the selected device.
+/// The device a tool area shows: pinned, else the selected device, else the last selected
+/// device (or the project's first device) so the Tool panel never opens blank by default.
 pub fn toolDevice(v: *const View, i: u16) ?Id {
     const n = &av.tree(v).nodes[i];
     if (n.tool_dev != 0) return n.tool_dev;
+    const p = v.project orelse return v.sel_device;
     if (v.sel_device) |d| {
-        // a device chosen earlier on another track no longer counts once a track is selected
-        const q = v.project orelse return d;
-        const loc = q.findDevice(d) orelse return null;
-        if (v.sel_track == null or q.tracks.items[loc.track].id == v.sel_track.?) return d;
+        // a device chosen earlier on another track no longer overrides a track with its own devices
+        if (p.findDevice(d)) |loc| {
+            if (v.sel_track == null or p.tracks.items[loc.track].id == v.sel_track.?) return d;
+        }
     }
-    // nothing chosen yet: the selected track's first device, so a layout
-    // with a big editor never opens empty
-    const p = v.project orelse return null;
-    const tr = &p.tracks.items[p.trackIndex(v.sel_track orelse return null) orelse return null];
-    return if (tr.devices.items.len > 0) tr.devices.items[0].id else null;
+    // selected track's first device
+    if (v.sel_track) |st| if (p.trackIndex(st)) |ti| {
+        const tr = &p.tracks.items[ti];
+        if (tr.devices.items.len > 0) return tr.devices.items[0].id;
+    };
+    // last selected device (default fallback when current track has no devices or none selected)
+    if (v.ws.last_tool_dev != 0 and p.findDevice(v.ws.last_tool_dev) != null) return v.ws.last_tool_dev;
+    // first device anywhere in the project so the Tool panel starts populated
+    for (p.tracks.items) |*tr| if (tr.devices.items.len > 0) return tr.devices.items[0].id;
+    return null;
 }
 
 /// A visible tool area shows device `dev` (the rack then shows a compact summary, D67).
@@ -913,7 +925,7 @@ fn tool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, i: u16, r
     }
     if (loc == null) {
         bodyBg(v, e, i, body);
-        note(v, e, body, "Select a track or a device: its full editor opens here.");
+        note(v, e, body, "No devices yet — add an EQ, FX, or synth to edit it here.");
         return;
     }
     if (!devices.emitTool(v, e, L, p, body, dev.?)) {

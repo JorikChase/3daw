@@ -227,12 +227,15 @@ fn lifeT(v: *const View) f32 {
     return v.anim.life(v.tok.look.aero.motion);
 }
 
-/// Behind everything: the sky-to-sea gradient, light shafts / aurora, rising floaters.
+/// Behind everything: the sky-to-sea gradient, sunlit caustic light shafts, colorful iridescent rising bubbles.
 pub fn emitBackdrop(v: *View, e: *draw.Emitter, full: Rect) void {
     const l = &v.tok.look;
     if (!l.aeroOn()) return;
+    const prev_bubbles = e.aero_bubbles;
+    e.aero_bubbles = false;
+    defer e.aero_bubbles = prev_bubbles;
     const a = &l.aero;
-    const strips: usize = 36;
+    const strips: usize = 40;
     const sh = full.h / @as(f32, @floatFromInt(strips));
     for (0..strips) |k| {
         const q = (@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(strips));
@@ -240,19 +243,23 @@ pub fn emitBackdrop(v: *View, e: *draw.Emitter, full: Rect) void {
         e.rect(.{ .x = full.x, .y = full.y + @as(f32, @floatFromInt(k)) * sh, .w = full.w, .h = sh + 1 }, c, 0, full);
     }
     const t = lifeT(v);
+    // Sunlit tropical caustic horizon glow & colorful water light shafts
     if (a.shafts > 0) {
-        const n_sh: usize = 5;
+        const n_sh: usize = 7;
+        const shaft_cols = [_]Rgba{ hex("#ffffff"), hex("#7cf5ff"), hex("#c2ff70"), hex("#ffffff"), hex("#7ce8ff"), hex("#ff9ff0"), hex("#b8ff9a") };
         for (0..n_sh) |k| {
             const kf: f32 = @floatFromInt(k);
-            const x = full.x + full.w * (0.12 + kf * 0.19) + @sin(t * 0.21 + kf) * 18;
-            const w = full.w * 0.045 + kf * 6;
-            const col = if (l.aero.backdrop == .abyss) (if (k % 2 == 0) hex("#50ffc8") else hex("#8c64ff")) else hex("#ffffff");
-            const k_al: f32 = if (l.aero.backdrop == .abyss) 70 else 46;
+            const x = full.x + full.w * (0.06 + kf * 0.14) + @sin(t * 0.19 + kf * 1.1) * 22;
+            const w = full.w * 0.042 + @as(f32, @floatFromInt(k % 3)) * 12;
+            const col = if (l.aero.backdrop == .abyss) (if (k % 2 == 0) hex("#4dffd0") else hex("#9c6bff")) else shaft_cols[k % shaft_cols.len];
+            const k_al: f32 = if (l.aero.backdrop == .abyss) 64 else 48;
             const al: u8 = @intFromFloat(std.math.clamp(a.shafts * k_al, 0, 255));
-            e.vfade(.{ .x = x, .y = full.y, .w = w, .h = full.h * 0.85 }, tk.withAlpha(col, al), 0, full);
+            e.vfade(.{ .x = x, .y = full.y, .w = w, .h = full.h * 0.88 }, tk.withAlpha(col, al), 0, full);
         }
     }
     if (a.floaters > 0) {
+        // Colorful iridescent Frutiger Aero soap/water bubbles + gentle drifting bokeh orbs
+        const bubble_cols = [_]Rgba{ hex("#e8fbff"), hex("#7cf5ff"), hex("#a8ff78"), hex("#80d8ff"), hex("#ffb3f2"), hex("#ffe680"), hex("#c4b5ff") };
         const n: usize = @intFromFloat(@min(160, a.floaters * full.w * full.h / 1e6));
         var seed: u32 = 0x9e3779b9;
         for (0..n) |k| {
@@ -262,12 +269,14 @@ pub fn emitBackdrop(v: *View, e: *draw.Emitter, full: Rect) void {
             const r2: f32 = @as(f32, @floatFromInt(seed >> 8)) / 16777216.0;
             seed = seed *% 1664525 +% 1013904223;
             const r3: f32 = @as(f32, @floatFromInt(seed >> 8)) / 16777216.0;
-            const rad = 2 + r3 * r3 * 13;
-            const speed = 8 + (1 - r3) * 22; // small bubbles rise faster
-            const span = full.h + 40;
-            const y = full.y + full.h + 20 - @mod(r2 * span + t * speed, span);
-            const x = full.x + r1 * full.w + @sin(t * 0.7 + @as(f32, @floatFromInt(k))) * 6;
-            prim.shape(e, .{ .x = x - rad, .y = y - rad, .w = 2 * rad, .h = 2 * rad }, tk.withAlpha(hex("#dff8ff"), 150), .{ .corner = @splat(.round), .size = @splat(rad), .material = .bubble, .mat = 1 }, full);
+            const rad = 3 + r3 * r3 * 22;
+            const speed = 7 + (1 - r3) * 20; // small bubbles rise faster
+            const span = full.h + 64;
+            const y = full.y + full.h + 32 - @mod(r2 * span + t * speed, span);
+            const x = full.x + r1 * full.w + @sin(t * 0.65 + @as(f32, @floatFromInt(k)) * 0.9) * (6 + r3 * 10);
+            const tint = bubble_cols[k % bubble_cols.len];
+            const al: u8 = if (rad > 14) 175 else 145;
+            prim.shape(e, .{ .x = x - rad, .y = y - rad, .w = 2 * rad, .h = 2 * rad }, tk.withAlpha(tint, al), .{ .corner = @splat(.round), .size = @splat(rad), .material = .bubble, .mat = 1 }, full);
         }
     }
 }

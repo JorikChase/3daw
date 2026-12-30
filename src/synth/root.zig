@@ -163,9 +163,7 @@ pub const Engine = struct {
     }
 };
 
-comptime {
-    if (available) _ = @import("resources.zig");
-}
+// Surge embedded resources (`tdaw_synth_resource`) live in libtdaw_synth (src/synth/resources.zig).
 
 test "D194 engine: a note sounds at its pitch, then the voice ends" {
     if (!available) {

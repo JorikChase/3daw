@@ -28,6 +28,7 @@ const std = @import("std");
 const fastm = @import("fastm.zig");
 const core = @import("core");
 const eqm = @import("eq.zig");
+const shimmer_mod = @import("shimmer.zig");
 
 pub const n_lines = 16;
 const V = @Vector(n_lines, f32);
@@ -56,8 +57,10 @@ pub const Style = enum(u8) {
     vintage,
     /// Metal plate: no early reflections, instant dense build-up, bright, slightly metallic.
     plate,
+    /// Octaved shimmer hall: feeds a +12 st dual-grain pitch-shifted tap back into the FDN tank.
+    shimmer,
 
-    pub const names = [_][]const u8{ "Modern", "Vintage", "Plate" };
+    pub const names = [_][]const u8{ "Modern", "Vintage", "Plate", "Shimmer" };
 };
 
 /// Voicing of a space: line-length scale, natural high-frequency decay (ratio and corner),
@@ -102,6 +105,14 @@ pub fn voiceOf(space_s: f64, style: Style) Voice {
             v.er = 0;
             v.diffusion = 0.78;
             v.er_spread = 0.5;
+        },
+        .shimmer => {
+            v.size *= 1.15;
+            v.hf_ratio = @min(1.0, v.hf_ratio * 1.15);
+            v.hf_hz = 9500;
+            v.er *= 0.45;
+            v.diffusion = @min(0.8, v.diffusion + 0.08);
+            v.mod = 1.35;
         },
     }
     return v;
@@ -267,18 +278,69 @@ fn hadamardRow(k: usize) [n_lines]f32 {
     return o;
 }
 
-/// One-channel 2-pole filter in transposed direct form II, f64 state.
+/// One-channel 2-pole filter in transposed direct form II, f64 state, with click-free
+/// linear coefficient ramping over `ramp_len` samples when parameters change.
 const Biquad = struct {
     c: eqm.Coefs = .{},
+    step: eqm.Coefs = .{ .b0 = 0, .b1 = 0, .b2 = 0, .a1 = 0, .a2 = 0 },
+    target: eqm.Coefs = .{},
+    rem: u32 = 0,
     z1: f64 = 0,
     z2: f64 = 0,
+
+    inline fn set(s: *Biquad, target: eqm.Coefs, ramp_len: u32) void {
+        if (ramp_len == 0) {
+            s.c = target;
+            s.target = target;
+            s.rem = 0;
+            return;
+        }
+        const inv = 1.0 / @as(f64, @floatFromInt(ramp_len));
+        s.target = target;
+        s.step = .{
+            .b0 = (target.b0 - s.c.b0) * inv,
+            .b1 = (target.b1 - s.c.b1) * inv,
+            .b2 = (target.b2 - s.c.b2) * inv,
+            .a1 = (target.a1 - s.c.a1) * inv,
+            .a2 = (target.a2 - s.c.a2) * inv,
+        };
+        s.rem = ramp_len;
+    }
+
     inline fn tick(s: *Biquad, x: f64) f64 {
+        if (s.rem > 0) {
+            s.rem -= 1;
+            if (s.rem == 0) {
+                s.c = s.target;
+            } else {
+                s.c.b0 += s.step.b0;
+                s.c.b1 += s.step.b1;
+                s.c.b2 += s.step.b2;
+                s.c.a1 += s.step.a1;
+                s.c.a2 += s.step.a2;
+            }
+        }
         const y = s.c.b0 * x + s.z1;
         s.z1 = s.c.b1 * x - s.c.a1 * y + s.z2;
         s.z2 = s.c.b2 * x - s.c.a2 * y;
         return y;
     }
 };
+
+/// 1st-order ADAA tanh antiderivative: F1(x) = ln(cosh(x)) = |x| + ln(1 + e^(-2|x|)) - ln(2).
+inline fn tanhF1(x: f64) f64 {
+    const a = @abs(x);
+    return a + @log(1.0 + @exp(-2.0 * a)) - std.math.ln2;
+}
+
+inline fn adaaTanh(x: f64, prev_x: *f64, prev_f1: *f64) f64 {
+    const f1 = tanhF1(x);
+    const dx = x - prev_x.*;
+    const y = if (@abs(dx) > 1e-4) (f1 - prev_f1.*) / dx else std.math.tanh(0.5 * (x + prev_x.*));
+    prev_x.* = x;
+    prev_f1.* = f1;
+    return y;
+}
 
 /// Absorption EQ prototype: fixed centre frequencies, Q, and the least-squares solver.
 const Geq = struct {
@@ -567,6 +629,8 @@ pub const Reverb = struct {
     xfeed: f64 = 0,
     side: f64 = 1,
     drive: f32 = 0,
+    adaa_x: [2]f64 = .{ 0, 0 },
+    adaa_f1: [2]f64 = .{ 0, 0 },
     // input envelope for ducking and the auto gate (automatic threshold)
     env: f64 = 0,
     env_peak: f64 = 0,
@@ -586,6 +650,8 @@ pub const Reverb = struct {
     /// Wet RMS-ish level (dB) for meters, written per grid step.
     wet_level: f32 = -120,
     scope: Scope = .{},
+    shimmer: shimmer_mod.Shimmer,
+    shim_fb: [2]f32 = .{ 0, 0 },
 
     pub fn init(gpa: std.mem.Allocator, fs: f64) !Reverb {
         const max_line = @as(usize, @intFromFloat(@ceil((max_size_s * max_rel + max_mod_s) * fs))) + 8;
@@ -631,6 +697,7 @@ pub const Reverb = struct {
             .peak_rel = @exp(-1.0 / (1.5 * fs)),
             .gate_rel = @exp(-1.0 / (0.03 * fs)),
             .dc_a = @exp(-2 * std.math.pi * 8 / fs),
+            .shimmer = shimmer_mod.Shimmer.init(fs),
         };
     }
 
@@ -772,8 +839,9 @@ pub const Reverb = struct {
             if (p.brightness != 0) eqm.rbj(.hs, bright_tilt_hz, bright_tilt_db * std.math.clamp(p.brightness, -1, 1), 0.5, fs) else .{},
             if (v.bw_hz > 0) eqm.rbj(.lp2, @min(v.bw_hz, 0.45 * fs), 0, 0.6, fs) else .{},
         };
+        const ramp: u32 = if (r.primed) 128 else 0;
         for (&r.post) |*ch| for (ch, cs) |*b, c| {
-            b.c = c;
+            b.set(c, ramp);
         };
     }
 
@@ -872,8 +940,12 @@ pub const Reverb = struct {
         r.er_lp = .{ 0, 0 };
         r.dc = .{ 0, 0 };
         r.dc_x = .{ 0, 0 };
+        r.adaa_x = .{ 0, 0 };
+        r.adaa_f1 = .{ 0, 0 };
         r.env = 0;
         r.env_peak = 0;
+        r.shimmer.reset();
+        r.shim_fb = .{ 0, 0 };
     }
 
     inline fn readPre(r: *const Reverb, ch: usize, t: f64) f64 {
@@ -883,7 +955,16 @@ pub const Reverb = struct {
         const base = r.pre_wp + b.len - 1;
         const x0: f64 = b[(base - ti) & r.pre_mask];
         const x1: f64 = b[(base - ti - 1) & r.pre_mask];
-        return x0 + fr * (x1 - x0);
+        // For t < 1 sample, base + 1 would wrap to the stale slot at pre_wp; use linear there.
+        // For all ER taps (≥ 4.3 ms) and pre-delay ≥ 1 sample, use 4-point Hermite to avoid
+        // Nyquist dulling and pre-delay glide aliasing.
+        if (ti == 0) return x0 + fr * (x1 - x0);
+        const xm1: f64 = b[(base - ti + 1) & r.pre_mask];
+        const x2: f64 = b[(base - ti - 2) & r.pre_mask];
+        const c1 = 0.5 * (x1 - xm1);
+        const c2 = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2;
+        const c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+        return ((c3 * fr + c2) * fr + c1) * fr + x0;
     }
 
     pub fn process(r: *Reverb, p: *const Params, l: []f32, rr: []f32) void {
@@ -970,13 +1051,20 @@ pub const Reverb = struct {
                 }
             }
 
-            // Thickness: input saturation (above 50 %) + diffusion → injection
+            // Thickness: input saturation (above 50 %, 1st-order ADAA tanh) + diffusion → injection
+            const shimmer_on = p.style == .shimmer;
             var u: [2]f32 = undefined;
             for (0..2) |c| {
-                var x: f32 = @floatCast(pin[c]);
+                const shim_in: f64 = if (shimmer_on) @as(f64, r.shim_fb[c]) * 0.28 else 0.0;
+                const src_c = pin[c] + shim_in;
+                var x: f32 = @floatCast(src_c);
                 if (drive > 0) {
-                    const g = 1 + 3 * drive;
-                    x = (1 - drive) * x + drive * std.math.tanh(g * x) / g;
+                    const g: f64 = 1.0 + 3.0 * @as(f64, drive);
+                    const sat_y = adaaTanh(g * src_c, &r.adaa_x[c], &r.adaa_f1[c]) / g;
+                    x = @floatCast((1.0 - @as(f64, drive)) * src_c + @as(f64, drive) * sat_y);
+                } else {
+                    r.adaa_x[c] = 0;
+                    r.adaa_f1[c] = 0;
                 }
                 for (&r.ap[c]) |*a| x = a.tick(x, r.diffusion);
                 u[c] = x;
@@ -1010,6 +1098,12 @@ pub const Reverb = struct {
             // late output taps
             const lateL: f64 = @reduce(.Add, z * oL) * 0.25;
             const lateR: f64 = @reduce(.Add, z * oR) * 0.25;
+            if (shimmer_on) {
+                const sh = r.shimmer.processSample(@floatCast(std.math.tanh(lateL)), @floatCast(std.math.tanh(lateR)), 12.0);
+                r.shim_fb = sh;
+            } else {
+                r.shim_fb = .{ 0, 0 };
+            }
             // feedback + injection
             const fa: [n_lines]f32 = wht(z) + inj;
             for (0..n_lines) |k| r.lines[k][r.wp] = fa[k];

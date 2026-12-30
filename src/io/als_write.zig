@@ -629,6 +629,9 @@ const W = struct {
                     try w.line("\"{s}\": {d} clips on a {s} track not exported (Live's group and return tracks hold no clips)", .{ t.name.slice(), n, if (role == .group) "group" else "return" });
                 }
             },
+            .fx_layer => {
+                try w.line("\"{s}\": exported Effect Layer device chain as an audio track (Live has no Effect Layer regions)", .{t.name.slice()});
+            },
             .main => unreachable,
         }
         if (role == .group) c.groups += 1;
@@ -1090,10 +1093,19 @@ const W = struct {
                 try w.deviceEnvelopes(t, d, src);
                 return w.inst(src, vals.items, &.{});
             },
-            .shaper, .tune, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
+            .shaper, .tune, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                 const name = switch (d.kind) {
                     .shaper => "3DAW Shaper (not exported)",
                     .tune => "3DAW Tune (not exported)",
+                    .utility => "3DAW Utility (not exported)",
+                    .modfx => "3DAW Modulation (not exported)",
+                    .autofilter => "3DAW Auto-Filter (not exported)",
+                    .deesser => "3DAW De-Esser (not exported)",
+                    .gate_trans => "3DAW Gate / Transient (not exported)",
+                    .lofi => "3DAW Lo-Fi (not exported)",
+                    .arpeggiator => "3DAW Arpeggiator (not exported)",
+                    .chord => "3DAW Chord (not exported)",
+                    .scale_lock => "3DAW Scale Lock (not exported)",
                     .sampler => "3DAW Sampler (not exported)",
                     .drums => "3DAW Drum Rack (not exported)",
                     .specimen => "3DAW Specimen (not exported)",

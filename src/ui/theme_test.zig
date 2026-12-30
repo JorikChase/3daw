@@ -139,9 +139,10 @@ test "themes cannot change layout, ids or hit sizes: Studio vs every instrument 
                 return e;
             };
             try testing.expect(b.n_instances < View.max_instances);
-            // the instrument looks draw with the R14 primitives; Studio never does
-            try testing.expectEqual(@as(usize, 0), a.kinds_seen[@intFromEnum(draw.Kind.shape)] + a.kinds_seen[@intFromEnum(draw.Kind.arc)]);
-            try testing.expect(b.kinds_seen[@intFromEnum(draw.Kind.shape)] > 0);
+            // the instrument looks draw with the R14 primitives; Studio uses them only for crisp topbar icons (<= 6)
+            const studio_prim = a.kinds_seen[@intFromEnum(draw.Kind.shape)] + a.kinds_seen[@intFromEnum(draw.Kind.arc)];
+            try testing.expect(studio_prim <= 6);
+            try testing.expect(b.kinds_seen[@intFromEnum(draw.Kind.shape)] > a.kinds_seen[@intFromEnum(draw.Kind.shape)]);
         }
     }
 }
@@ -194,7 +195,7 @@ test "D122 looks live in the workspace menu: no top-bar toggle in any look; the 
         const n = v.findNode(.layouts_button) orelse return error.NoMenuButton;
         const R = view.transportRects(v.layout());
         try testing.expect(n.rect.x + n.rect.w <= R.meter.x); // clear of the master meter
-        try v.inject(.{ .pointer_down = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
+        try v.inject(.{ .pointer_down = .{ .x = n.rect.x + 5, .y = n.rect.y + 5, .button = .right } });
         try v.inject(.{ .pointer_up = .{ .x = n.rect.x + 5, .y = n.rect.y + 5 } });
         _ = v.update(&p, .{}, .{});
         try testing.expect(v.ctx.open);
@@ -205,8 +206,8 @@ test "D122 looks live in the workspace menu: no top-bar toggle in any look; the 
         };
         try testing.expect(lk != cm.nil);
         var con: u8 = cm.nil;
-        for (v.ctx.items[0..v.ctx.n], 0..) |it, k| if (it.parent == lk and std.mem.eql(u8, it.text(), "Console")) {
-            con = @intCast(k);
+        for (v.ctx.items[0..v.ctx.n], 0..) |it, k| if (std.mem.eql(u8, it.text(), "Console")) {
+            if (it.parent == lk or (it.parent != cm.nil and v.ctx.items[it.parent].parent == lk)) con = @intCast(k);
         };
         try testing.expect(con != cm.nil);
         cm.choose(&v, con);

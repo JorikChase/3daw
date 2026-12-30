@@ -67,7 +67,7 @@ pub const Setting = union(enum) {
     none,
 };
 
-pub const UpdateAct = enum(u8) { check, install, relaunch, auto_on, auto_off };
+pub const UpdateAct = enum(u8) { check, install, relaunch, auto_on, auto_off, live_on, live_off };
 
 pub const default_dev: u8 = 0xff;
 pub const rates = [_]f64{ 44_100, 48_000, 88_200, 96_000 };
@@ -106,6 +106,40 @@ pub const themes = [_]struct { id: []const u8, label: []const u8 }{
     .{ .id = "nocturne", .label = "Nocturne" },
     // D195 near-future HUD; docs/ux/hud-look-study.md
     .{ .id = "vantage", .label = "Vantage HUD" },
+    // D204 Retro OS, Hardware, Editorial Light, Atmospheric & Modern Dark looks
+    .{ .id = "win311", .label = "Win 3.11" },
+    .{ .id = "winxp-luna", .label = "Win XP Luna" },
+    .{ .id = "macos9-platinum", .label = "Mac OS 9" },
+    .{ .id = "nextstep", .label = "NeXTSTEP" },
+    .{ .id = "crt-amber", .label = "CRT Amber" },
+    .{ .id = "pocket-lcd", .label = "Pocket LCD" },
+    .{ .id = "synthwave", .label = "Synthwave 84" },
+    .{ .id = "op-tactile", .label = "OP-Tactile" },
+    .{ .id = "analog-console", .label = "Analog Console" },
+    .{ .id = "acid-cyber", .label = "Acid Cyber" },
+    .{ .id = "swiss-grid", .label = "Swiss Grid" },
+    .{ .id = "solarized-sand", .label = "Solarized Sand" },
+    .{ .id = "matcha-paper", .label = "Matcha Paper" },
+    .{ .id = "brutalist-mono", .label = "Brutalist Mono" },
+    .{ .id = "liquid-obsidian", .label = "Liquid Obsidian" },
+    .{ .id = "tokyo-night", .label = "Tokyo Night" },
+    .{ .id = "catppuccin-mocha", .label = "Catppuccin Mocha" },
+    .{ .id = "rose-pine", .label = "Rosé Pine" },
+    .{ .id = "nordic-frost", .label = "Nordic Frost" },
+    // R36 Curated OS Era, Hardware & Studio Mood looks
+    .{ .id = "win95-classic", .label = "Win 95 Classic" },
+    .{ .id = "osx-aqua", .label = "Mac OS X Aqua" },
+    .{ .id = "vista-aero", .label = "Vista Aero Glass" },
+    .{ .id = "dos-turbo", .label = "DOS Turbo Vision" },
+    .{ .id = "amiga-wb", .label = "Amiga Workbench" },
+    .{ .id = "beos-r5", .label = "BeOS R5" },
+    .{ .id = "mpc-tactile", .label = "MPC Tactile" },
+    .{ .id = "elektron-oled", .label = "Elektron OLED" },
+    .{ .id = "tr-808-909", .label = "TR-808 / 909" },
+    .{ .id = "eurorack-patch", .label = "Eurorack Patch" },
+    .{ .id = "vapor-dreamglass", .label = "Vapor Dreamglass" },
+    // R39 Structural Biology Cryo-EM (PDB 8EE9 ATG)
+    .{ .id = "helix-cryo", .label = "Helix Cryo" },
 };
 
 fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
@@ -215,12 +249,13 @@ pub fn buildUpdates(v: *View, s: *cm.State) void {
         .up_to_date => _ = item(s, up, "Up to date", .none, null),
         .too_new_macos => _ = item(s, up, fmt(&b, "{s} needs a newer macOS", .{u.found}), .none, null),
         .available => _ = item(s, up, fmt(&b, "Install {s} (relaunch after)", .{u.found}), .{ .update = .install }, null),
-        .installing => _ = item(s, up, fmt(&b, "Installing {s}…", .{u.found}), .none, null),
-        .ready => _ = item(s, up, fmt(&b, "Relaunch now ({s} is installed)", .{u.found}), .{ .update = .relaunch }, null),
+        .installing => _ = item(s, up, fmt(&b, "Staging {s} in background…", .{u.found}), .none, null),
+        .ready => _ = item(s, up, fmt(&b, "Update & resume now ({s} ready)", .{u.found}), .{ .update = .relaunch }, null),
         .failed => _ = item(s, up, u.note, .none, null),
     }
     if (u.note.len > 0 and (u.phase == .available or u.phase == .ready)) _ = item(s, up, u.note, .none, null);
     if (u.phase != .off and u.phase != .checking and u.phase != .installing) _ = item(s, up, "Check now", .{ .update = .check }, null);
+    if (u.phase != .off) _ = item(s, up, "Live updates (3die.fr)", .{ .update = if (u.live) .live_off else .live_on }, u.live);
     if (u.phase != .off) _ = item(s, up, "Check automatically", .{ .update = if (u.auto) .auto_off else .auto_on }, u.auto);
 }
 
@@ -268,6 +303,8 @@ pub fn run(v: *View, x: Setting) void {
             .relaunch => .update_relaunch,
             .auto_on => .{ .update_auto = true },
             .auto_off => .{ .update_auto = false },
+            .live_on => .{ .update_live = true },
+            .live_off => .{ .update_live = false },
         },
     };
     v.req(.{ .settings = r });
@@ -300,7 +337,14 @@ pub fn buildLayouts(v: *View, s: *cm.State) void {
     _ = item(s, nil, "Layout & Look…  ⌘⌥⇧W", .layout_look, null);
     const cl = currentLook(v);
     const lk = cm.add(s, nil, fmt(&b, "Look: {s}", .{if (cl) |k| themes[k].label else v.tok.look.name.slice()}), .sub, null);
-    for (themes, 0..) |t, k| _ = item(s, lk, t.label, .{ .look = @intCast(k) }, cl != null and cl.? == k);
+    const ll = @import("layout_look_ui.zig");
+    const cats = [_]ll.Category{ .studio, .retro, .hardware, .light, .cyber, .atmospheric, .minimal };
+    for (cats) |cat| {
+        const sub = cm.add(s, lk, cat.label(), .sub, null);
+        for (themes, 0..) |t, k| if (ll.categoryOf(t.id) == cat) {
+            _ = item(s, sub, t.label, .{ .look = @intCast(k) }, cl != null and cl.? == k);
+        };
+    }
     const w = av.cur(v);
     const wm = cm.add(s, nil, "Workspace", .sub, null);
     _ = item(s, wm, "Save as a new workspace", .ws_save, null);

@@ -6,7 +6,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     const mod = b.createModule(.{
         .root_source_file = b.path("src/core/root.zig"),
         .target = c.target,
-        .optimize = c.optimize,
+        .optimize = c.audio_optimize,
         .link_libc = true,
     });
 

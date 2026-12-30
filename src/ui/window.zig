@@ -23,6 +23,8 @@ pub const NoGpuWindow = struct {
         return std.mem.zeroes(GpuWindow.Geometry);
     }
     pub fn setContentSize(_: *NoGpuWindow, _: f64, _: f64) void {}
+    pub fn snapWindow(_: *NoGpuWindow, _: T.WindowSnap) void {}
+    pub fn setLiveResize(_: *NoGpuWindow, _: ?*anyopaque, _: ?*const fn (*anyopaque) void) void {}
     pub fn isVisible(_: *const NoGpuWindow) bool {
         return false;
     }
@@ -178,6 +180,8 @@ const GpuWindow = struct {
         w.heard_frame = 0;
         if (opts.heard) |h| w.view.heard = .{ .ctx = w, .piece = h.piece_frames, .get = heardGet };
         w.view.response = opts.response;
+        objc.topbar_hit_ctx = &w.view;
+        objc.topbar_hit_empty = isEmptyTopbar;
         w.view.eq_provider = opts.eq_provider;
         w.view.tune_provider = opts.tune_provider;
         w.view.onsets = opts.onsets;
@@ -227,6 +231,10 @@ const GpuWindow = struct {
     }
 
     pub fn deinit(w: *GpuWindow) void {
+        objc.topbar_hit_empty = null;
+        objc.topbar_hit_ctx = null;
+        objc.live_resize_cb = null;
+        objc.live_resize_ctx = null;
         av.autosave(&w.view, true);
         for (&w.aux) |*a| if (a.*) |*x| {
             w.gpu.releaseSurface(&x.surf);
@@ -310,8 +318,28 @@ const GpuWindow = struct {
         return .{ .view = R.f(g.view), .content = R.f(g.content), .layer = R.f(g.layer), .drawable = .{ w.gpu.width, w.gpu.height }, .scale = w.view.scale };
     }
 
+    fn isEmptyTopbar(ctx: *anyopaque, x: f32, y: f32) bool {
+        const v: *const view_mod.View = @ptrCast(@alignCast(ctx));
+        if (v.ctx.open or v.dialog != .none or v.pal.open or v.help.open or v.dt.report.open) return false;
+        const L = v.layout();
+        if (y < L.top.y or y >= L.top.y + L.top.h) return false;
+        return switch (v.hitTest(x, y)) {
+            .none, .transport_bar => true,
+            else => false,
+        };
+    }
+
     pub fn setContentSize(w: *GpuWindow, width: f64, height: f64) void {
         w.os.setContentSize(width, height);
+    }
+
+    pub fn snapWindow(w: *GpuWindow, mode: T.WindowSnap) void {
+        w.os.snap(mode);
+    }
+
+    pub fn setLiveResize(_: *GpuWindow, ctx: ?*anyopaque, cb: ?*const fn (*anyopaque) void) void {
+        objc.live_resize_ctx = ctx;
+        objc.live_resize_cb = cb;
     }
 
     pub fn isVisible(w: *const GpuWindow) bool {
@@ -378,6 +406,7 @@ const GpuWindow = struct {
         for (objc.queue.items) |e| w.view.inject(e) catch {};
         objc.clearQueue();
         const sz = w.os.sizePoints();
+        if (sz.w < 1 or sz.h < 1) return &.{};
         const pw: u32 = @intFromFloat(sz.w * sz.scale);
         const ph: u32 = @intFromFloat(sz.h * sz.scale);
         if ((pw != w.gpu.width or ph != w.gpu.height) and pw > 0 and ph > 0) w.gpu.configure(pw, ph);

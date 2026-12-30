@@ -129,6 +129,42 @@ pub const Workspace = struct {
 /// A palette from three chosen colours (0xRRGGBB); the rest is derived (theme.paletteFrom).
 pub const OwnPalette = struct { id: []const u8, label: []const u8 = "", bg: u32, main: u32, second: u32 };
 
+/// D204/R36: persisted Zen live color & atmosphere transforms.
+pub const ZenStylePrefs = struct {
+    hue: f32 = 0,
+    saturation: f32 = 1,
+    lightness: f32 = 0,
+    contrast: f32 = 1,
+    tint_rgb: u32 = 0,
+    tint_strength: f32 = 0,
+    accent_rgb: u32 = 0,
+};
+
+/// D204/R36: persisted Zen + Blender live style overrides (all fields default to "keep theme").
+/// Stored as compact strings / 0xRRGGBB ints so ZON stays human-readable and resilient to enum reordering.
+pub const StylePrefs = struct {
+    pack: []const u8 = "",
+    pair_panels: bool = true,
+    // Widget & chrome overrides ("" = keep theme's own value)
+    button: []const u8 = "",
+    knob: []const u8 = "",
+    bar: []const u8 = "",
+    meter: []const u8 = "",
+    tab: []const u8 = "",
+    handle: []const u8 = "",
+    corner: []const u8 = "",
+    radius: ?f32 = null,
+    frame: []const u8 = "",
+    brackets: ?bool = null,
+    screws: ?bool = null,
+    viz: []const u8 = "",
+    monochrome: ?bool = null,
+    numerals: []const u8 = "",
+    label_case: []const u8 = "",
+    glow: ?f32 = null,
+    zen: ZenStylePrefs = .{},
+};
+
 /// Prefs file: every open workspace tab and the active one.
 pub const Prefs = struct {
     schema: []const u8 = "3daw.workspaces/1",
@@ -148,6 +184,8 @@ pub const Prefs = struct {
     app_look: []const u8 = "",
     app_palette: []const u8 = "",
     palettes: []const OwnPalette = &.{},
+    /// D204/R36: active Style Pack and Zen/Blender widget & color overrides.
+    style: StylePrefs = .{},
     /// The newest default rule that wrote this file. Files from before D122 (0) whose active
     /// workspace is the old default (3DAW Default) move to Arrange + Session once; files from
     /// before D172 that saved "radial" (the old default style) open as a list once.

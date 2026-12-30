@@ -21,3 +21,5 @@ transport.layouts 2264 8 30 24
 transport.help 2298 8 30 24
 transport.file 702 8 44 24
 transport.edit 750 8 44 24
+transport.track 798 8 46 24
+transport.view 848 8 42 24

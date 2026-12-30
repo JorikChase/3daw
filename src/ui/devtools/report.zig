@@ -1,15 +1,17 @@
 //! D157: "Report an issue…" from anywhere (refines D97/D98). Every right-click menu ends with
 //! it (ctx_menu.zig), and a right-click on anything without a menu of its own opens a menu with
 //! only it. Choosing it opens this inline strip in place, where the menu was (D112: menus over
-//! popups, nothing modal): a description field, the screenshot choice (Just this panel, the
-//! default, or Whole window) and the D98 screenshot switch (off = no screenshot), Cancel and
-//! Send. Nothing leaves before Send: then the app files the ticket through the devtools queue
+//! popups, nothing modal): a multi-line word-wrapped description field, the screenshot choice
+//! (Just this panel, the default, or Whole window) and the D98 screenshot switch (off = no
+//! screenshot), an inline Set key flow for one-step tester key setup, Cancel and Send. Nothing
+//! leaves before Send: then the app files the ticket through the devtools queue
 //! (`T.Request.dt_report` → app/devtools_ctl.zig: scrubbed, `POST <url>/3daw/tickets`, queued
 //! offline or while no key is set) with the panel id, build, git hash and OS; a panel
 //! screenshot is cropped to that panel's bounds, and the strip itself is hidden while it is taken.
 //!
 //! MCP ids: report (the strip), report.note, report.shot.panel, report.shot.window,
-//! report.screenshot, report.send, report.cancel, report.status.
+//! report.screenshot, report.key.toggle, report.key.input, report.key.save, report.send,
+//! report.cancel, report.status.
 const std = @import("std");
 const draw = @import("../draw.zig");
 const tk = @import("../tokens.zig");
@@ -20,12 +22,13 @@ const panels = @import("panels.zig");
 const View = vw.View;
 const Rect = draw.Rect;
 
-pub const w_strip: f32 = 380;
-pub const h_strip: f32 = 124;
+pub const w_strip: f32 = 420;
+pub const h_strip: f32 = 160;
+pub const h_strip_key: f32 = 188;
 
 pub const State = struct {
     open: bool = false,
-    /// Where the menu was (the strip opens there, kept inside the window).
+    /// Where the menu was (the strip opens there, kept inside the window and below the top bar).
     x: f32 = 0,
     y: f32 = 0,
     /// The panel it was opened on: its id ("arrangement/headers", "browser" …) and its bounds.
@@ -36,6 +39,10 @@ pub const State = struct {
     shot: T.ReportShot = .panel,
     /// D98: everything on by default; the screenshot can be switched off (it is pixels).
     screenshot: bool = true,
+    /// Inline ticket key editor (expanded manually via Set key or after a missing-key error).
+    key_open: bool = false,
+    needs_key: bool = false,
+    key_input: panels.Buf(128) = .{},
     sending: bool = false,
     sent: bool = false,
     ok: ?bool = null,
@@ -62,7 +69,7 @@ pub fn open(v: *View, panel: []const u8, menu: []const u8, bounds: Rect, x: f32,
 
 pub fn close(v: *View) void {
     st(v).open = false;
-    if (v.dt.focus == .report) v.dt.focus = .none;
+    if (v.dt.focus == .report or v.dt.focus == .report_key) v.dt.focus = .none;
 }
 
 pub fn isOpen(v: *const View) bool {
@@ -90,7 +97,7 @@ pub fn send(v: *View) void {
     }
     s.sending = true;
     s.ok = null;
-    s.status.set("Sending… (home path and user name removed first)");
+    s.status.set("Sending\u{2026} (home path and user name removed first)");
     const a = arena(v);
     const b = s.bounds;
     const content = std.fmt.allocPrint(a, "panel: {s}\nmenu: {s}\nbounds: {d:.0} {d:.0} {d:.0} {d:.0}\nclick: {d:.0} {d:.0}\nwindow: {d:.0} x {d:.0}\nlook: {s}\nscreenshot: {s}\n", .{ s.panel.s(), s.menu.s(), b.x, b.y, b.w, b.h, s.x, s.y, v.layout().w, v.layout().h, v.tok.look.id.slice(), @tagName(shotMode(s)) }) catch "";
@@ -103,6 +110,38 @@ pub fn send(v: *View) void {
     } });
 }
 
+/// Save the inline ticket key to `<prefs>/tickets.zon` (via `tickets_config`) and immediately
+/// retry any queued report or send the current note.
+pub fn saveKey(v: *View) void {
+    const s = st(v);
+    const k = std.mem.trim(u8, s.key_input.s(), " \t\r\n");
+    if (k.len == 0) {
+        s.ok = false;
+        s.status.set("Paste a tester key first.");
+        return;
+    }
+    const a = arena(v);
+    var aw: std.Io.Writer.Allocating = .init(a);
+    var js: std.json.Stringify = .{ .writer = &aw.writer };
+    js.write(.{ .key = k }) catch return;
+    v.req(.{ .dt_call = .{ .tool = "tickets_config", .args_json = aw.written() } });
+    const had_queued = s.needs_key;
+    s.key_input.len = 0;
+    s.key_open = false;
+    s.needs_key = false;
+    v.dt.focus = .report;
+    if (had_queued) {
+        s.sending = true;
+        s.ok = null;
+        s.status.set("Key saved \u{2014} sending queued report\u{2026}");
+    } else if (std.mem.trim(u8, s.note.s(), " \n").len > 0) {
+        send(v);
+    } else {
+        s.ok = true;
+        s.status.set("Key saved.");
+    }
+}
+
 /// The app's answer (ticket filed / saved for later / refused).
 pub fn result(v: *View, ok: bool, msg: []const u8) void {
     const s = st(v);
@@ -110,7 +149,14 @@ pub fn result(v: *View, ok: bool, msg: []const u8) void {
     s.sent = s.sent or ok;
     s.ok = ok;
     s.status.set(msg);
-    if (ok) s.note.len = 0;
+    if (ok) {
+        s.note.len = 0;
+        s.needs_key = false;
+        s.key_open = false;
+    } else if (std.mem.indexOf(u8, msg, "key") != null) {
+        s.needs_key = true;
+        s.key_open = true;
+    }
 }
 
 pub fn button(v: *View, b: panels.Btn) void {
@@ -125,32 +171,127 @@ pub fn button(v: *View, b: panels.Btn) void {
             s.screenshot = true;
         },
         .rep_shot => s.screenshot = !s.screenshot,
+        .rep_key_toggle => {
+            s.key_open = !s.key_open;
+            v.dt.focus = if (s.key_open) .report_key else .report;
+        },
+        .rep_key_save => saveKey(v),
         .rep_send => send(v),
         .rep_cancel => close(v),
         else => {},
     }
 }
 
+// ------------------------------------------------------------------ multi-line word wrapping
+
+pub const max_wrap_lines = 64;
+
+pub const WrapLines = struct {
+    lines: [max_wrap_lines][]const u8 = undefined,
+    n: usize = 0,
+
+    fn push(w: *WrapLines, line: []const u8) void {
+        if (w.n < max_wrap_lines) {
+            w.lines[w.n] = line;
+            w.n += 1;
+        } else {
+            // Keep the tail when a very long note exceeds 64 wrapped lines
+            std.mem.copyForwards([]const u8, w.lines[0 .. max_wrap_lines - 1], w.lines[1..max_wrap_lines]);
+            w.lines[max_wrap_lines - 1] = line;
+        }
+    }
+};
+
+/// Word-wrap `txt` to fit within `max_w` points (respecting explicit `\n` breaks and falling back
+/// to character-boundary wraps for single unbroken tokens wider than `max_w`).
+pub fn wrapText(e: *const draw.Emitter, face: draw.Face, txt: []const u8, max_w: f32) WrapLines {
+    var out: WrapLines = .{};
+    const w = @max(max_w, 16);
+    var para_it = std.mem.splitScalar(u8, txt, '\n');
+    while (para_it.next()) |para| {
+        if (para.len == 0) {
+            out.push("");
+            continue;
+        }
+        var start: usize = 0;
+        while (start < para.len) {
+            if (e.measure(face, para[start..]) <= w) {
+                out.push(para[start..]);
+                break;
+            }
+            var i: usize = start;
+            var last_space: ?usize = null;
+            var last_fit: usize = start;
+            while (i < para.len) {
+                const before = i;
+                const cp = draw.nextCp(para, &i);
+                if (e.measure(face, para[start..i]) > w) {
+                    if (before == start) {
+                        // Even one code point is wider than w: force advance by 1 code point
+                        last_fit = i;
+                    }
+                    break;
+                }
+                if (cp == ' ') last_space = before;
+                last_fit = i;
+            }
+            if (last_space) |sp| {
+                if (sp > start) {
+                    out.push(para[start..sp]);
+                    start = sp + 1;
+                    if (start == para.len) out.push("");
+                    continue;
+                }
+            }
+            const end = if (last_fit > start) last_fit else para.len;
+            out.push(para[start..end]);
+            start = end;
+        }
+    }
+    if (out.n == 0) out.push("");
+    return out;
+}
+
 // ------------------------------------------------------------------ geometry + drawing
 
-pub const G = struct { box: Rect, title: Rect, note: Rect, panel: Rect, window: Rect, shot: Rect, status: Rect, cancel: Rect, send: Rect };
+pub const G = struct {
+    box: Rect,
+    title: Rect,
+    note: Rect,
+    panel: Rect,
+    window: Rect,
+    shot: Rect,
+    key_btn: Rect,
+    key_field: Rect,
+    key_save: Rect,
+    status: Rect,
+    cancel: Rect,
+    send: Rect,
+};
 
 pub fn geo(v: *const View) G {
     const s = &v.dt.report;
     const L = v.layout();
+    const h = if (s.key_open) h_strip_key else h_strip;
+    const min_y: f32 = if (L.top.h > 0) L.top.y + L.top.h + 4 else 4;
+    const max_y: f32 = @max(4, L.h - h - 4);
     const x = std.math.clamp(s.x, 4, @max(4, L.w - w_strip - 4));
-    const y = std.math.clamp(s.y, 4, @max(4, L.h - h_strip - 4));
-    const box = Rect{ .x = x, .y = y, .w = w_strip, .h = h_strip };
+    const y = std.math.clamp(s.y, @min(min_y, max_y), max_y);
+    const box = Rect{ .x = x, .y = y, .w = w_strip, .h = h };
+    const row_y = if (s.key_open) y + 150 else y + 122;
     return .{
         .box = box,
-        .title = .{ .x = x + 10, .y = y + 6, .w = w_strip - 20, .h = 14 },
-        .note = .{ .x = x + 10, .y = y + 22, .w = w_strip - 20, .h = 42 },
-        .panel = .{ .x = x + 10, .y = y + 70, .w = 108, .h = 20 },
-        .window = .{ .x = x + 122, .y = y + 70, .w = 100, .h = 20 },
-        .shot = .{ .x = x + w_strip - 10 - 108, .y = y + 70, .w = 108, .h = 20 },
-        .status = .{ .x = x + 10, .y = y + 96, .w = w_strip - 20 - 128, .h = 20 },
-        .cancel = .{ .x = x + w_strip - 10 - 122, .y = y + 96, .w = 58, .h = 20 },
-        .send = .{ .x = x + w_strip - 10 - 60, .y = y + 96, .w = 60, .h = 20 },
+        .title = .{ .x = x + 10, .y = y + 6, .w = w_strip - 20, .h = 16 },
+        .note = .{ .x = x + 10, .y = y + 24, .w = w_strip - 20, .h = 66 },
+        .panel = .{ .x = x + 10, .y = y + 96, .w = 104, .h = 20 },
+        .window = .{ .x = x + 118, .y = y + 96, .w = 96, .h = 20 },
+        .shot = .{ .x = x + 218, .y = y + 96, .w = 104, .h = 20 },
+        .key_btn = .{ .x = x + w_strip - 10 - 64, .y = y + 96, .w = 64, .h = 20 },
+        .key_field = if (s.key_open) .{ .x = x + 10, .y = y + 122, .w = w_strip - 20 - 100, .h = 22 } else .{},
+        .key_save = if (s.key_open) .{ .x = x + w_strip - 10 - 94, .y = y + 122, .w = 94, .h = 22 } else .{},
+        .status = .{ .x = x + 10, .y = row_y, .w = w_strip - 20 - 130, .h = 30 },
+        .cancel = .{ .x = x + w_strip - 10 - 122, .y = row_y + 4, .w = 58, .h = 22 },
+        .send = .{ .x = x + w_strip - 10 - 60, .y = row_y + 4, .w = 60, .h = 22 },
     };
 }
 
@@ -167,37 +308,93 @@ pub fn emit(v: *View, e: *draw.Emitter) void {
     var tb: [120]u8 = undefined;
     const title = std.fmt.bufPrint(&tb, "Report an issue \u{00b7} {s}", .{s.panel.s()}) catch "Report an issue";
     vw.textFit(e, .xs_medium, title, g.title.x, g.title.y + 11, t.text_primary, g.title.w, g.box);
-    // the description (last two lines shown; the whole note goes in the ticket)
+
+    // Multi-line word-wrapped description (up to 4 visible lines; live caret at end of last line)
     const focused = v.dt.focus == .report;
     e.rect(g.note, tk.withAlpha(t.surface_inset, 230), t.radius_sm, g.box);
     if (focused) e.rect(.{ .x = g.note.x, .y = g.note.y + g.note.h - 1.5, .w = g.note.w, .h = 1.5 }, t.accent, 0, g.note);
     const txt = s.note.s();
-    if (txt.len == 0 and !focused) {
-        e.text(.micro, "What went wrong? (\u{2318}\u{21a9} sends)", g.note.x + 6, g.note.y + 14, t.text_dim, g.note);
-    } else {
-        var lines: [2][]const u8 = .{ "", "" };
-        var it = std.mem.splitScalar(u8, txt, '\n');
-        while (it.next()) |l| {
-            lines[0] = lines[1];
-            lines[1] = l;
+    const inner_w = g.note.w - 14;
+    if (txt.len == 0) {
+        if (focused) {
+            e.rect(.{ .x = g.note.x + 6, .y = g.note.y + 5, .w = 1.5, .h = 12 }, t.accent, 0, g.note);
+            e.text(.micro, "What went wrong? (\u{2318}\u{21a9} sends)", g.note.x + 11, g.note.y + 15, t.text_dim, g.note);
+        } else {
+            e.text(.micro, "What went wrong? (\u{2318}\u{21a9} sends)", g.note.x + 6, g.note.y + 15, t.text_dim, g.note);
         }
-        const per: usize = @max(1, @as(usize, @intFromFloat((g.note.w - 16) / (t.font_micro * 0.6))));
-        for (lines, 0..) |l, k| {
-            const tail = if (l.len > per) l[l.len - per ..] else l;
-            e.text(.micro, tail, g.note.x + 6, g.note.y + 14 + @as(f32, @floatFromInt(k)) * 14, t.text_primary, g.note);
-            if (k == 1 and focused) e.rect(.{ .x = g.note.x + 7 + e.measure(.micro, tail), .y = g.note.y + 18, .w = 1.5, .h = 12 }, t.accent, 0, g.note);
+    } else {
+        const wrapped = wrapText(e, .micro, txt, inner_w);
+        const vis = @min(wrapped.n, 4);
+        const first = wrapped.n - vis;
+        for (0..vis) |k| {
+            const line = wrapped.lines[first + k];
+            e.text(.micro, line, g.note.x + 6, g.note.y + 15 + @as(f32, @floatFromInt(k)) * 14, t.text_primary, g.note);
+        }
+        if (focused and vis > 0) {
+            const last_line = wrapped.lines[wrapped.n - 1];
+            const caret_x = @min(g.note.x + g.note.w - 4, g.note.x + 7 + e.measure(.micro, last_line));
+            const caret_y = g.note.y + 5 + @as(f32, @floatFromInt(vis - 1)) * 14;
+            e.rect(.{ .x = caret_x, .y = caret_y, .w = 1.5, .h = 12 }, t.accent, 0, g.note);
         }
     }
     v.node(.{ .dt_field = @intFromEnum(panels.Field.report) }, g.note, g.box);
-    // the screenshot: Just this panel (default) / Whole window, and the D98 switch
+
+    // Screenshot choices + inline Set key toggle
     v.button(e, g.panel, "Just this panel", s.screenshot and s.shot == .panel, t.accent, g.box);
     v.node(.{ .dt_btn = @intFromEnum(panels.Btn.rep_panel) }, g.panel, g.box);
     v.button(e, g.window, "Whole window", s.screenshot and s.shot == .window, t.accent, g.box);
     v.node(.{ .dt_btn = @intFromEnum(panels.Btn.rep_window) }, g.window, g.box);
     v.button(e, g.shot, if (s.screenshot) "[x] screenshot" else "[ ] screenshot", s.screenshot, t.accent, g.box);
     v.node(.{ .dt_btn = @intFromEnum(panels.Btn.rep_shot) }, g.shot, g.box);
-    // status, Cancel / Close, Send
-    if (s.status.len > 0) vw.textFit(e, .micro, s.status.s(), g.status.x, g.status.y + 13, if (s.ok) |o| (if (o) t.state_play else t.state_record) else t.text_secondary, g.status.w, g.box);
+    v.button(e, g.key_btn, if (s.needs_key or s.key_open) "Set key" else "Key", s.needs_key or s.key_open, t.accent, g.box);
+    v.node(.{ .dt_btn = @intFromEnum(panels.Btn.rep_key_toggle) }, g.key_btn, g.box);
+
+    // Optional inline ticket key row
+    if (s.key_open) {
+        const kfocus = v.dt.focus == .report_key;
+        e.rect(g.key_field, tk.withAlpha(t.surface_inset, 230), t.radius_sm, g.box);
+        if (kfocus) e.rect(.{ .x = g.key_field.x, .y = g.key_field.y + g.key_field.h - 1.5, .w = g.key_field.w, .h = 1.5 }, t.accent, 0, g.key_field);
+        const ks = s.key_input.s();
+        if (ks.len == 0) {
+            if (kfocus) {
+                e.rect(.{ .x = g.key_field.x + 6, .y = g.key_field.y + 5, .w = 1.5, .h = 12 }, t.accent, 0, g.key_field);
+                e.text(.micro, "Paste tester key (3daw_\u{2026})", g.key_field.x + 11, g.key_field.y + 14.5, t.text_dim, g.key_field);
+            } else {
+                e.text(.micro, "Paste tester key (3daw_\u{2026})", g.key_field.x + 6, g.key_field.y + 14.5, t.text_dim, g.key_field);
+            }
+        } else {
+            const per: usize = @max(1, @as(usize, @intFromFloat((g.key_field.w - 16) / (t.font_micro * 0.6))));
+            const tail = if (ks.len > per) ks[ks.len - per ..] else ks;
+            e.text(.micro, tail, g.key_field.x + 6, g.key_field.y + 14.5, t.text_primary, g.key_field);
+            if (kfocus) {
+                const cx = @min(g.key_field.x + g.key_field.w - 4, g.key_field.x + 7 + e.measure(.micro, tail));
+                e.rect(.{ .x = cx, .y = g.key_field.y + 5, .w = 1.5, .h = 12 }, t.accent, 0, g.key_field);
+            }
+        }
+        v.node(.{ .dt_field = @intFromEnum(panels.Field.report_key) }, g.key_field, g.box);
+        const save_label = if (s.needs_key or std.mem.trim(u8, s.note.s(), " \n").len > 0) "Save & Send" else "Save key";
+        v.button(e, g.key_save, save_label, true, t.accent, g.box);
+        v.node(.{ .dt_btn = @intFromEnum(panels.Btn.rep_key_save) }, g.key_save, g.box);
+    }
+
+    // Status message word-wrapped across up to 2 lines (never clipped mid-sentence)
+    if (s.status.len > 0) {
+        const col = if (s.ok) |o| (if (o) t.state_play else t.state_record) else t.text_secondary;
+        const msg = s.status.s();
+        const sw = wrapText(e, .micro, msg, g.status.w);
+        if (sw.n >= 1) {
+            e.text(.micro, sw.lines[0], g.status.x, g.status.y + 11, col, g.box);
+        }
+        if (sw.n == 2) {
+            e.text(.micro, sw.lines[1], g.status.x, g.status.y + 24, col, g.box);
+        } else if (sw.n > 2) {
+            const line1_ptr = @intFromPtr(sw.lines[1].ptr);
+            const msg_ptr = @intFromPtr(msg.ptr);
+            const rest = if (line1_ptr >= msg_ptr and line1_ptr <= msg_ptr + msg.len) msg[line1_ptr - msg_ptr ..] else sw.lines[1];
+            vw.textFit(e, .micro, rest, g.status.x, g.status.y + 24, col, g.status.w, g.box);
+        }
+    }
+
     v.button(e, g.cancel, if (s.sent) "Close" else "Cancel", false, t.accent, g.box);
     v.node(.{ .dt_btn = @intFromEnum(panels.Btn.rep_cancel) }, g.cancel, g.box);
     v.button(e, g.send, if (s.sending) "Sending\u{2026}" else "Send", true, t.accent, g.box);
@@ -232,6 +429,11 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     for (toggles) |x| {
         var cb: [24]u8 = undefined;
         try View.put(w, first, filter, .{ .id = x[0], .parent = "report", .role = "toggle", .name = x[1], .rect = x[3], .visible = true, .extra = std.fmt.bufPrint(&cb, ",\"checked\":{}", .{x[2]}) catch "", .actions = "[\"click\"]" });
+    }
+    try View.put(w, first, filter, .{ .id = "report.key.toggle", .parent = "report", .role = "button", .name = if (s.needs_key or s.key_open) "Set key" else "Key", .rect = g.key_btn, .visible = true, .extra = std.fmt.bufPrint(&fb, ",\"open\":{}", .{s.key_open}) catch "", .actions = "[\"click\"]" });
+    if (s.key_open) {
+        try View.put(w, first, filter, .{ .id = "report.key.input", .parent = "report", .role = "textfield", .name = "Ticket key", .rect = g.key_field, .visible = true, .extra = std.fmt.bufPrint(&fb, ",\"focused\":{}", .{v.dt.focus == .report_key}) catch "", .actions = "[\"click\",\"type\",\"paste\"]" });
+        try View.put(w, first, filter, .{ .id = "report.key.save", .parent = "report", .role = "button", .name = "Save & Send", .rect = g.key_save, .visible = true, .actions = "[\"click\"]" });
     }
     try View.put(w, first, filter, .{ .id = "report.cancel", .parent = "report", .role = "button", .name = if (s.sent) "Close" else "Cancel", .rect = g.cancel, .visible = true, .actions = "[\"click\"]" });
     try View.put(w, first, filter, .{ .id = "report.send", .parent = "report", .role = "button", .name = "Send", .rect = g.send, .visible = true, .actions = "[\"click\"]" });

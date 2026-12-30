@@ -420,3 +420,51 @@ test "D157: Report opens an inline strip in place; panel / window / no screensho
     try f.key(.escape, .{});
     try testing.expect(!s.open);
 }
+
+test "D157: Report clears topbar, word-wraps multi-line notes & status, and inline Set key saves + retries" {
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try setup(&f);
+    const L = f.v.layout();
+
+    // 1. Opening at y = 0 (from topbar) keeps clean clearance below L.top
+    rep.open(&f.v, "window", "Help", .{ .x = 0, .y = 0, .w = L.w, .h = L.h }, L.w - rep.w_strip, 8);
+    try f.frame();
+    const g0 = rep.geo(&f.v);
+    try testing.expect(g0.box.y >= L.top.y + L.top.h + 4);
+    try testing.expectEqual(@as(f32, 420), g0.box.w);
+
+    // 2. Multi-line word wrapping splits long sentences cleanly on word boundaries without horizontal clipping
+    const em = f.v.emitter(&.{});
+    const long_note = "The EQ analyzer freezes briefly when switching presets while audio playback is looping at 128 samples buffer size.";
+    const w = rep.wrapText(&em, .micro, long_note, g0.note.w - 14);
+    try testing.expect(w.n >= 2);
+    for (w.lines[0..w.n]) |line| {
+        try testing.expect(em.measure(.micro, line) <= g0.note.w - 14 + 0.01);
+    }
+
+    // 3. Missing-key result auto-expands inline Set key field; saving key sends tickets_config and retries queued report
+    try f.typeText("Audio glitches on preset swap");
+    const send_pt = try nodeCentre(&f, .{ .dt_btn = @intFromEnum(dt.Btn.rep_send) });
+    try f.clickAt(send_pt[0], send_pt[1]);
+    try testing.expect(f.req(.dt_report) != null);
+
+    rep.result(&f.v, false, "Saved locally \u{2014} click Set key to add your tester key and send.");
+    try f.frame();
+    try testing.expect(f.v.dt.report.needs_key and f.v.dt.report.key_open);
+
+    const kfld = try nodeCentre(&f, .{ .dt_field = @intFromEnum(dt.Field.report_key) });
+    try f.clickAt(kfld[0], kfld[1]);
+    try testing.expectEqual(dt.Field.report_key, f.v.dt.focus);
+    try f.typeText("3daw_tester_secret_123");
+    const ksave = try nodeCentre(&f, .{ .dt_btn = @intFromEnum(dt.Btn.rep_key_save) });
+    try f.clickAt(ksave[0], ksave[1]);
+
+    const cfg = f.req(.dt_call).?;
+    try testing.expectEqualStrings("tickets_config", cfg.tool);
+    try testing.expectEqualStrings("{\"key\":\"3daw_tester_secret_123\"}", cfg.args_json);
+    try testing.expect(!f.v.dt.report.key_open);
+    try testing.expect(f.v.dt.report.sending);
+    // Does not emit a duplicate dt_report since the queued report is retried on disk by tickets_config
+    try testing.expect(f.req(.dt_report) == null);
+}

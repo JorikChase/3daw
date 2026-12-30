@@ -344,9 +344,9 @@ pub fn emitBar(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project) vo
     const b = L.live_bar;
     e.rect(b, t.surface_panel, 0, full);
     e.rect(.{ .x = b.x, .y = b.y + b.h - 1, .w = b.w, .h = 1 }, t.line_divider, 0, full);
-    // the project name centred above the control row
-    const tr = titleRect(e, L, p.name.slice());
-    vw.textFit(e, .xs_medium, p.name.slice(), tr.x + 4, tr.y + tr.h / 2 + 4, t.text_primary, tr.w - 8, full);
+    // the project name centred above the control row (yields cleanly when narrow, D202)
+    const tr = vw.topbar_nav.safeTitleRect(v, e, L, p.name.slice());
+    if (tr.w > 16) vw.textFit(e, .xs_medium, p.name.slice(), tr.x + 4, tr.y + tr.h / 2 + 4, t.text_primary, tr.w - 8, full);
     const R = barRects(L);
     var buf: [48]u8 = undefined;
     // tempo cluster
@@ -695,6 +695,7 @@ pub fn inTypeLabel(p: *const core.Project, tr: *const M.Track) []const u8 {
     _ = p;
     return switch (tr.role) {
         .ret, .main, .group => "",
+        .fx_layer => "FX Layer",
         .normal => if (tr.kind == .midi) (if (tr.midi_in_device.len > 0) tr.midi_in_device.slice() else "All Ins") else "Ext. In",
     };
 }
@@ -744,6 +745,14 @@ pub fn emitIo(v: *View, e: *draw.Emitter, p: *const core.Project, tr: *const M.T
                 if (skin.framed(t) and !t.look.aeroOn()) skin.keyAs(e, t, r, lab, lit, on_c, true, c) else v.button(e, r, lab, lit, on_c, c);
                 hit(v, .monitor, tr.id, @intCast(k), r, c);
             }
+        },
+        .fx_layer => {
+            const r0 = Rect{ .x = x, .y = rows[0], .w = w, .h = fh };
+            var sb: [24]u8 = undefined;
+            const li = p.trackIndex(tr.id) orelse 0;
+            drop(v, e, r0, @import("fx_layer_ui.zig").scopeLabel(p, li, &sb), c);
+            v.node(.{ .fx = .{ .scope = tr.id } }, r0, c);
+            return;
         },
         else => {},
     }

@@ -96,6 +96,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--root") and i + 1 < args.len) {
             i += 1;
             opt.root = args[i];
+        } else if (std.mem.eql(u8, a, "--resume") and i + 1 < args.len) {
+            // D199: seamless update handoff checkpoint (one-shot JSON written before relaunch)
+            i += 1;
+            opt.resume_path = args[i];
         } else if (std.mem.startsWith(u8, a, "-psn_")) {
             // Finder's old process serial number: ignored (D112, opened as an app)
         } else if (std.mem.startsWith(u8, a, "-NS") or std.mem.startsWith(u8, a, "-Apple")) {
@@ -122,7 +126,7 @@ fn defaultSession(io: Io, arena: std.mem.Allocator, env: *std.process.Environ.Ma
 
 const session_max_age_s: i64 = 7 * 24 * 3600;
 
-const RunOptions = struct { headless: bool = false, offscreen: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null, plugin_scan: ?bool = null, args: []const []const u8 = &.{} };
+const RunOptions = struct { headless: bool = false, offscreen: bool = false, stats: bool = false, root: ?[]const u8 = null, theme: []const u8 = "classic", width: f32 = 1440, height: f32 = 900, prefs: ?[]const u8 = null, plugin_scan: ?bool = null, resume_path: ?[]const u8 = null, args: []const []const u8 = &.{} };
 
 /// Startup plugin scan: on for a normal launch; off by default in test / e2e / screenshot runs,
 /// recognised by `--prefs DIR`, TDAW_NO_PLUGIN_SCAN=1, or HOME pointing somewhere other than the
@@ -185,8 +189,22 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
     const prefs: ?[]const u8 = if (opt.prefs) |pp| pp else if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Application Support/3DAW", .{h}) else null;
     // D119 crash-recovery backups: durable (never $TMPDIR, which macOS may empty)
     const recovery: ?[]const u8 = if (prefs) |pp| try std.fmt.allocPrint(arena, "{s}/recovery", .{pp}) else null;
-    const app = try App.create(gpa, io, .{ .settings_dir = prefs, .project_folder = folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .test_run = opt.prefs != null, .starter_tracks = audio and !opt.headless and opt.prefs == null, .args = opt.args, .recovery_dir = recovery, .collab_network = net, .user_id = env_user, .user_name = env_name });
+    // D199: one-shot seamless update handoff checkpoint (--resume <handoff.json>)
+    var resumed: ?std.json.Parsed(app_mod.handoff.Checkpoint) = if (opt.resume_path) |rp|
+        app_mod.handoff.take(gpa, io, rp) catch |e| blk: {
+            std.log.warn("handoff: could not read {s} ({t})", .{ rp, e });
+            break :blk null;
+        }
+    else
+        null;
+    defer if (resumed) |*r| r.deinit();
+    const open_folder = if (resumed) |*r|
+        if (r.value.recovery_dir.len == 0 and r.value.project_folder.len > 0) r.value.project_folder else folder
+    else
+        folder;
+    const app = try App.create(gpa, io, .{ .settings_dir = prefs, .project_folder = open_folder, .device = if (audio) .coreaudio else .none, .plugins = .{ .scan = scan }, .test_run = opt.prefs != null, .starter_tracks = audio and !opt.headless and opt.prefs == null and resumed == null, .args = opt.args, .recovery_dir = recovery, .collab_network = net, .user_id = env_user, .user_name = env_name });
     defer app.destroy();
+    if (resumed) |*r| app.applyHandoffProject(&r.value);
 
     if (!opt.headless) {
         const tokens = try std.fmt.allocPrintSentinel(arena, "{s}/design/tokens.json", .{root}, 0);
@@ -211,6 +229,7 @@ fn run(io: Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, folder: []const
             std.log.warn("audio device unavailable: {t}", .{e});
         }
     } else std.debug.print("3DAW: --no-audio, offline-only\n", .{});
+    if (resumed) |*r| app.applyHandoffView(&r.value);
 
     var mailbox: mcp.Mailbox = .{};
     const srv = try mcp.Server.start(gpa, io, &mailbox, .{ .port = port });

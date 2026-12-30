@@ -153,6 +153,10 @@ pub const Scratch = struct {
     kbuf: [2][max_block]f32,
     /// One warped clip.
     wbuf: [2][max_block]f32,
+    /// D201: Effect Layer dry bypass buffer (aligned with chain PDC) + per-sample wet envelope.
+    dry: [2][max_block]f32,
+    fx_env: [max_block]f32,
+    fx_ring: [max_block]u8,
     /// This segment's note events for the track being rendered (offsets from the segment start)
     /// and the slice for the current chain chunk.
     nseg: [max_note_events]NoteEvent,
@@ -760,6 +764,27 @@ pub const Renderer = struct {
             // M5 FX: a late sidechain key delays this chain's input (PDC)
             if (t.pre_delay) |d| d.process(t.pre, bl, br);
 
+            // D201 Effect Layer: capture phase-aligned dry signal and compute region envelopes
+            if (t.is_fx_layer) {
+                @memcpy(w.dry[0][0..n], bl);
+                @memcpy(w.dry[1][0..n], br);
+                if (t.fx_dry_delay) |dd| dd.process(t.fx_chain_lat, w.dry[0][0..n], w.dry[1][0..n]);
+                evalFxRegions(t, r.pos - @as(i64, t.in_align), r.playing, w.fx_env[0..n], w.fx_ring[0..n]);
+                if (t.fx_has_ring_out) {
+                    // Input-gated regions: gate signal feeding the chain so reverb/delay tails ring out
+                    for (0..n) |k| {
+                        if (w.fx_ring[k] != 0) {
+                            const g_in = w.fx_env[k];
+                            bl[k] *= g_in;
+                            br[k] *= g_in;
+                        } else if (w.fx_env[k] == 0) {
+                            bl[k] = 0;
+                            br[k] = 0;
+                        }
+                    }
+                }
+            }
+
             if (t.inst_fx) |fi| if (t.fxs[fi].inst.sends) {
                 for (&w.padsend) |*sd| for (sd) |*c| @memset(c[0..n], 0);
             };
@@ -782,6 +807,33 @@ pub const Renderer = struct {
                     if (@mod(x, auto.grid) == 0 or st.ovr_g == no_grid or st.ovr_graph != g) r.refreshOverrides(g, t, st, x);
                     r.runChain(w, g, t, st, bl[o..][0..m], br[o..][0..m], x, st);
                     o += m;
+                }
+            }
+            // D201 Effect Layer: blend wet chain output with PDC-aligned dry signal
+            if (t.is_fx_layer) {
+                const dl_dry = w.dry[0][0..n];
+                const dr_dry = w.dry[1][0..n];
+                if (t.fx_wet_only) {
+                    if (!t.fx_has_ring_out) {
+                        for (0..n) |k| {
+                            const m = w.fx_env[k];
+                            bl[k] *= m;
+                            br[k] *= m;
+                        }
+                    }
+                } else {
+                    for (0..n) |k| {
+                        if (t.fx_has_ring_out and (w.fx_ring[k] != 0 or w.fx_env[k] == 0)) {
+                            // Ring-out mode: keep dry intact and add the input-gated wet tail on top
+                            const duck = 1.0 - w.fx_env[k] * 0.5;
+                            bl[k] = dl_dry[k] * duck + bl[k];
+                            br[k] = dr_dry[k] * duck + br[k];
+                        } else {
+                            const m = w.fx_env[k];
+                            bl[k] = dl_dry[k] * (1.0 - m) + bl[k] * m;
+                            br[k] = dr_dry[k] * (1.0 - m) + br[k] * m;
+                        }
+                    }
                 }
             }
         } else {
@@ -1496,4 +1548,52 @@ fn renderClip(c: *const graph.Clip, pos: i64, bl: []f32, br: []f32) void {
             br[i] += (if (c.mono) l else src.interp(c.ch[1], x, c.cutoff)) * g;
         }
     }
+}
+
+/// D201: evaluates per-sample Effect Layer region wet envelope (`env[k]` in 0..1) and whether
+/// the active region uses `ring_out` input-gating (`ring[k] = 1`) at song sample `x0 + k`.
+/// Applies a 5 ms minimum micro-fade at sharp edges so region boundaries never click.
+fn evalFxRegions(t: *const graph.Track, x0: i64, playing: bool, env: []f32, ring: []u8) void {
+    @memset(env, 0);
+    @memset(ring, 0);
+    if (!playing or t.fx_regions.len == 0) return;
+    const x1 = x0 + @as(i64, @intCast(env.len));
+    const min_fade = t.fx_declick_s;
+    for (t.fx_regions) |*rg| {
+        if (rg.end_s <= x0 or rg.start_s >= x1) continue;
+        const a = @max(x0, rg.start_s);
+        const b = @min(x1, rg.end_s);
+        const o0: usize = @intCast(a - x0);
+        const o1: usize = @intCast(b - x0);
+        const half = @max(1, @divTrunc(rg.end_s - rg.start_s, 2));
+        const fi = @min(half, if (rg.fade_in_s > 0) rg.fade_in_s else min_fade);
+        const fo = @min(half, if (rg.fade_out_s > 0) rg.fade_out_s else min_fade);
+        const is_ring: u8 = if (rg.tail == .ring_out) 1 else 0;
+        var s = a;
+        for (o0..o1) |k| {
+            var g: f32 = rg.mix;
+            if (fi > 0 and s - rg.start_s < fi) {
+                const u = @as(f32, @floatFromInt(s - rg.start_s)) / @as(f32, @floatFromInt(fi));
+                g *= fadeCurve(u, rg.fade_shape);
+            }
+            if (fo > 0 and rg.end_s - s < fo) {
+                const u = @as(f32, @floatFromInt(rg.end_s - s)) / @as(f32, @floatFromInt(fo));
+                g *= fadeCurve(u, rg.fade_shape);
+            }
+            if (g >= env[k]) {
+                env[k] = g;
+                ring[k] = is_ring;
+            }
+            s += 1;
+        }
+    }
+}
+
+fn fadeCurve(u_: f32, shape: core.project.FadeShape) f32 {
+    const u = std.math.clamp(u_, 0, 1);
+    return switch (shape) {
+        .linear => u,
+        .equal_power => @sin(u * (std.math.pi * 0.5)),
+        .s_curve => u * u * (3.0 - 2.0 * u),
+    };
 }

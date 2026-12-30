@@ -234,3 +234,33 @@ test "EQ v2 CPU per instance per phase mode (informative)" {
         std.debug.print("[eq2 cpu] {s}: {d:.2} % of one core per instance (8 bands, 1 dynamic, stereo, 48 kHz, {s})\n", .{ @tagName(ph), 100 * secs / (@as(f64, @floatFromInt(n)) / fs), @tagName(@import("builtin").mode) });
     }
 }
+
+test "EQ v2: EqBox dynDb resets cleanly to 0 when dynamic EQ is turned off and dynEnvDb tracks live level" {
+    const fs = 48_000.0;
+    var pool: eq2.EqPool = .{};
+    defer pool.deinit(gpa);
+    const box = try pool.get(gpa, 1, 99, fs, 0);
+    var bands: [P.eq_bands]P.EqBand = @splat(.{});
+    bands[0] = .{ .on = true, .kind = .bell, .freq_hz = 1000, .gain_db = 0, .q = 1, .dyn = true, .dyn_thresh_db = -30, .dyn_range_db = -9, .dyn_attack_ms = 1, .dyn_release_ms = 30 };
+    const cfg: P.EqConfig = .{};
+    const settings: eq2.Settings = .{ .bypass = false, .cfg = cfg };
+    var l: [256]f32 = undefined;
+    var r: [256]f32 = undefined;
+    var t: usize = 0;
+    for (0..60) |_| {
+        for (&l, &r) |*a, *b| {
+            const v: f32 = @floatCast(0.5 * @sin(2 * std.math.pi * 1000.0 * @as(f64, @floatFromInt(t)) / fs));
+            a.* = v;
+            b.* = v;
+            t += 1;
+        }
+        box.run(1, &settings, &bands, &l, &r, null, 960, 32, 256);
+    }
+    try testing.expect(box.dynDb(0) < -7.0);
+    try testing.expect(box.dynEnvDb(0) > -10.0 and box.dynEnvDb(0) < -4.0);
+
+    // Disable dynamic EQ -> dynDb must immediately reset back to 0 (no stale GR readout)
+    bands[0].dyn = false;
+    box.run(1, &settings, &bands, &l, &r, null, 960, 32, 256);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), box.dynDb(0), 1e-6);
+}

@@ -665,6 +665,11 @@ pub fn EqN(comptime max_bands_: usize) type {
             return self.bands[i].dyn.delta;
         }
 
+        /// Current detector envelope level (dBFS) of a dynamic band.
+        pub fn dynEnvDb(self: *const Self, i: usize) f64 {
+            return 20 * std.math.log10(@max(self.bands[i].dyn.env, 1e-9));
+        }
+
         /// Summed magnitude response (dB) of all enabled bands at f, for one placement
         /// (`.stereo` = bands placed stereo).
         pub fn responseDb(self: *const Self, f: f64, place: Placement) f64 {
@@ -1089,6 +1094,8 @@ test "dynamic band: quiet passes at static gain, loud is cut by up to range" {
     eq4.setBand(0, bx);
     _ = sinePeak(&eq4, 1000, 0.5, 48000, null);
     try testing.expectApproxEqAbs(6.0, eq4.dynDelta(0), 1e-6);
+    // detector envelope level tracks the -6 dBFS sine within ~2 dB
+    try testing.expect(eq4.dynEnvDb(0) > -9.0 and eq4.dynEnvDb(0) < -4.0);
 }
 
 test "dynamic band with external key: own signal loud, key silent → no change; key loud → cut" {

@@ -9,6 +9,7 @@ const T = @import("types.zig");
 const tk = @import("tokens.zig");
 const fglass = @import("float_glass.zig");
 const draw = @import("draw.zig");
+const prim = @import("prim.zig");
 const vw = @import("view.zig");
 const palette = @import("palette.zig");
 
@@ -142,6 +143,11 @@ pub fn emitCursors(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project
 pub fn collabRect(L: Layout) Rect {
     return .{ .x = L.top.x + L.top.w - @as(f32, if (vw.compactTop(L)) 260 else 392), .y = L.top.y + @round((L.top.h - 24) / 2), .w = 56, .h = 24 };
 }
+/// D199: 1-click Update pill left of Collab, shown only while a pre-staged update is `.ready`.
+pub fn updateRect(L: Layout) Rect {
+    const c = collabRect(L);
+    return .{ .x = c.x - 66, .y = c.y, .w = 60, .h = 24 };
+}
 /// Left edge of the top bar's right-hand controls (views stop their labels before it).
 pub const shareRect = collabRect;
 /// D106: the Settings dropdown button, right of Collab.
@@ -179,6 +185,12 @@ pub fn avatarRect(L: Layout, k: usize) Rect {
 pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     const t = &v.tok;
     const full = Rect{ .w = L.w, .h = L.h };
+    // D199: 1-click "Update" pill once a background-staged update is ready to swap & resume
+    if (v.status.update.phase == .ready) {
+        const ur = updateRect(L);
+        v.button(e, ur, "Update", true, t.accent, full);
+        v.node(.update_button, ur, full);
+    }
     // D103: one Collab control. Not connected: a two-people icon. Connected: the peers' colours.
     const cr = collabRect(L);
     const sharing = v.presence.sharing;
@@ -189,24 +201,27 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
         const x0 = cr.x + (cr.w - @as(f32, @floatFromInt(n)) * 9 - 3) / 2;
         for (v.presence.peers[0..n], 0..) |*pr, k| e.rect(.{ .x = x0 + @as(f32, @floatFromInt(k)) * 9, .y = cr.y + 8, .w = 8, .h = 8 }, peerColor(v, pr), 4, full);
     } else {
+        // Two crisp person silhouettes (head + shoulders), 19 × 12 pt centered (6 pt top/bottom inset)
         const cx = cr.x + cr.w / 2;
         const cy = cr.y + cr.h / 2;
-        e.rect(.{ .x = cx - 9, .y = cy - 4, .w = 9, .h = 9 }, ic, 4.5, full); // two heads
-        e.rect(.{ .x = cx, .y = cy - 4, .w = 9, .h = 9 }, ic, 4.5, full);
-        if (sharing) e.rect(.{ .x = cx + 8, .y = cy - 9, .w = 5, .h = 5 }, t.state_play, 2.5, full); // live, alone
+        e.rect(.{ .x = cx - 7.75, .y = cy - 6, .w = 5, .h = 5 }, ic, 2.5, full);
+        e.rect(.{ .x = cx - 9.5, .y = cy + 0.5, .w = 8.5, .h = 5.5 }, ic, 2.75, full);
+        e.rect(.{ .x = cx + 2.75, .y = cy - 6, .w = 5, .h = 5 }, ic, 2.5, full);
+        e.rect(.{ .x = cx + 1.0, .y = cy + 0.5, .w = 8.5, .h = 5.5 }, ic, 2.75, full);
+        if (sharing) e.rect(.{ .x = cx + 12, .y = cy - 7, .w = 5, .h = 5 }, t.state_play, 2.5, full); // live, alone
     }
     v.node(.collab_button, cr, full);
     // D106: Settings dropdown (a gear)
     const sr = settingsRect(L);
     const open = v.ctx.open and v.ctx.panel == .settings;
     v.button(e, sr, "", open, t.accent, full);
-    gear(e, sr.x + sr.w / 2, sr.y + sr.h / 2, iconColor(v, open), if (open) t.accent else t.surface_hover, full);
+    gear(e, sr.x + sr.w / 2, sr.y + sr.h / 2, iconColor(v, open), full);
     // D112: a quiet dot while an update waits (Settings ▸ Updates); no popup
-    if (@import("settings_menu.zig").updateBadge(v)) e.rect(.{ .x = sr.x + sr.w - 8, .y = sr.y + 2, .w = 6, .h = 6 }, t.accent, 3, full);
+    if (@import("settings_menu.zig").updateBadge(v)) e.rect(.{ .x = sr.x + sr.w - 8, .y = sr.y + 4, .w = 5, .h = 5 }, t.accent, 2.5, full);
     v.node(.settings_button, sr, full);
-    // R25 / D122: the workspace menu (a 2×2 grid): every workspace and look, window, tools
+    // R25 / D122 / D204: unified Layout & Look Studio (left-click) + quick workspaces menu (right-click)
     const lr = layoutsRect(L);
-    const lopen = v.ctx.open and v.ctx.panel == .layouts;
+    const lopen = v.dialog == .layout_look or (v.ctx.open and v.ctx.panel == .layouts);
     v.button(e, lr, "", lopen, t.accent, full);
     const lc = iconColor(v, lopen);
     for (0..4) |q| e.rect(.{ .x = lr.x + 8 + @as(f32, @floatFromInt(q % 2)) * 8, .y = lr.y + 5 + @as(f32, @floatFromInt(q / 2)) * 8, .w = 6, .h = 6 }, lc, 1, full);
@@ -214,6 +229,7 @@ pub fn emitTransport(v: *View, e: *draw.Emitter, L: Layout) void {
     @import("guide_ui.zig").emitButton(v, e, L); // D166: ? (Report a problem, guides)
     @import("file_menu_ui.zig").emitButton(v, e, L); // D177 J2: File
     @import("edit_menu_ui.zig").emitButton(v, e, L); // D177 J2: Edit (Undo by mouse)
+    @import("topbar_nav_ui.zig").emit(v, e, L); // D202: Track, View, compact preset buttons
     for (v.presence.peers, 0..) |*pr, k| {
         if (k >= 8) break;
         const r = avatarRect(L, k);
@@ -232,12 +248,10 @@ fn iconColor(v: *const View, on: bool) tk.Rgba {
     return if (t.control_text != 0) t.control_text else t.text_secondary;
 }
 
-/// A small gear: a disc with six teeth and a hole in the middle.
-fn gear(e: *draw.Emitter, cx: f32, cy: f32, c: tk.Rgba, hole: tk.Rgba, clip: Rect) void {
-    e.rect(.{ .x = cx - 5, .y = cy - 5, .w = 10, .h = 10 }, c, 5, clip);
-    const teeth = [_][2]f32{ .{ 0, -7 }, .{ 0, 7 }, .{ -6, -3.5 }, .{ 6, -3.5 }, .{ -6, 3.5 }, .{ 6, 3.5 } };
-    for (teeth) |d| e.rect(.{ .x = cx + d[0] - 1.5, .y = cy + d[1] - 1.5, .w = 3, .h = 3 }, c, 0.5, clip);
-    e.rect(.{ .x = cx - 2, .y = cy - 2, .w = 4, .h = 4 }, hole, 2, clip);
+/// A crisp hollow gear (~13.8 × 13.8 pt, ≥ 5 pt inset on 30×24 buttons): ring + 6 radial teeth.
+fn gear(e: *draw.Emitter, cx: f32, cy: f32, c: tk.Rgba, clip: Rect) void {
+    prim.shape(e, .{ .x = cx - 5, .y = cy - 5, .w = 10, .h = 10 }, c, .{ .corner = @splat(.round), .size = @splat(5), .stroke = 2.2 }, clip);
+    prim.arc(e, cx, cy, 5.9, 0, 5.0 * std.math.pi / 3.0, c, .{ .thickness = 1.2, .tick_step = std.math.pi / 3.0, .tick_w = 2.0 }, clip);
 }
 
 /// D96 dwell tooltip: a control's name appears when the pointer rests on it (or keyboard focus
@@ -321,7 +335,8 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
     return switch (tgt) {
         .collab_button => if (v.presence.sharing) "Collaborating: code, chat, leave" else "Collaborate: share this project or join one",
         .settings_button => "Settings: audio, record, MIDI",
-        .layouts_button => "Workspaces and looks (⌘⌥W): switch, save, rename, reset · window, tools",
+        .update_button => "Update ready — click to swap & resume right here",
+        .layouts_button => "Layout & Look Studio (click) \u{00b7} Quick workspaces menu (right-click, \u{2318}\u{2325}W)",
         .help_button => "Help: report a problem, workflow guides, shortcuts",
         .file_button => "File: New ⌘N, Open ⌘O, Save ⌘S, Save As ⇧⌘S, Save a Copy, Export Audio ⇧⌘R, Export .als",
         .edit_button => "Edit: Undo ⌘Z, Redo ⇧⌘Z, Cut ⌘X, Copy ⌘C, Paste ⌘V, Duplicate ⌘D, Delete, Select All ⌘A",
@@ -331,6 +346,7 @@ pub fn dwellText(v: *const View, tgt: vw.Target) ?[]const u8 {
             .organism => "Organism: grow a sound. Click to change this area",
             .synth_station => "Synth Station: page, patch and HUD panels of the same sound. Click to change this area",
             .specimen_lab => "Specimen Lab: branches, stars, DNA, slots, breeding. Click to change this area",
+            .helix_slice => "Helix ATG Slice: 1.22 A PDB 8EE9 protein-DNA slice & codon sonifier. Click to change this area",
             else => "Change this area: editor, split, float",
         } else null,
         else => null,
@@ -498,10 +514,8 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             if (v.ctx.open and v.ctx.panel == .settings) return @import("ctx_menu.zig").close(v);
             openDrop(v, .settings, @import("area_tree.zig").nil, settingsRect(v.layout()));
         },
-        .layouts_button => {
-            if (v.ctx.open and v.ctx.panel == .layouts) return @import("ctx_menu.zig").close(v);
-            @import("areas_view.zig").openWorkspaceMenu(v);
-        },
+        .update_button => v.req(.{ .settings = .update_relaunch }),
+        .layouts_button => @import("layout_look_ui.zig").toggle(v),
         .dialog_close => v.dialog = .none,
         .dialog_start => v.req(.share),
         .dialog_stop => {
@@ -562,12 +576,16 @@ pub fn writeTree(v: *const View, w: *std.Io.Writer, first: *bool, filter: View.T
     const F = std.fmt.bufPrint;
     const put = View.put;
     try put(w, first, filter, .{ .id = "transport.collab", .parent = "transport", .role = "button", .name = dwellText(v, .collab_button).?, .rect = collabRect(L), .visible = true, .extra = try F(&b1, ",\"checked\":{},\"sharing\":{},\"peers\":{d},\"open\":{}", .{ v.dialog == .collab, v.presence.sharing, v.presence.peers.len, v.dialog == .collab }), .actions = "[\"click\"]" });
+    if (v.status.update.phase == .ready) {
+        try put(w, first, filter, .{ .id = "transport.update", .parent = "transport", .role = "button", .name = "Update & resume", .rect = updateRect(L), .visible = true, .extra = try F(&b1, ",\"version\":\"{s}\"", .{v.status.update.found}), .actions = "[\"click\"]" });
+    }
     try put(w, first, filter, .{ .id = "transport.settings", .parent = "transport", .role = "button", .name = "Settings", .rect = settingsRect(L), .visible = true, .extra = try F(&b2, ",\"open\":{},\"update_badge\":{}", .{ v.ctx.open and v.ctx.panel == .settings, @import("settings_menu.zig").updateBadge(v) }), .actions = "[\"click\"]" });
-    try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Workspaces and looks", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .layouts}), .actions = "[\"click\"]" });
+    try put(w, first, filter, .{ .id = "transport.layouts", .parent = "transport", .role = "button", .name = "Workspaces and looks", .rect = layoutsRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.dialog == .layout_look or (v.ctx.open and v.ctx.panel == .layouts)}), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.help", .parent = "transport", .role = "button", .name = "Help: report a problem, workflow guides", .rect = @import("guide_ui.zig").helpRect(L), .visible = true, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\",\"guide_active\":{}", .{ v.ctx.open and v.ctx.panel == .help, v.guide.active }), .actions = "[\"click\"]" });
     // D177 J2: the File menu
     try put(w, first, filter, .{ .id = "transport.file", .parent = "transport", .role = "button", .name = "File", .rect = @import("file_menu_ui.zig").rect(L), .visible = L.top.h >= 20, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .file}), .actions = "[\"click\"]" });
     try put(w, first, filter, .{ .id = "transport.edit", .parent = "transport", .role = "button", .name = "Edit", .rect = @import("edit_menu_ui.zig").rect(L), .visible = L.top.h >= 20 and @import("edit_menu_ui.zig").rect(L).w > 0, .extra = try F(&b1, ",\"open\":{},\"haspopup\":\"menu\"", .{v.ctx.open and v.ctx.panel == .edit}), .actions = "[\"click\"]" });
+    try @import("topbar_nav_ui.zig").writeTree(v, w, first, filter, L);
     try @import("collab_ui.zig").writeTree(v, w, first, filter, L);
     const e = draw.Emitter{ .out = &.{}, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
     for (v.presence.peers) |*pr| {

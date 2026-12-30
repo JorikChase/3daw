@@ -45,6 +45,85 @@ pub fn glyphOf(s: []const u8) []const u8 {
     return trimmed[0..@min(n, trimmed.len)];
 }
 
+/// D204: shared button chrome respecting `t.look.control.button` (flat, tinted, outline, 3D bevel,
+/// pill, chamfered, gel). Never alters rect or hit target size.
+pub fn drawButtonChrome(e: *draw.Emitter, t: *const tk.Tokens, r: Rect, on: bool, on_color: tk.Rgba, clip: Rect) void {
+    const prim = @import("../prim.zig");
+    const st = t.look.control.button;
+    const rad = t.radius_sm;
+    switch (st) {
+        .flat => e.rect(r, if (on) on_color else t.surface_hover, rad, clip),
+        .tinted => {
+            const bg = if (on) on_color else tk.mix(t.surface_hover, t.accent, 0.14);
+            e.rect(r, bg, rad, clip);
+            const b = if (on) tk.mix(on_color, 0xffffffff, 0.25) else tk.withAlpha(t.accent, 70);
+            drawBorder(e, r, b, clip);
+        },
+        .outline => {
+            const bg = if (on) tk.withAlpha(on_color, 52) else t.surface_panel;
+            e.rect(r, bg, rad, clip);
+            const b = if (on) on_color else t.line_grid_bar;
+            drawBorder(e, r, b, clip);
+        },
+        .bevel => {
+            // Classic Win 3.11 / Win XP / Mac OS 9 / NeXTSTEP tactile 3D bevel
+            const base = if (on) on_color else t.surface_raised;
+            const hi = if (t.look.light) tk.rgba(255, 255, 255, 235) else tk.mix(base, tk.rgba(255, 255, 255, 255), 0.34);
+            const lo = if (t.look.light) tk.rgba(64, 64, 64, 220) else tk.mix(base, tk.rgba(0, 0, 0, 255), 0.55);
+            const top_c = if (on) lo else hi;
+            const bot_c = if (on) hi else lo;
+            e.rect(r, base, @min(rad, 2), clip);
+            if (r.w >= 4 and r.h >= 4) {
+                e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, top_c, 0, clip);
+                e.rect(.{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, top_c, 0, clip);
+                e.rect(.{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, bot_c, 0, clip);
+                e.rect(.{ .x = r.x + r.w - 1, .y = r.y, .w = 1, .h = r.h }, bot_c, 0, clip);
+            }
+        },
+        .pill => {
+            const bg = if (on) on_color else t.surface_hover;
+            e.rect(r, bg, @min(r.w, r.h) / 2, clip);
+        },
+        .chamfer => {
+            const bg = if (on) on_color else t.surface_raised;
+            const cs = @min(5.0, @min(r.w, r.h) * 0.28);
+            prim.shape(e, r, bg, .{ .corner = @splat(.chamfer), .size = @splat(cs) }, clip);
+            prim.shape(e, r, if (on) tk.mix(on_color, 0xffffffff, 0.25) else t.line_grid_bar, .{ .corner = @splat(.chamfer), .size = @splat(cs), .stroke = 1 }, clip);
+        },
+        .gel => {
+            const bg = if (on) on_color else t.surface_raised;
+            const cr = @max(rad, 4);
+            e.rect(r, bg, cr, clip);
+            if (r.h >= 8) {
+                e.rect(.{ .x = r.x + 1, .y = r.y + 1, .w = @max(0, r.w - 2), .h = r.h * 0.44 }, tk.rgba(255, 255, 255, if (t.look.light) 95 else 34), cr, clip);
+            }
+            drawBorder(e, r, if (on) tk.mix(on_color, 0xff000000, 0.25) else t.line_grid_bar, clip);
+        },
+    }
+}
+
+fn drawBorder(e: *draw.Emitter, r: Rect, col: tk.Rgba, clip: Rect) void {
+    if (r.w < 2 or r.h < 2) return;
+    e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, col, 0, clip);
+    e.rect(.{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, col, 0, clip);
+    e.rect(.{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, col, 0, clip);
+    e.rect(.{ .x = r.x + r.w - 1, .y = r.y, .w = 1, .h = r.h }, col, 0, clip);
+}
+
+pub fn buttonTextColor(t: *const tk.Tokens, on: bool, on_color: tk.Rgba) tk.Rgba {
+    const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
+    if (!on) return off_c;
+    if (t.look.control.button == .outline) return t.text_primary;
+    return @import("../theme.zig").inkOn(t, on_color);
+}
+
+pub const BtnChromeCtx = struct { t: *const tk.Tokens, on: bool, color: tk.Rgba };
+
+fn drawBtnChromeKit(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const BtnChromeCtx = @ptrCast(@alignCast(ctx));
+    drawButtonChrome(e, c.t, r, c.on, c.color, clip);
+}
+
 /// Button / toggle chip: filled when `on`, a micro label centred. Same look as the hand UI.
 pub fn button(k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on: bool, on_color: tk.Rgba) void {
     if (skin.framed(t)) { // D59: the theme's key behind the same box, label and hit rect
@@ -58,16 +137,19 @@ pub fn button(k: anytype, t: *const tk.Tokens, o: anytype, label: []const u8, on
         k.text(label, .{ .face = .micro, .color = if (on) skin.onColor(on_color) else t.text_secondary });
         return;
     }
-    const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
-    const on_c = @import("../theme.zig").inkOn(t, on_color);
     var opts = o;
-    opts.bg = if (on) on_color else t.surface_hover;
-    opts.radius = t.radius_sm;
+    if (t.look.control.button == .flat) {
+        opts.bg = if (on) on_color else t.surface_hover;
+        opts.radius = t.radius_sm;
+    } else {
+        opts.custom = drawBtnChromeKit;
+        opts.custom_ctx = k.keep(BtnChromeCtx, .{ .t = t, .on = on, .color = on_color });
+    }
     opts.main = .center;
     opts.cross = .center;
     k.box(opts);
     defer k.end();
-    k.text(label, .{ .face = .micro, .color = if (on) on_c else off_c });
+    k.text(label, .{ .face = .micro, .color = buttonTextColor(t, on, on_color) });
 }
 
 pub const KeyCtx = struct { t: *const tk.Tokens, label: []const u8, on: bool, color: tk.Rgba };

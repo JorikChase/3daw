@@ -21,8 +21,9 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     }
 
     // build id for the window title, status_get and the collab hello: -Dbuild_id=…, else
-    // "<git short hash>-<yyyymmdd>" (or "dev" without git)
-    const build_id = b.option([]const u8, "build_id", "Build id shown in the title, status_get and to peers") orelse blk: {
+    // "<git short hash>-<yyyymmdd>" (or "dev" under -Ddev=true / without git, so commits and
+    // day rollovers never bust the local incremental cache — D199)
+    const build_id = b.option([]const u8, "build_id", "Build id shown in the title, status_get and to peers") orelse if (c.fast_dev) "dev" else blk: {
         var code: u8 = 0;
         const hash = b.runAllowFail(&.{ "git", "-C", b.build_root.path orelse ".", "rev-parse", "--short", "HEAD" }, &code, .ignore) catch break :blk "dev";
         const date = b.runAllowFail(&.{ "date", "+%Y%m%d" }, &code, .ignore) catch "";
@@ -31,7 +32,7 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     // D112 version from git: build number = commit count of HEAD (grows with every commit on
     // main, so a newer release always has a larger one); version = <major.minor from
     // build.zig.zon>.<build number>. -Dbuild_number=… overrides (CI, reproducible packages).
-    const build_number = b.option(u32, "build_number", "Build number (default: git commit count)") orelse blk: {
+    const build_number = b.option(u32, "build_number", "Build number (default: git commit count)") orelse if (c.fast_dev) @as(u32, 0) else blk: {
         var code: u8 = 0;
         const n = b.runAllowFail(&.{ "git", "-C", b.build_root.path orelse ".", "rev-list", "--count", "HEAD" }, &code, .ignore) catch break :blk 0;
         break :blk std.fmt.parseInt(u32, std.mem.trim(u8, n, " \n"), 10) catch 0;
@@ -45,11 +46,15 @@ pub fn add(b: *std.Build, c: *Ctx) void {
         const f = b.build_root.handle.readFileAlloc(b.graph.io, "buildcfg/update_pubkey.hex", b.allocator, .limited(256)) catch break :blk "";
         break :blk std.mem.trim(u8, f, " \r\n\t");
     };
+    // Optional default tester ticket API key embedded at build time (fallback when <prefs>/tickets.zon
+    // has no key and env 3DAW_TICKETS_KEY is unset; never committed to git).
+    const ticket_key = b.option([]const u8, "ticket_key", "Optional default tester ticket API key embedded at build time") orelse "";
     const bopts = b.addOptions();
     bopts.addOption([]const u8, "build_id", build_id);
     bopts.addOption([]const u8, "version", version);
     bopts.addOption(u32, "build_number", build_number);
     bopts.addOption([]const u8, "update_pubkey", pubkey);
+    bopts.addOption([]const u8, "ticket_key", ticket_key);
     app.addOptions("app_build", bopts);
     // D112 updater logic (std only): shared with tools/update_manifest.zig
     const upd = b.createModule(.{ .root_source_file = b.path("src/app/update.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });

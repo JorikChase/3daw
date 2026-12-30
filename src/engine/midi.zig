@@ -7,6 +7,7 @@
 //! loop wrap end every sounding note at the first sample of the next chunk.
 const std = @import("std");
 const core = @import("core");
+const dsp = @import("dsp");
 const plugins = @import("plugins");
 
 pub const NoteEvent = plugins.types.NoteEvent;
@@ -57,7 +58,7 @@ pub fn compileNotes(a: std.mem.Allocator, p: *const core.Project, t: *const core
         if (c.mute or c.lane != core.project.none or p.isForeign(c.id)) continue; // R32 placeholder: silent
         try appendClipNotes(a, &out, p, t, c, bpm, sr);
     }
-    liveMidiFx(&out, t, sr);
+    try liveMidiFx(a, &out, t, bpm, sr);
     std.mem.sort(NoteC, out.items, {}, lessNote);
     return out.toOwnedSlice(a);
 }
@@ -68,7 +69,7 @@ pub fn compileClipNotes(a: std.mem.Allocator, p: *const core.Project, t: *const 
     var z = c.*;
     z.start = 0;
     if (!c.mute) try appendClipNotes(a, &out, p, t, &z, bpm, sr);
-    liveMidiFx(&out, t, sr);
+    try liveMidiFx(a, &out, t, bpm, sr);
     std.mem.sort(NoteC, out.items, {}, lessNote);
     return out.toOwnedSlice(a);
 }
@@ -81,10 +82,18 @@ pub fn compileClipNotes(a: std.mem.Allocator, p: *const core.Project, t: *const 
 ///  - Note Length (note-on trigger, unsynced): every note lasts Time Length × Gate.
 /// A note that now overlaps a later note of the same key ends where that one starts (Live cut
 /// the clamped note there). The other kept MIDI effects pass notes through.
-fn liveMidiFx(out: *std.ArrayList(NoteC), t: *const core.Track, sr: f64) void {
+fn liveMidiFx(a: std.mem.Allocator, out: *std.ArrayList(NoteC), t: *const core.Track, bpm: f64, sr: f64) !void {
     var changed = false;
     for (t.devices.items) |*d| {
         if (d.bypass) continue;
+        // Wave 3 Native MIDI FX (Arpeggiator / Chord / Scale Lock)
+        if (d.kind == .arpeggiator or d.kind == .chord or d.kind == .scale_lock) {
+            if (out.items.len > 0) {
+                try runNativeMidiFx(a, out, d, bpm, sr);
+                changed = true;
+            }
+            continue;
+        }
         const ss = core.project.deviceSpecs(d) orelse continue;
         if (ss.ptr == (core.fx.liveMidiSpecs("MidiPitcher") orelse continue).ptr) {
             const L = core.fx.live_pitch;
@@ -121,6 +130,103 @@ fn liveMidiFx(out: *std.ArrayList(NoteC), t: *const core.Track, sr: f64) void {
             }
         }
     }
+}
+
+/// Run a Wave 3 native MIDI FX (`dsp.midifx`) deterministically over compiled track notes.
+fn runNativeMidiFx(a: std.mem.Allocator, out: *std.ArrayList(NoteC), d: *const core.Device, bpm: f64, sr: f64) !void {
+    const M = dsp.midifx;
+    const EvAt = struct { pos: i64, key: u8, vel: u8, on: bool };
+    var evs: std.ArrayList(EvAt) = .empty;
+    defer evs.deinit(a);
+    var max_end: i64 = 0;
+    for (out.items) |n| {
+        const v: u8 = @intFromFloat(std.math.clamp(@round(n.vel * 127.0), 1.0, 127.0));
+        try evs.append(a, .{ .pos = n.start, .key = n.key, .vel = v, .on = true });
+        try evs.append(a, .{ .pos = n.end, .key = n.key, .vel = 0, .on = false });
+        if (n.end > max_end) max_end = n.end;
+    }
+    const lessEvAt = struct {
+        fn f(_: void, x: EvAt, y: EvAt) bool {
+            if (x.pos != y.pos) return x.pos < y.pos;
+            if (x.on != y.on) return !x.on;
+            return x.key < y.key;
+        }
+    }.f;
+    std.mem.sort(EvAt, evs.items, {}, lessEvAt);
+
+    // Extra tail for strum/arpeggiator gate release (0.5 s)
+    const total_end: i64 = max_end + @as(i64, @intFromFloat(@round(sr * 0.5)));
+    const block: i64 = 2048;
+
+    var arp_st = M.Arpeggiator.init(sr);
+    var chd_st = M.Chord.init(sr);
+    var scl_st = M.ScaleLock.init(sr);
+    const arp_p = M.Arpeggiator.paramsOf(d.fx[0..32], bpm);
+    const chd_p = M.Chord.paramsOf(d.fx[0..32], bpm);
+    const scl_p = M.ScaleLock.paramsOf(d.fx[0..32], bpm);
+
+    var next_id: i32 = 1;
+    var open_start: [128]?i64 = @splat(null);
+    var open_vel: [128]f32 = @splat(0.8);
+    var result: std.ArrayList(NoteC) = .empty;
+    errdefer result.deinit(a);
+
+    var in_buf: [512]M.NoteEv = undefined;
+    var out_buf: [2048]M.NoteEv = undefined;
+    var ei: usize = 0;
+    var pos: i64 = 0;
+    while (pos < total_end) : (pos += block) {
+        const n_f: u32 = @intCast(@min(block, total_end - pos));
+        var n_in: usize = 0;
+        while (ei < evs.items.len and evs.items[ei].pos < pos + n_f) : (ei += 1) {
+            if (n_in < in_buf.len) {
+                const e = evs.items[ei];
+                in_buf[n_in] = .{
+                    .sample = @intCast(@max(0, e.pos - pos)),
+                    .key = e.key,
+                    .vel = e.vel,
+                    .on = e.on,
+                };
+                n_in += 1;
+            }
+        }
+        const n_out = switch (d.kind) {
+            .arpeggiator => arp_st.process(&arp_p, in_buf[0..n_in], n_f, &out_buf),
+            .chord => chd_st.process(&chd_p, in_buf[0..n_in], n_f, &out_buf),
+            .scale_lock => scl_st.process(&scl_p, in_buf[0..n_in], n_f, &out_buf),
+            else => 0,
+        };
+        for (out_buf[0..n_out]) |oe| {
+            if (oe.key >= 128) continue;
+            const at = pos + @as(i64, oe.sample);
+            if (oe.on and oe.vel > 0) {
+                if (open_start[oe.key]) |st0| {
+                    if (at > st0) {
+                        try result.append(a, .{ .start = st0, .end = at, .key = oe.key, .vel = open_vel[oe.key], .id = next_id });
+                        next_id +%= 1;
+                    }
+                }
+                open_start[oe.key] = at;
+                open_vel[oe.key] = @as(f32, @floatFromInt(oe.vel)) / 127.0;
+            } else {
+                if (open_start[oe.key]) |st0| {
+                    if (at > st0) {
+                        try result.append(a, .{ .start = st0, .end = at, .key = oe.key, .vel = open_vel[oe.key], .id = next_id });
+                        next_id +%= 1;
+                    }
+                    open_start[oe.key] = null;
+                }
+            }
+        }
+    }
+    for (0..128) |k| if (open_start[k]) |st0| {
+        if (total_end > st0) {
+            try result.append(a, .{ .start = st0, .end = total_end, .key = @intCast(k), .vel = open_vel[k], .id = next_id });
+            next_id +%= 1;
+        }
+    };
+    out.deinit(a);
+    out.* = result;
 }
 
 fn appendClipNotes(a: std.mem.Allocator, out: *std.ArrayList(NoteC), p: *const core.Project, t: *const core.Track, c: *const core.MidiClip, bpm: f64, sr: f64) !void {
@@ -789,4 +895,44 @@ test "D100: kept Live Pitch and Note Length play the notes Live's capture shows"
     try testing.expectApproxEqAbs(@as(f64, 0.262), @as(f64, 4800) / beat, 5e-4);
     // the settings are not a native FX's: set_fx_param on another plug-in is refused
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = p.tracks.items[0].devices.items[0].id, .param = 0, .value = 1 } }));
+}
+
+test "Wave 3 MIDI FX: Chord + Scale Lock + Arpeggiator chain deterministically" {
+    const gpa = testing.allocator;
+    const bpm = 120.0;
+    const sr = 48000.0;
+    var p: core.Project = .{ .tempo_bpm = bpm };
+    defer p.deinit(gpa);
+    const q = core.time.ticks_per_quarter;
+    const t = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Synth"), .kind = .midi } })).created;
+    const c = (try p.apply(gpa, .{ .add_midi_clip = .{ .track = t, .start = 0, .length = 4 * q } })).created;
+    _ = try p.apply(gpa, .{ .add_note = .{ .clip = c, .tick = 0, .length = 2 * q, .key = 60, .velocity = 0.8 } });
+
+    // 1. Chord: root +4 (major third) +7 (fifth) => 3 notes
+    const ch = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .chord } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = ch, .param = core.fx.chord_fx.shift1, .value = 4 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = ch, .param = core.fx.chord_fx.shift2, .value = 7 } });
+    // 2. Scale Lock: C minor (scale=2: C, D, Eb, F, G, Ab, Bb) snaps E (64) -> Eb (63) or F (65)
+    const sl = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .scale_lock } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = sl, .param = core.fx.scale_lock.root, .value = 0 } });
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = sl, .param = core.fx.scale_lock.scale, .value = 2 } }); // Minor
+    // 3. Arpeggiator: 1/16 steps (rate_div=3) across 2 beats => 8 steps, ascending
+    const arp = (try p.apply(gpa, .{ .add_device = .{ .track = t, .kind = .arpeggiator } })).created;
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = arp, .param = core.fx.arp.rate_div, .value = 3 } }); // 1/16
+    _ = try p.apply(gpa, .{ .set_fx_param = .{ .device = arp, .param = core.fx.arp.style, .value = 0 } }); // Up
+
+    const a = try compileNotes(gpa, &p, &p.tracks.items[0], bpm, sr);
+    defer gpa.free(a);
+    const b = try compileNotes(gpa, &p, &p.tracks.items[0], bpm, sr);
+    defer gpa.free(b);
+    // Bit-exact determinism
+    try testing.expectEqual(a.len, b.len);
+    try testing.expect(a.len >= 6);
+    for (a, b) |na, nb| {
+        try testing.expectEqual(na.start, nb.start);
+        try testing.expectEqual(na.end, nb.end);
+        try testing.expectEqual(na.key, nb.key);
+        // No E natural (pc=4) should survive C minor Scale Lock
+        try testing.expect(na.key % 12 != 4);
+    }
 }

@@ -6,6 +6,12 @@ var test_filters: ?[]const []const u8 = null;
 pub const Ctx = struct {
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
+    /// D199: optimize mode for realtime audio/core modules (ReleaseFast under -Ddev=true).
+    audio_optimize: std.builtin.OptimizeMode,
+    /// D199: fast local dev mode (skip git/date build_id cache-busters, hybrid optimize).
+    fast_dev: bool = false,
+    /// D199: link heavy external engines (synth, collab, link) as .dylib instead of .a.
+    dynamic_deps: bool = false,
     test_all: *std.Build.Step,
     core: *std.Build.Module = undefined,
     platform: *std.Build.Module = undefined,

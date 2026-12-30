@@ -207,11 +207,12 @@ pub const SettingsReq = union(enum) {
     exclusive_arm: bool,
     exclusive_solo: bool,
     midi_port: struct { index: u8, on: bool },
-    /// Settings ▸ Updates (D112, src/app/update.zig)
+    /// Settings ▸ Updates (D112 / D199, src/app/update.zig)
     update_check,
     update_install,
     update_relaunch,
     update_auto: bool,
+    update_live: bool,
     /// D139 Settings ▸ Link (Live's Link/Tempo/MIDI preferences; the control bar's Link switch).
     link: bool,
     link_start_stop: bool,
@@ -239,6 +240,8 @@ pub const UpdateView = struct {
     /// Release notes' first line, or why the last check/install failed.
     note: []const u8 = "",
     auto: bool = true,
+    /// D199: fast live tester channel (3die.fr/3daw/updates/) vs GitHub Releases.
+    live: bool = true,
 };
 
 // ---- D79 analysis devices: what the panels draw, computed by the app (dsp.analysis.analyze)
@@ -485,7 +488,9 @@ pub const Request = union(enum) {
     specimen_file: struct { device: core.Id, op: enum { save, open } },
     /// ⌘S (Untitled: asks where), ⇧⌘S, ⌘O: the file dialogs (platform.file_dialog).
     /// D177 J2: the File menu's (and ⌘N / ⌘O / ⌘S / ⇧⌘S) file actions.
-    file_action: enum { save, save_as, open, new, save_copy, export_als },
+    file_action: enum { save, save_as, open, new, save_copy, export_als, import_dawproject, export_dawproject },
+    /// R39 Helix ATG Slice: sonify PDB 8EE9's 5'-ATG-3' duplex into a MIDI clip on the selected/new MIDI track.
+    sonify_helix: struct { scale: u8 },
     /// D111 ⌘R render dialog.
     render_dialog: RenderDialogReq,
     /// D130: the track header menu's Freeze Track / Unfreeze Track / Flatten (Live's): freeze
@@ -578,7 +583,11 @@ pub const Request = union(enum) {
     dt_open_source: struct { file: []const u8, line: u32 },
     /// R27 H3 History panel.
     history: HistoryReq,
+    /// Native OS window snapping / fill / restore (double-click frame, ⌃⌥←/→/↩, View ▸ Window).
+    window_snap: WindowSnap,
 };
+
+pub const WindowSnap = enum(u8) { fill_toggle, left_half, right_half, center };
 
 /// R27 H3 History panel (history_ui.zig): the shell runs these on the project history.
 pub const HistoryOp = enum(u8) {

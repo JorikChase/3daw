@@ -68,6 +68,7 @@ pub const guide_ui = @import("guide_ui.zig");
 pub const devtools = @import("devtools/panels.zig");
 /// R27 H3: the History panel (a timeline of the project history with its branches).
 pub const history_ui = @import("history_ui.zig");
+pub const helix_ui = @import("helix_ui.zig");
 /// R20 Edit + Mix (edit modes, clip gain line, clip list …) and R19 Patterns + Playlist.
 pub const edit_ui = @import("edit_ui.zig");
 pub const pattern_ui = @import("pattern_ui.zig");
@@ -78,6 +79,10 @@ pub const aero = @import("aero_ui.zig");
 pub const magic = @import("magic_ui.zig");
 pub const lab = @import("lab_ui.zig");
 pub const station = @import("station_ui.zig");
+/// D201: Effect Layer timeline regions, scope brackets, and 1-click track tagging.
+pub const fx_layer = @import("fx_layer_ui.zig");
+/// D202: Compact power topbar navigation (Track/View dropdowns + preset tab buttons).
+pub const topbar_nav = @import("topbar_nav_ui.zig");
 
 /// M4 (D27): the editor shown in the bottom area. A17: until areas split/join, the bottom area
 /// switches between the device panel and the piano roll.
@@ -152,6 +157,9 @@ pub const Target = union(enum) {
     fold: Id, // group track
     send: SendRef,
     add_return,
+    /// D201: Effect Layer controls and timeline Effect Regions.
+    add_fx_layer,
+    fx: fx_layer.Hit,
     clip: Id,
     clip_l: Id,
     clip_r: Id,
@@ -198,6 +206,7 @@ pub const Target = union(enum) {
     // M5 FX (fx_ui.zig)
     fx_param: struct { dev: Id, param: u32 },
     fx_key: Id, // compressor: cycle the sidechain
+    loud_apply: Id, // loudness assistant: 1-click Apply Gain to track
     // ---- native instruments (inst_ui.zig)
     inst_pad: struct { dev: Id, index: u8 },
     pad_param: struct { pad: Id, param: u8 },
@@ -259,6 +268,8 @@ pub const Target = union(enum) {
     /// D103 one collaboration button (share + join); D106 Settings dropdown.
     collab_button,
     settings_button,
+    /// D199: 1-click top-bar pill shown once an update is pre-staged and ready to resume.
+    update_button,
     /// R25: the top bar's Layouts menu button.
     layouts_button,
     /// R25 Audio panel: test tone, open Settings ▸ Audio.
@@ -294,6 +305,9 @@ pub const Target = union(enum) {
     hist_canvas,
     /// R27 H4: a conflict's Mine (even) / Theirs (odd) choice: index << 1 | theirs.
     hist_conf: u32,
+    // R39 Helix ATG Slice panel (helix_ui.zig)
+    helix_btn: u8,
+    helix_canvas,
     dt_field: u8,
     dt_btn: u8,
     dt_token: u16,
@@ -378,6 +392,11 @@ pub const Target = union(enum) {
     file_button,
     /// D177 J2: the Edit menu button (edit_menu_ui).
     edit_button,
+    /// D202: Track & View dropdown buttons + 1-click preset navigation pills.
+    track_button,
+    view_button,
+    preset_tab: u8,
+    preset_more,
     guide_btn: u8,
     guide_card,
     // R19/R20 workspaces (pattern_ui.zig, edit_ui.zig, editors_ui mixer)
@@ -565,13 +584,12 @@ pub const transport_full_w: f32 = 1180;
 
 /// Status line: between the view-mode label and the Share/Join buttons.
 pub fn statusRect(L: Layout) Rect {
-    if (L.live_bar.h > 0) { // D117: the title row, left of the centred project name
-        const x0 = L.top.x + L.lead + 8 + @import("file_menu_ui.zig").button_w + 4 + @import("edit_menu_ui.zig").button_w + 6; // after File and Edit (D177 J2)
+    if (L.live_bar.h > 0) { // D117/D202: title row, after left dropdowns
+        const x0 = @import("topbar_nav_ui.zig").menusEnd(L) + 8;
         const right = L.top.x + L.top.w;
-        return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.35, (right - x0) / 2 - 70)), .h = 22 }; // left of the project name
+        return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 11, .w = @max(0, @min(L.top.w * 0.30, (right - x0) / 2 - 70)), .h = 22 };
     }
-    const fr = @import("edit_menu_ui.zig").rect(L);
-    const x0 = @max(L.top.x + transportEnd(L.top.w) + 140, fr.x + fr.w + 6); // after File and Edit (D177 J2)
+    const x0 = @max(L.top.x + transportEnd(L.top.w) + 140, @import("topbar_nav_ui.zig").menusEnd(L) + 6);
     return .{ .x = x0, .y = L.top.y + @round(L.top.h / 2) - 10, .w = @max(0, L.top.x + L.top.w - 392 - 12 - x0 - 70), .h = 22 };
 }
 
@@ -601,20 +619,20 @@ pub fn transportRects(L: Layout) TransportRects {
     const y = L.top.y + @round((L.top.h - 24) / 2);
     const x = L.top.x;
     const r = L.top.x + L.top.w;
-    if (L.top.w < transport_full_w) { // narrow: the layout before the Live-gap keys
+    if (L.top.w < transport_full_w) { // narrow: progressive compaction so extreme widths never collide with right-hand controls
         var c = transportRectsFull(L);
         const none = Rect{ .x = x + 182, .y = y, .w = 0, .h = 0 };
         c.capture = none;
         c.punch_in = none;
         c.punch_out = none;
         c.tap = none;
-        c.loop = .{ .x = x + 192, .y = y, .w = 44, .h = 24 };
-        c.position = .{ .x = x + 248, .y = y, .w = 104, .h = 24 };
-        c.tempo = .{ .x = x + 360, .y = y, .w = 96, .h = 24 };
-        c.auto = .{ .x = x + transportEnd(L.top.w) - 46, .y = y, .w = 46, .h = 24 };
+        const limit = r - 266; // clear of compact right cluster (Collab at r - 260)
+        c.loop = if (x + 236 <= limit) .{ .x = x + 192, .y = y, .w = 44, .h = 24 } else none;
+        c.position = if (x + 352 <= limit) .{ .x = x + 248, .y = y, .w = 104, .h = 24 } else none;
+        c.tempo = if (x + 456 <= limit) .{ .x = x + 360, .y = y, .w = 96, .h = 24 } else none;
+        c.auto = if (x + transportEnd(L.top.w) <= limit) .{ .x = x + transportEnd(L.top.w) - 46, .y = y, .w = 46, .h = 24 } else none;
         return c;
     }
-    _ = r;
     return transportRectsFull(L);
 }
 
@@ -944,6 +962,8 @@ const Drag = union(enum) {
     midi_move: struct { clip: Id, x0: f32, start0: Tick, track0: Id, last_start: Tick, last_track: Id, below: bool = false },
     midi_trim_l: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
     midi_trim_r: struct { clip: Id, x0: f32, start0: Tick, len0: Tick, off0: Tick, last: Tick },
+    /// D203: double-click & drag on an empty MIDI lane to draw a clip of any length.
+    midi_create: struct { track: Id, x0: f32, t0: Tick, t1: Tick, dragged: bool = false },
     pr_move: struct { x0: f32, y0: f32, last_dt: Tick, last_dk: i32, anchor: Id },
     pr_resize: struct { x0: f32, last: Tick, anchor: Id },
     /// D93: a note just placed; dragging right stretches it (same undo step as the placement).
@@ -998,6 +1018,11 @@ const Drag = union(enum) {
     ae_box: struct { lane: Id, x0: f32, y0: f32, x1: f32, y1: f32 },
     ae_group: struct { x0: f32, y0: f32 },
     ae_stretch: struct { lane: Id, right: bool, lo: Tick, hi: Tick },
+    /// D201: Effect Region move / trim / fade / mix drag.
+    fx: fx_layer.Drag,
+    /// R27 H3: drag-panning the History timeline canvas.
+    hist_pan: struct { x0: f32, y0: f32, sx0: f32, sy0: f32 },
+    helix_orbit: struct { x0: f32, y0: f32, yaw0: f32, pitch0: f32 },
 };
 
 /// D103: `collab` is the one Share + Join dialog.
@@ -1069,6 +1094,8 @@ pub const View = struct {
     main_meter: main_meter.State = .{},
     /// D117 Live layout state (live_ui.zig).
     lv: live_ui.State = .{},
+    /// D201 Effect Layer UI state.
+    fx: fx_layer.State = .{},
     lv_br: @import("live_browser_ui.zig").State = .{},
     /// D96 dwell tooltip: the control under a still pointer and for how many frames.
     dwell: struct {
@@ -1145,6 +1172,7 @@ pub const View = struct {
     dt: devtools.State = .{},
     /// R27 H3 History panel state (the shell sets `hist.graph` every frame).
     hist: history_ui.State = .{},
+    helix: helix_ui.State = .{},
     /// macOS native fullscreen (the window layer sets it): no window buttons to keep clear of.
     fullscreen: bool = false,
     join_text: [512]u8 = undefined,
@@ -1736,6 +1764,18 @@ pub const View = struct {
         return p.effectiveViewMode(tr, c);
     }
 
+    pub fn currentViewMode(v: *const View, p: *const core.Project) core.ViewMode {
+        if (live_hdr.on(v)) return v.lv.view_mode;
+        return v.pendingMode(.global, core.project.none, p.view_mode) orelse p.view_mode;
+    }
+
+    pub fn setGlobalViewMode(v: *View, p: *const core.Project, m: core.ViewMode) void {
+        _ = p;
+        v.lv.view_mode = m;
+        av.say(v, "Waveform view: {s} (V)", .{modeLabel(m)});
+        if (!live_hdr.on(v)) v.edit(.{ .set_view_mode = .{ .target = .global, .mode = m } }, 0);
+    }
+
     fn pendingMode(v: *const View, target: anytype, id: Id, model: ?core.ViewMode) ?core.ViewMode {
         var i = v.requests.items.len;
         while (i > 0) {
@@ -1833,6 +1873,12 @@ pub const View = struct {
         if (v.pr.sel_clip) |id| if (core.project.findMidiClip(p, id) == null) {
             v.pr.sel_clip = null;
         };
+        if (v.fx.sel_clip) |id| if (core.fx_layer.find(p, id) == null) {
+            v.fx.sel_clip = null;
+        };
+        // Track the last selected device so the Tool editor panel stays populated by default
+        if (v.selectedDevice(p)) |ds| v.ws.last_tool_dev = ds.dev.id;
+        if (v.ws.last_tool_dev != 0 and p.findDevice(v.ws.last_tool_dev) == null) v.ws.last_tool_dev = 0;
         {
             var i: usize = 0;
             while (i < v.pr.sel.count()) {
@@ -1840,7 +1886,7 @@ pub const View = struct {
             }
         }
 
-        if (v.new_track_after) |top| for (p.tracks.items) |tr| if (tr.id > top and tr.role == .normal) {
+        if (v.new_track_after) |top| for (p.tracks.items) |tr| if (tr.id > top and (tr.role == .normal or tr.role == .fx_layer)) {
             v.new_track_after = null;
             _ = v.revealTrack(p, tr.id); // D166: the track this view just added, in view
             arrsel.clearSel(v); // and nothing else, so S, C, ⇧⌘M mean this track
@@ -1982,6 +2028,7 @@ pub const View = struct {
                 }
                 if (v.drag == .none) states.setHover(v, v.hitTest(e.x, e.y));
                 if (v.pal.open) palette.hover(v, L, e.x, e.y);
+                if (v.dialog == .layout_look) @import("layout_look_ui.zig").pointerMove(v, e.x, e.y);
                 v.pointerDrag(L, p, e.x, e.y, e.mods);
             },
             .pointer_up => |e| {
@@ -2040,6 +2087,18 @@ pub const View = struct {
         };
         // D81: right-click on an empty part of a panel opens its context menu
         if (v.right_down and !mods.ctrl) switch (target) {
+            // Right-clicking the unified Layout & Look button opens the quick .layouts dropdown
+            .layouts_button => {
+                if (v.ctx.open and v.ctx.panel == .layouts) {
+                    ctx_menu.close(v);
+                } else {
+                    av.openWorkspaceMenu(v);
+                    v.ctx.pressed = true;
+                    v.ctx.x0 = x;
+                    v.ctx.y0 = y;
+                }
+                return;
+            },
             // D117 browser: a Place's menu (Remove from Sidebar)
             .live_br => |h| if (@import("live_browser_ui.zig").rightClick(v, h)) {
                 v.ctx.pressed = true;
@@ -2125,6 +2184,7 @@ pub const View = struct {
         if (av.pointerDown(v, target, x, y, mods, clicks, v.right_down)) return;
         if (target != .station) v.station.curve_pt = null; // its keys are for what was clicked last
         if (rows.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D192
+        if (fx_layer.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D201
         if (!v.right_down and clicks < 2 and stretch_ui.pointerDown(v, L, p, target, x, mods)) return; // D118
         if (edit_ui.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // R20
         if (autoedit.pointerDown(v, L, p, target, x, y, mods, clicks)) return; // D31
@@ -2286,7 +2346,7 @@ pub const View = struct {
                 };
                 devices.pointerDown(v, L, p, target, x, y, clicks);
             },
-            .fx_param, .fx_key => fxui.pointerDown(v, p, target, x, y),
+            .fx_param, .fx_key, .loud_apply => fxui.pointerDown(v, p, target, x, y),
             .inst_pad, .pad_param, .inst_orb, .inst_zones, .rack_cell, .rack_bank, .rack_pick, .rack_keys, .rack_choke, .rack_wave => @import("inst_ui.zig").pointerDown(v, p, target, x, y, mods),
             .rv_knob, .rv_set, .rv_handle => reverb.pointerDown(v, p, target, x, y, clicks),
             .tune_btn, .tune_note, .tune_grid => tune_ui.pointerDown(v, p, target, x, y, mods, clicks),
@@ -2294,14 +2354,19 @@ pub const View = struct {
             .help_button => guide_ui.pressButton(v), // D166
             .file_button => @import("file_menu_ui.zig").press(v), // D177 J2
             .edit_button => @import("edit_menu_ui.zig").press(v), // D177 J2: Edit
+            .track_button => topbar_nav.pressTrack(v), // D202: Track
+            .view_button => topbar_nav.pressView(v), // D202: View
+            .preset_tab => |k| topbar_nav.pressPreset(v, k), // D202: 1-click preset button
+            .preset_more => topbar_nav.pressMore(v), // D202: workspace overflow
             .guide_btn => |k| guide_ui.button(v, k),
             .guide_card => {},
-            .collab_button, .settings_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
+            .collab_button, .settings_button, .update_button, .layouts_button, .dialog, .dialog_field, .dialog_copy, .dialog_start, .dialog_stop, .dialog_join, .dialog_close => presence.pointerDown(v, target),
             .dt_field, .dt_btn, .dt_token, .dt_hit => devtools.pointerDown(v, target),
-            .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas, .hist_conf => history_ui.pointerDown(v, target, x, clicks, mods),
+            .hist_node, .hist_seg, .hist_branch, .hist_link, .hist_btn, .hist_canvas, .hist_conf => history_ui.pointerDown(v, target, x, y, clicks, mods),
+            .helix_btn, .helix_canvas => helix_ui.pointerDown(v, target, x, y),
             .audio_tone, .audio_menu => @import("audio_prefs_ui.zig").pointerDown(v, target),
             .render_ctl => @import("render_ui.zig").pointerDown(v, target),
-            .ll => @import("layout_look_ui.zig").pointerDown(v, target, x, y),
+            .ll => @import("layout_look_ui.zig").pointerDown(v, target, x, y, clicks),
             .recovery_ctl => @import("recovery_ui.zig").pointerDown(v, target),
             .dropout => |c| @import("dropout_ui.zig").pointerDown(v, c),
             .missing_ctl => @import("missing_ui.zig").pointerDown(v, target),
@@ -2350,7 +2415,7 @@ pub const View = struct {
             },
             .palette_item => |d| palette.release(v, L, p, d.idx, d.dragging, x, y),
             .palette_orb => |d| if (d.pick) |i| palette.run(v, i),
-            .pr_box, .pr_dup => piano.pointerUp(v, L, p),
+            .pr_box, .pr_dup, .midi_create => piano.pointerUp(v, L, p),
             .comp => takes.pointerUp(v),
             .row => rows.pointerUp(v, L, p, x, mods),
             .ruler_zoom => zoom.rulerUp(v, L, mods),
@@ -2391,6 +2456,7 @@ pub const View = struct {
             .station_drag => station.pointerUp(v, x, y),
             .magic_route => magic.pointerUp(v, x, y),
             .live => live_ui.pointerUp(v),
+            .fx => fx_layer.pointerUp(v),
             else => {},
         }
         piano.releaseAudition(v);
@@ -2538,7 +2604,7 @@ pub const View = struct {
                 if (@abs(x - d.x0) + @abs(y - d.y0) > 4) d.dragging = true;
             },
             .palette_orb => |*d| palette.orbDrag(v, d, x, y),
-            .midi_move, .midi_trim_l, .midi_trim_r, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc, .pr_place, .pr_dup => piano.pointerDrag(v, L, p, x, y, mods),
+            .midi_move, .midi_trim_l, .midi_trim_r, .midi_create, .pr_move, .pr_resize, .pr_vel, .pr_box, .pr_curve, .pr_cc, .pr_place, .pr_dup => piano.pointerDrag(v, L, p, x, y, mods),
             .divider, .track_resize, .dev_resize, .rack_pan => areas.pointerDrag(v, L, p, x, y),
             .ruler_zoom => zoom.rulerDrag(v, L, x, y),
             .pr_ruler_zoom => zoom.prRulerDrag(v, L, x, y),
@@ -2559,18 +2625,23 @@ pub const View = struct {
             .station_drag => station.pointerDrag(v, x, y, mods.shift),
             .magic_route => magic.pointerDrag(v, x, y, mods),
             .magic_vel => magic.velDrag(v, x, y),
+            .fx => fx_layer.pointerDrag(v, p, x, y, mods),
+            .hist_pan => |d| history_ui.pointerDrag(v, d.x0, d.y0, d.sx0, d.sy0, x, y),
+            .helix_orbit => |d| helix_ui.pointerDrag(v, d.x0, d.y0, d.yaw0, d.pitch0, x, y),
         }
     }
 
     fn scrolled(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, dx: f32, dy: f32, mods: T.Mods) void {
         if (v.status.playing and dx != 0) v.arr.follow_hold = true; // Live: a manual scroll pauses Follow
         if (v.pal.open) return palette.scroll(v, dy);
+        if (v.dialog == .layout_look) return @import("layout_look_ui.zig").scrolled(v, dy);
         if (v.ae.picker != null) return autoedit.scrollPicker(v, p, dy);
         if (v.dialog == .collab) return; // the chat panel is not modal
         if (magic.scrolled(v, x, y, dx, dy, mods)) return; // 3MAGIC: Shift+wheel = route height
         if (@import("patlib_ui.zig").scrolled(v, x, y, dy)) return; // D94 pattern list
         switch (v.hitTest(x, y)) { // R27 H3: the History timeline scrolls / zooms in time
             .hist_node, .hist_seg, .hist_canvas, .hist_branch, .hist_link => if (history_ui.wheel(v, x, dx, dy, mods)) return,
+            .helix_canvas => return helix_ui.wheel(v, dy),
             else => {},
         }
         if (editors.mixerWheel(v, x, y, dx, dy, mods)) return;
@@ -2624,6 +2695,13 @@ pub const View = struct {
         if (magic.keyDown(v, key, mods)) return; // D108: R rotate, [ ] flip over a 3MAGIC area
         if (warp_ui.keyDown(v, p, key, mods)) return; // a selected warp marker: Delete
         if (clip_view.keyDown(v, p, key, mods)) return; // Clip View: transients, gain points, ⌘I
+        // Native window snapping shortcuts: ⌃⌥← Left Half, ⌃⌥→ Right Half, ⌃⌥↩ Fill / Restore
+        if (mods.ctrl and mods.alt and !mods.cmd and !mods.shift) switch (key) {
+            .left => return v.req(.{ .window_snap = .left_half }),
+            .right => return v.req(.{ .window_snap = .right_half }),
+            .enter => return v.req(.{ .window_snap = .fill_toggle }),
+            else => {},
+        };
         // ⌘S save (asks where while Untitled), ⇧⌘S save as, ⌘O open: the file dialogs
         if (mods.cmd and !mods.alt and !mods.ctrl) switch (key) {
             .s => return v.req(.{ .file_action = if (mods.shift) .save_as else .save }),
@@ -2633,6 +2711,7 @@ pub const View = struct {
             else => {},
         };
         if (rows.keyDown(v, p, key, mods)) return; // D192 the open tool row
+        if (fx_layer.keyDown(v, p, key, mods)) return; // D201 selected Effect Region keys
         if (av.keyDown(v, key, mods)) return; // workspace keymap (⌥0–⌥8, show/hide, view swaps)
         if (arrsel.browserKey(v, key, mods)) return; // the focused browser: ↑↓ highlight, ←→ folders
         if (session_ui.keyDown(v, p, key, mods)) return; // D75: ⏎ launch, ⌫ delete, ⌘D scene
@@ -2650,10 +2729,7 @@ pub const View = struct {
                 if (v.sel_track) |id| if (p.trackIndex(id)) |i| {
                     v.edit(.{ .set_view_mode = .{ .target = .track, .id = id, .mode = cycleOverride(v.pendingMode(.track, id, p.tracks.items[i].view_mode)) } }, 0);
                 };
-            } else if (live_hdr.on(v)) { // D117: the Arrange + Session workspace's own mode
-                v.lv.view_mode = nextMode(v.lv.view_mode);
-                av.say(v, "View: {s} (V)", .{modeLabel(v.lv.view_mode)});
-            } else v.edit(.{ .set_view_mode = .{ .target = .global, .mode = nextMode(v.pendingMode(.global, core.project.none, p.view_mode) orelse p.view_mode) } }, 0),
+            } else v.setGlobalViewMode(p, nextMode(v.currentViewMode(p))),
             .space => v.req(.{ .transport = .toggle_play }),
             .enter => if (states.focusPoint(v)) |c| { // keyboard focus: Return = click
                 const L = v.layout();
@@ -2763,7 +2839,7 @@ pub const View = struct {
     }
 
     pub fn emitter(v: *const View, out: []draw.Instance) draw.Emitter {
-        return .{ .out = out, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl } };
+        return .{ .out = out, .s = v.scale, .glyphs = v.glyphs, .face_pt = .{ v.tok.font_sm, v.tok.font_xs, v.tok.font_micro, v.tok.font_xl }, .aero_bubbles = v.tok.look.aeroOn() };
     }
 
     fn sinkNode(ctx: *anyopaque, tag: Target, r: Rect, clip: Rect) void {
@@ -2818,6 +2894,7 @@ pub const View = struct {
         e.rect(full, t.bg_app, 0, full);
         aero.emitBackdrop(v, &e, full); // D78: sky-to-sea backdrop + floaters (Alien Studio look only)
         aero.emitGlass(v, &e); // D78: glass panels under the areas
+        e.aero_bubbles = v.tok.look.aeroOn(); // All-bubbles Frutiger Aero UI rects & value fields
         trackorg.beginFrame(v); // D121: mixer / Session titles register again
         av.emitAreas(v, &e, L, p); // browser, info, mixer, session … (D27)
         trackorg.emit(v, &e, L, p, false); // D121 drop line over the mixer / Session
@@ -2936,10 +3013,9 @@ pub const View = struct {
         const t = &v.tok;
         if (t.look.aeroOn()) return aero.gelKey(v, e, r, label, on, on_color, clip); // D78 gel keys
         if (skin.framed(t)) return skin.key(e, t, r, label, on, on_color, clip);
-        e.rect(r, if (on) on_color else t.surface_hover, t.radius_sm, clip);
+        wg.drawButtonChrome(e, t, r, on, on_color, clip);
         const lw = e.measure(.micro, label);
-        const off_c = if (t.control_text != 0) t.control_text else t.text_secondary;
-        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, if (on) inkOn(t, on_color) else off_c, clip);
+        e.text(.micro, label, r.x + (r.w - lw) / 2, r.y + r.h / 2 + 3.5, wg.buttonTextColor(t, on, on_color), clip);
     }
 
     /// Capture MIDI's target: the selected track when it is a MIDI track (else the core picks
@@ -2971,8 +3047,10 @@ pub const View = struct {
         e.rect(R.record, if (s.recording) t.state_record else t.surface_hover, t.radius_sm, full);
         e.rect(.{ .x = R.record.x + 9, .y = R.record.y + 6, .w = 12, .h = 12 }, if (s.recording) inkOn(t, t.state_record) else t.state_record, 6, full);
         v.node(.record, R.record, full);
-        v.button(e, R.loop, "LOOP", s.loop_on, t.accent, full);
-        v.node(.loop_toggle, R.loop, full);
+        if (R.loop.w > 0) {
+            v.button(e, R.loop, "LOOP", s.loop_on, t.accent, full);
+            v.node(.loop_toggle, R.loop, full);
+        }
         if (R.tap.w > 0) {
             v.button(e, R.punch_in, "", s.punch_in, t.state_record, full);
             punchIcon(e, R.punch_in, true, if (s.punch_in) inkOn(t, t.state_record) else t.text_primary, full);
@@ -2986,19 +3064,25 @@ pub const View = struct {
             v.button(e, R.tap, "TAP", v.pressed == .tap_tempo, t.accent, full);
             v.node(.tap_tempo, R.tap, full);
         }
-        v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
-        v.node(.auto_record, R.auto, full);
+        if (R.auto.w > 0) {
+            v.button(e, R.auto, "AUTO", s.auto_record, t.state_record, full); // M3: automation record
+            v.node(.auto_record, R.auto, full);
+        }
         // position + tempo
         var buf: [48]u8 = undefined;
         const b = core.time.toBbs(s.playhead, p.beats_per_bar);
-        e.rect(R.position, t.surface_inset, t.radius_sm, full);
-        const pos = std.fmt.bufPrint(&buf, "{d:>4}. {d}. {d}", .{ @as(u64, @intCast(b.bar)), @as(u64, @intCast(b.beat)), @as(u64, @intCast(b.six)) }) catch "";
-        e.text(.sm, pos, R.position.x + 10, R.position.y + 16, t.text_primary, R.position);
-        v.node(.position, R.position, full);
-        e.rect(R.tempo, if (v.drag == .tempo) t.surface_hover else t.surface_inset, t.radius_sm, full);
-        const tempo = std.fmt.bufPrint(&buf, "{d:.2} BPM", .{p.tempo_bpm}) catch "";
-        e.text(.sm, tempo, R.tempo.x + 10, R.tempo.y + 16, t.text_primary, R.tempo);
-        v.node(.tempo, R.tempo, full);
+        if (R.position.w > 0) {
+            e.rect(R.position, t.surface_inset, t.radius_sm, full);
+            const pos = std.fmt.bufPrint(&buf, "{d:>4}. {d}. {d}", .{ @as(u64, @intCast(b.bar)), @as(u64, @intCast(b.beat)), @as(u64, @intCast(b.six)) }) catch "";
+            e.text(.sm, pos, R.position.x + 10, R.position.y + 16, t.text_primary, R.position);
+            v.node(.position, R.position, full);
+        }
+        if (R.tempo.w > 0) {
+            e.rect(R.tempo, if (v.drag == .tempo) t.surface_hover else t.surface_inset, t.radius_sm, full);
+            const tempo = std.fmt.bufPrint(&buf, "{d:.2} BPM", .{p.tempo_bpm}) catch "";
+            e.text(.sm, tempo, R.tempo.x + 10, R.tempo.y + 16, t.text_primary, R.tempo);
+            v.node(.tempo, R.tempo, full);
+        }
         // view mode + cpu + master meter
         const vm = std.fmt.bufPrint(&buf, "View: {s} (V)", .{modeLabel(p.view_mode)}) catch "";
         {
@@ -3149,6 +3233,7 @@ pub const View = struct {
             v.button(e, am, "+ MIDI", false, t.accent, Ls.headers);
             v.node(.add_midi_track, am, Ls.headers);
             mixer.emitAddRow(v, e, Ls, am); // after "+ MIDI"
+            fx_layer.emitAddRow(v, e, Ls, mixer.addReturnRect(am)); // after "+ Return" (when header fits)
         }
         if (v.lh.docking) {
             live_hdr.emitDockBack(v, e, L);
@@ -3192,6 +3277,7 @@ pub const View = struct {
         }
         @import("live_rec_ui.zig").emitTrack(v, e, L, tr, i); // the take being recorded, growing
         piano.emitArrangeClips(v, e, L, p, tr, i);
+        fx_layer.emitLane(v, e, L, p, tr, i, row); // D201 Effect Layer regions
         if (tr.freeze.media != 0) emitFrozen(v, e, L, p, tr, lane);
         if (v.rows.all_hidden) shaper.emitTrackLanes(v, e, L, p, tr, i, row) else if (rows.shown(v, tr)) rows.emitOver(v, e, L, p, tr, row);
         if (L.hdr_right) live_hdr.emitHeaderRight(v, e, L, p, tr, i, row, sel_t) else { // D117
@@ -3199,6 +3285,7 @@ pub const View = struct {
             mixer.emitHeader(v, e, L, p, tr, row);
             live_hdr.emitIo(v, e, p, tr, row, L.headers, L.headers.w);
         }
+        fx_layer.emitHeaderOverlay(v, e, L, p, tr, i, row); // D201 scope pill, wet-only, 1-click track tagging
         rows.emitTrack(v, e, L, p, tr, i);
         automation.emitTrack(v, e, L, p, tr, i, row);
         @import("takes_ui.zig").emitTrack(v, e, L, p, tr, i, row);
@@ -3754,6 +3841,7 @@ pub const View = struct {
 
         try piano.writeTree(v, w, &first, filter, L, p);
         try mixer.writeTree(v, w, &first, filter, L, p);
+        try fx_layer.writeTree(v, w, &first, filter, L, p); // D201
         try live_hdr.writeTree(v, w, &first, filter, L, p);
         try live_ui.writeTree(v, w, &first, filter, L, p); // D117
         try areas.writeTree(v, w, &first, filter, L, p);

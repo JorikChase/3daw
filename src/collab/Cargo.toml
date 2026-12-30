@@ -16,7 +16,7 @@ n0-future = "0.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "cdylib"]
 path = "src/lib.rs"
 
 [profile.release]

@@ -20,6 +20,9 @@
 const std = @import("std");
 const T = @import("types.zig");
 const tk = @import("tokens.zig");
+const lk = @import("look.zig");
+const prim = @import("prim.zig");
+const theme = @import("theme.zig");
 const draw = @import("draw.zig");
 const vw = @import("view.zig");
 const at = @import("area_tree.zig");
@@ -30,18 +33,88 @@ const wg = @import("layout/widgets.zig");
 const sm = @import("settings_menu.zig");
 const cm = @import("ctx_menu.zig");
 const plooks = @import("panel_looks.zig");
+const sp = @import("style_packs.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
 const Rect = draw.Rect;
 const nil = at.nil;
 
-pub const Tab = enum(u8) { layouts, looks, panels };
+pub const Tab = enum(u8) { layouts, looks, panels, customize };
 pub const Variant = enum(u8) { tabs, sheet, map };
+
+pub const Category = enum(u8) {
+    all,
+    studio,
+    retro,
+    hardware,
+    light,
+    cyber,
+    atmospheric,
+    minimal,
+
+    pub fn label(c: Category) []const u8 {
+        return switch (c) {
+            .all => "All",
+            .studio => "Studio",
+            .retro => "Retro OS",
+            .hardware => "Hardware",
+            .light => "Light",
+            .cyber => "Cyber",
+            .atmospheric => "Atmospheric",
+            .minimal => "Minimal",
+        };
+    }
+};
+
+pub fn categoryOf(id: []const u8) Category {
+    if (std.mem.eql(u8, id, "win311") or std.mem.eql(u8, id, "winxp-luna") or
+        std.mem.eql(u8, id, "macos9-platinum") or std.mem.eql(u8, id, "nextstep") or
+        std.mem.eql(u8, id, "crt-amber") or std.mem.eql(u8, id, "pocket-lcd") or
+        std.mem.eql(u8, id, "synthwave") or std.mem.eql(u8, id, "arcade") or
+        std.mem.eql(u8, id, "win95-classic") or std.mem.eql(u8, id, "osx-aqua") or
+        std.mem.eql(u8, id, "vista-aero") or std.mem.eql(u8, id, "dos-turbo") or
+        std.mem.eql(u8, id, "amiga-wb") or std.mem.eql(u8, id, "beos-r5")) return .retro;
+    if (std.mem.eql(u8, id, "console") or std.mem.eql(u8, id, "field") or
+        std.mem.eql(u8, id, "op-tactile") or std.mem.eql(u8, id, "analog-console") or
+        std.mem.eql(u8, id, "3die-specimen") or std.mem.eql(u8, id, "mpc-tactile") or
+        std.mem.eql(u8, id, "elektron-oled") or std.mem.eql(u8, id, "tr-808-909") or
+        std.mem.eql(u8, id, "eurorack-patch")) return .hardware;
+    if (std.mem.eql(u8, id, "studio-light") or std.mem.eql(u8, id, "3die-paper") or
+        std.mem.eql(u8, id, "soft-console-light") or std.mem.eql(u8, id, "warm-paper") or
+        std.mem.eql(u8, id, "swiss-grid") or std.mem.eql(u8, id, "solarized-sand") or
+        std.mem.eql(u8, id, "matcha-paper")) return .light;
+    if (std.mem.eql(u8, id, "terminal") or std.mem.eql(u8, id, "3die") or
+        std.mem.eql(u8, id, "3die-amber") or std.mem.eql(u8, id, "3die-phosphor") or
+        std.mem.eql(u8, id, "vantage") or std.mem.eql(u8, id, "acid-cyber")) return .cyber;
+    if (std.mem.eql(u8, id, "alien-studio") or std.mem.eql(u8, id, "alien-studio-abyss") or
+        std.mem.eql(u8, id, "alien-studio-daylight") or std.mem.eql(u8, id, "nocturne") or
+        std.mem.eql(u8, id, "liquid-obsidian") or std.mem.eql(u8, id, "rose-pine") or
+        std.mem.eql(u8, id, "vapor-dreamglass") or std.mem.eql(u8, id, "helix-cryo")) return .atmospheric;
+    if (std.mem.eql(u8, id, "minimal") or std.mem.eql(u8, id, "3die-mono") or
+        std.mem.eql(u8, id, "brutalist-mono")) return .minimal;
+    return .studio;
+}
+
+pub const DragCtl = enum(u8) { none, zen_pad, slider };
 
 pub const State = struct {
     tab: Tab = .layouts,
     variant: Variant = .tabs,
+    /// D204: active category filter in the Looks gallery.
+    cat: Category = .all,
+    /// R36: active Style Pack category filter (0 = All, 1 = OS Era, 2 = Hardware, 3 = Mood).
+    pack_cat: u8 = 0,
+    /// D204: scroll offset in the Looks gallery on compact viewports.
+    looks_scroll: f32 = 0,
+    /// D204: Zen color pad target (0 = Ambient Tint, 1 = Accent) & picked HSL coords.
+    zen_target: u8 = 0,
+    zen_hue: f32 = 215,
+    zen_lit: f32 = 0.52,
+    /// D204: active interactive drag inside Customize (2D color pad or slider).
+    drag_ctl: DragCtl = .none,
+    drag_slider: u8 = 0,
+    drag_rect: Rect = .{},
     /// Keyboard cursor inside the focused part (card / panel index), null = none yet.
     cursor: ?u16 = null,
     /// Cards per row in the focused part (from the last frame), for ↑ / ↓.
@@ -64,7 +137,63 @@ pub const State = struct {
 };
 
 /// What a click does (`Target.ll` = op << 16 | value).
-pub const Op = enum(u8) { tab, ws, ws_save, ws_rename, ws_reset, default_setup, look, glass_app, menus, lab_look, panel, view, more, place, glass, size, split, remove, panel_look, panel_pal, seg, pal, undo, redo, own_new, own_pick, own_save, own_cancel, own_delete, done };
+pub const Op = enum(u8) {
+    tab,
+    ws,
+    ws_save,
+    ws_rename,
+    ws_reset,
+    default_setup,
+    look,
+    cat,
+    pack,
+    pack_cat,
+    pack_pairings,
+    glass_app,
+    menus,
+    lab_look,
+    panel,
+    view,
+    more,
+    place,
+    glass,
+    size,
+    split,
+    remove,
+    panel_look,
+    panel_pal,
+    seg,
+    pal,
+    undo,
+    redo,
+    own_new,
+    own_pick,
+    own_save,
+    own_cancel,
+    own_delete,
+    // D204 Zen Browser + Blender Preferences Style Studio ops
+    zen_target,
+    zen_pad,
+    zen_dot,
+    zen_slider,
+    style_btn,
+    style_corner,
+    style_frame,
+    style_brackets,
+    style_screws,
+    style_knob,
+    style_bar,
+    style_meter,
+    style_tab,
+    style_handle,
+    style_viz,
+    style_mono,
+    style_num,
+    style_case,
+    style_reset,
+    style_save_pal,
+    done,
+};
 
 pub fn code(op: Op, val: u16) u32 {
     return @as(u32, @intFromEnum(op)) << 16 | val;
@@ -154,6 +283,7 @@ fn count(v: *const View, tab: Tab) usize {
             var b: [at.max_nodes]u16 = undefined;
             break :blk panels(v, &b).len;
         },
+        .customize => 0,
     };
 }
 
@@ -165,8 +295,8 @@ pub fn key(v: *View, k: T.Key, m: T.Mods) void {
     const n = count(v, st.tab);
     switch (k) {
         .tab => {
-            const d: u8 = if (m.shift) 2 else 1;
-            st.tab = @enumFromInt((@intFromEnum(st.tab) + d) % 3);
+            const d: u8 = if (m.shift) 3 else 1;
+            st.tab = @enumFromInt((@intFromEnum(st.tab) + d) % 4);
             st.cursor = null;
         },
         .left, .right, .up, .down => {
@@ -193,11 +323,12 @@ pub fn key(v: *View, k: T.Key, m: T.Mods) void {
         .enter, .space => if (st.cursor) |c| switch (st.tab) {
             .layouts => run(v, code(if (c + 1 == n) .ws_save else .ws, c)),
             .looks => run(v, code(.look, c)),
-            .panels => {},
+            .panels, .customize => {},
         },
         .digit1 => setTab(st, .layouts),
         .digit2 => setTab(st, .looks),
         .digit3 => setTab(st, .panels),
+        .digit4 => setTab(st, .customize),
         // the selected panel, by key (shown under the map)
         .v => if (st.tab == .panels) cycleView(v),
         .f => if (st.tab == .panels) run(v, code(.place, if (placeOf(v, st.sel) == 0) 1 else 0)),
@@ -219,7 +350,7 @@ fn curIndex(v: *const View, tab: Tab) i32 {
             for (av.entries(v, &eb), 0..) |e, k| if (e.active) return @intCast(k);
         },
         .looks => if (sm.currentLook(v)) |k| return @intCast(k),
-        .panels => {},
+        .panels, .customize => {},
     }
     return 0;
 }
@@ -255,21 +386,134 @@ fn sizeIndex(zoom: f32) usize {
 
 // ------------------------------------------------------------------ pointer
 
-pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32) void {
+/// Curated Zen ambient mood presets (hue, lightness).
+const zen_dots = [_]struct { label: []const u8, h: f32, s: f32, l: f32 }{
+    .{ .label = "Midnight", .h = 225, .s = 0.65, .l = 0.42 },
+    .{ .label = "Ocean", .h = 198, .s = 0.78, .l = 0.48 },
+    .{ .label = "Emerald", .h = 152, .s = 0.68, .l = 0.44 },
+    .{ .label = "Acid", .h = 78, .s = 0.90, .l = 0.50 },
+    .{ .label = "Amber", .h = 36, .s = 0.88, .l = 0.52 },
+    .{ .label = "Vermilion", .h = 10, .s = 0.84, .l = 0.52 },
+    .{ .label = "Rose", .h = 342, .s = 0.78, .l = 0.58 },
+    .{ .label = "Magenta", .h = 305, .s = 0.80, .l = 0.54 },
+    .{ .label = "Iris", .h = 262, .s = 0.76, .l = 0.60 },
+    .{ .label = "Glacier", .h = 186, .s = 0.55, .l = 0.64 },
+    .{ .label = "Sand", .h = 44, .s = 0.42, .l = 0.62 },
+    .{ .label = "Graphite", .h = 220, .s = 0.06, .l = 0.46 },
+};
+
+fn applyZenPadAt(v: *View, r: Rect, x: f32, y: f32) void {
+    if (r.w <= 1 or r.h <= 1) return;
+    const u = std.math.clamp((x - r.x) / r.w, 0, 1);
+    const vy = std.math.clamp((y - r.y) / r.h, 0, 1);
+    v.ll.zen_hue = u * 360.0;
+    v.ll.zen_lit = 0.82 - vy * 0.64; // top bright -> bottom deep
+    const c = theme.colorAt(v.ll.zen_hue, 0.78, v.ll.zen_lit);
+    var o = v.plook.style;
+    if (v.ll.zen_target == 0) {
+        o.tint_color = c;
+        if (o.tint_strength < 0.05) o.tint_strength = 0.20;
+    } else {
+        o.accent_color = c;
+    }
+    plooks.setStyle(v, o);
+}
+
+fn applySliderAt(v: *View, idx: u8, r: Rect, x: f32) void {
+    if (r.w <= 1) return;
+    const u = std.math.clamp((x - r.x) / r.w, 0, 1);
+    var o = v.plook.style;
+    switch (idx) {
+        0 => { // Ambient Tint 0..0.45
+            o.tint_strength = u * 0.45;
+            if (o.tint_color == 0 and o.tint_strength > 0.005)
+                o.tint_color = theme.colorAt(v.ll.zen_hue, 0.78, v.ll.zen_lit);
+        },
+        1 => o.hue = @round((u * 360.0) - 180.0), // -180..180
+        2 => o.saturation = @round(u * 200.0) / 100.0, // 0..2
+        3 => o.lightness = @round((u * 0.70 - 0.35) * 100.0) / 100.0, // -0.35..0.35
+        4 => o.contrast = @round((0.60 + u * 1.00) * 100.0) / 100.0, // 0.6..1.6
+        5 => o.glow = @round(u * 150.0) / 100.0, // 0..1.5
+        6 => o.radius = @round(u * 12.0), // 0..12
+        else => {},
+    }
+    plooks.setStyle(v, o);
+}
+
+fn resetSlider(v: *View, idx: u8) void {
+    plooks.mark(v);
+    var o = v.plook.style;
+    switch (idx) {
+        0 => {
+            o.tint_strength = 0;
+            o.tint_color = 0;
+        },
+        1 => o.hue = 0,
+        2 => o.saturation = 1,
+        3 => o.lightness = 0,
+        4 => o.contrast = 1,
+        5 => o.glow = null,
+        6 => o.radius = null,
+        else => {},
+    }
+    plooks.setStyle(v, o);
+}
+
+pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8) void {
     const c = switch (target) {
         .ll => |c| c,
         else => return,
     };
-    if (opOf(c) == .panel) {
+    const op = opOf(c);
+    if (op == .panel) {
         v.ll.drag = valOf(c);
         v.ll.drag_from = .{ x, y };
+    } else if (op == .zen_pad) {
+        if (v.findNode(target)) |n| {
+            plooks.mark(v);
+            v.ll.drag_ctl = .zen_pad;
+            v.ll.drag_rect = n.rect;
+            applyZenPadAt(v, n.rect, x, y);
+            return;
+        }
+    } else if (op == .zen_slider) {
+        const idx: u8 = @intCast(@min(valOf(c), 6));
+        if (clicks >= 2) {
+            resetSlider(v, idx);
+            return;
+        }
+        if (v.findNode(target)) |n| {
+            plooks.mark(v);
+            v.ll.drag_ctl = .slider;
+            v.ll.drag_slider = idx;
+            v.ll.drag_rect = n.rect;
+            applySliderAt(v, idx, n.rect, x);
+            return;
+        }
     }
     run(v, c);
+}
+
+pub fn pointerMove(v: *View, x: f32, y: f32) void {
+    if (!shown(v)) return;
+    switch (v.ll.drag_ctl) {
+        .none => {},
+        .zen_pad => applyZenPadAt(v, v.ll.drag_rect, x, y),
+        .slider => applySliderAt(v, v.ll.drag_slider, v.ll.drag_rect, x),
+    }
+}
+
+pub fn scrolled(v: *View, dy: f32) void {
+    if (!shown(v)) return;
+    if (v.ll.tab == .looks) {
+        v.ll.looks_scroll = std.math.clamp(v.ll.looks_scroll + dy, 0, 500);
+    }
 }
 
 /// Called on every pointer up: a panel dragged onto another panel in the map swaps their views.
 pub fn pointerUp(v: *View, x: f32, y: f32) void {
     const st = &v.ll;
+    st.drag_ctl = .none;
     const from = st.drag;
     st.drag = nil;
     if (from == nil or !shown(v)) return;
@@ -316,13 +560,27 @@ pub fn run(v: *View, c: u32) void {
         else => c,
     };
     switch (opOf(c)) { // everything that changes the layout or a look can be taken back
-        .ws, .ws_reset, .default_setup, .look, .glass_app, .view, .place, .glass, .size, .split, .remove, .panel_look, .panel_pal, .pal, .own_save => plooks.mark(v),
+        .ws, .ws_reset, .default_setup, .look, .glass_app, .view, .place, .glass, .size, .split, .remove, .panel_look, .panel_pal, .pal, .own_save, .zen_dot, .style_btn, .style_corner, .style_frame, .style_brackets, .style_screws, .style_knob, .style_bar, .style_meter, .style_tab, .style_handle, .style_viz, .style_mono, .style_num, .style_case, .style_reset, .style_save_pal => plooks.mark(v),
         else => {},
     }
     switch (opOf(c)) {
         .tab => {
-            setTab(st, @enumFromInt(@min(val, 2)));
+            setTab(st, @enumFromInt(@min(val, 3)));
             st.still = v.pointer;
+        },
+        .cat => {
+            st.cat = @enumFromInt(@min(val, @intFromEnum(Category.minimal)));
+            st.looks_scroll = 0;
+            st.cursor = null;
+        },
+        .pack_cat => {
+            st.pack_cat = @intCast(@min(val, 3));
+        },
+        .pack_pairings => {
+            v.plook.pair_panels = !v.plook.pair_panels;
+        },
+        .pack => if (val < sp.packs.len) {
+            plooks.applyPack(v, &sp.packs[val], v.plook.pair_panels);
         },
         .ws => {
             var eb: [64]av.Entry = undefined;
@@ -345,6 +603,7 @@ pub fn run(v: *View, c: u32) void {
             st.sel = defaultPanel(v);
         },
         .look => if (val < sm.themes.len) { // a look comes in its own colours
+            v.plook.active_pack = .{};
             if (std.mem.eql(u8, plooks.appTok(v).look.id.slice(), sm.themes[val].id)) plooks.setAppPalette(v, "");
             v.req(.{ .set_look = .{ .id = sm.themes[val].id } });
         },
@@ -364,9 +623,13 @@ pub fn run(v: *View, c: u32) void {
         },
         .own_save => if (v.plook.draft) |d| {
             v.plook.draft = null;
+            st.still = v.pointer;
             if (plooks.addOwn(v, "", d.bg, d.main, d.second)) |id| plooks.setAppPalette(v, id) else av.say(v, "{d} own palettes is the most: delete one first", .{plooks.max_own});
         },
-        .own_cancel => v.plook.draft = null,
+        .own_cancel => {
+            v.plook.draft = null;
+            st.still = v.pointer;
+        },
         .own_delete => plooks.deleteOwn(v, v.plook.pal.slice()),
         .glass_app => cm.setGlass(v, val == 1),
         .menus => cm.setStyle(v, if (val == 1) .radial else .list),
@@ -412,6 +675,114 @@ pub fn run(v: *View, c: u32) void {
         // D196: 0 = same as the app (the look's own colours), else 1 + index into the looks
         .panel_look => if (validArea(v, st.sel)) plooks.set(v, st.sel, if (val == 0) "" else sm.themes[@min(val, sm.themes.len) - 1].id, ""),
         .panel_pal => if (validArea(v, st.sel)) plooks.set(v, st.sel, null, palId(v, val)),
+        // D204 Zen Browser + Blender Preferences Style Studio actions
+        .zen_target => {
+            if (val == 2) {
+                plooks.mark(v);
+                var o = v.plook.style;
+                if (st.zen_target == 0) {
+                    o.tint_color = 0;
+                    o.tint_strength = 0;
+                } else o.accent_color = 0;
+                plooks.setStyle(v, o);
+            } else st.zen_target = @intCast(@min(val, 1));
+        },
+        .zen_pad, .zen_slider => {},
+        .zen_dot => if (val < zen_dots.len) {
+            const d = zen_dots[val];
+            st.zen_hue = d.h;
+            st.zen_lit = d.l;
+            const col = theme.colorAt(d.h, d.s, d.l);
+            var o = v.plook.style;
+            if (st.zen_target == 0) {
+                o.tint_color = col;
+                if (o.tint_strength < 0.05) o.tint_strength = 0.22;
+            } else o.accent_color = col;
+            plooks.setStyle(v, o);
+        },
+        .style_btn => {
+            var o = v.plook.style;
+            o.button = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.ButtonStyle.gel)));
+            plooks.setStyle(v, o);
+        },
+        .style_corner => {
+            var o = v.plook.style;
+            o.corner = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(prim.Corner.chamfer)));
+            plooks.setStyle(v, o);
+        },
+        .style_frame => {
+            var o = v.plook.style;
+            o.frame = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.Frame.rim)));
+            plooks.setStyle(v, o);
+        },
+        .style_brackets => {
+            var o = v.plook.style;
+            const cur = o.brackets orelse (plooks.appTok(v).look.shape[@intFromEnum(lk.Class.device)].brackets > 0);
+            o.brackets = !cur;
+            plooks.setStyle(v, o);
+        },
+        .style_screws => {
+            var o = v.plook.style;
+            const cur = o.screws orelse plooks.appTok(v).look.shape[@intFromEnum(lk.Class.device)].screws;
+            o.screws = !cur;
+            plooks.setStyle(v, o);
+        },
+        .style_knob => {
+            var o = v.plook.style;
+            o.knob = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.KnobStyle.slider)));
+            plooks.setStyle(v, o);
+        },
+        .style_bar => {
+            var o = v.plook.style;
+            o.bar = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.BarStyle.rule)));
+            plooks.setStyle(v, o);
+        },
+        .style_meter => {
+            var o = v.plook.style;
+            o.meter = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.MeterStyle.led)));
+            plooks.setStyle(v, o);
+        },
+        .style_tab => {
+            var o = v.plook.style;
+            o.tab = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.TabStyle.tag)));
+            plooks.setStyle(v, o);
+        },
+        .style_handle => {
+            var o = v.plook.style;
+            o.handle = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.HandleStyle.diamond)));
+            plooks.setStyle(v, o);
+        },
+        .style_viz => {
+            var o = v.plook.style;
+            o.viz = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.VizStyle.dots)));
+            plooks.setStyle(v, o);
+        },
+        .style_mono => {
+            var o = v.plook.style;
+            const cur = o.monochrome orelse plooks.appTok(v).look.viz.monochrome;
+            o.monochrome = !cur;
+            plooks.setStyle(v, o);
+        },
+        .style_num => {
+            var o = v.plook.style;
+            o.numerals = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.Numerals.dots)));
+            plooks.setStyle(v, o);
+        },
+        .style_case => {
+            var o = v.plook.style;
+            o.label_case = if (val == 0) null else @enumFromInt(@min(val - 1, @intFromEnum(lk.Case.upper)));
+            plooks.setStyle(v, o);
+        },
+        .style_reset => {
+            plooks.resetStyle(v);
+            av.say(v, "Style overrides reset to theme defaults", .{});
+        },
+        .style_save_pal => {
+            const t = plooks.appTok(v);
+            if (plooks.addOwn(v, "", t.surface_panel | 0xff000000, t.accent | 0xff000000, t.modulation | 0xff000000)) |id| {
+                av.say(v, "Saved custom palette ({s})", .{plooks.ownLabel(v, id) orelse id});
+            } else av.say(v, "{d} own palettes is the most: delete one first", .{plooks.max_own});
+        },
         .done => close(v),
     }
 }
@@ -473,6 +844,7 @@ pub fn tick(v: *View) void {
     const none: Name = .{};
     const p: plooks.Preview = switch (op) {
         .look => .{ .app = .{ .look = .from(sm.themes[@min(val, sm.themes.len - 1)].id), .pal = none } },
+        .pack => if (val < sp.packs.len) .{ .pack = .{ .id = .from(sp.packs[val].id) } } else .none,
         .pal => .{ .app = .{ .look = app_id, .pal = .from(palId(v, val)) } },
         .panel_look => .{ .area = .{ .i = st.sel, .look = if (val == 0) none else .from(sm.themes[@min(val, sm.themes.len) - 1].id), .pal = none } },
         .panel_pal => if (validArea(v, st.sel)) .{ .area = .{ .i = st.sel, .look = av.tree(v).nodes[st.sel].look, .pal = .from(palId(v, val)) } } else .none,
@@ -526,7 +898,6 @@ fn hslOf(c: tk.Rgba) [3]f32 {
 
 /// Colour of cell `k` for a role now at `c`: a hue keeps the lightness, a shade keeps the hue.
 fn cellColor(bg: bool, c: tk.Rgba, k: usize) tk.Rgba {
-    const theme = @import("theme.zig");
     const x = hslOf(c);
     if (k < hues) return theme.colorAt(@as(f32, @floatFromInt(k)) * 360 / hues, if (bg) @max(0.18, @min(x[1], 0.6)) else @max(0.65, x[1]), if (bg) (if (x[2] > 0.5) std.math.clamp(x[2], 0.8, 0.94) else std.math.clamp(x[2], 0.12, 0.3)) else std.math.clamp(x[2], 0.4, 0.7));
     if (k < hues + shades) {
@@ -605,7 +976,7 @@ pub const swatches = [sm.themes.len]Swatch{
     .{ .bg = 0xffe6edef, .inset = 0xffffffff, .panel = 0xfff1f6f7, .raised = 0xffffffff, .header = 0xfff1f6f7, .accent = 0xff111111, .text = 0xff111111, .dim = 0xff62686a, .c0 = 0xff00d5e8, .c1 = 0xff6ba800, .c2 = 0xff00d5e8 }, // 3die-paper [11]
     .{ .bg = 0xff080a06, .inset = 0xff040603, .panel = 0xff0d100a, .raised = 0xff13180f, .header = 0xff0d100a, .accent = 0xffc8f5b8, .text = 0xffe4f5df, .dim = 0xff76896e, .c0 = 0xffc8f5b8, .c1 = 0xffa8b87f, .c2 = 0xffc8f5b8 }, // 3die-phosphor [12]
     .{ .bg = 0xff060303, .inset = 0xff000000, .panel = 0xff0c0707, .raised = 0xff160d0d, .header = 0xff0c0707, .accent = 0xff6be9f6, .text = 0xfff5ebec, .dim = 0xff917d7d, .c0 = 0xffc87aff, .c1 = 0xff6be9f6, .c2 = 0xffc87aff }, // 3die-specimen [13]
-    .{ .bg = 0xfff2c95f, .inset = 0xd81f1603, .panel = 0x247a4a0a, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff5ff7c9, .text = 0xfffffbf2, .dim = 0xfff8eed6, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio [14]
+    .{ .bg = 0xfff2c95f, .inset = 0xd81f1603, .panel = 0x247a4a0a, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff5ff7c9, .text = 0xfffffbf2, .dim = 0xfffbf5e7, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio [14]
     .{ .bg = 0xff2a1204, .inset = 0xd81f1603, .panel = 0x20000000, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff39ffb4, .text = 0xfffffbf2, .dim = 0xfff8eed6, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio-abyss [15]
     .{ .bg = 0xfffbc46c, .inset = 0xd81f1603, .panel = 0x247a4a0a, .raised = 0x4c4c2803, .header = 0x404c2803, .accent = 0xff5ff7c9, .text = 0xfffffbf2, .dim = 0xfffcf7eb, .c0 = 0xffd6e62f, .c1 = 0xffd84fff, .c2 = 0xff39ffb4 }, // alien-studio-daylight [16]
     .{ .bg = 0xff2c2326, .inset = 0xff20191b, .panel = 0xff392d31, .raised = 0xff4a3a3f, .header = 0xff3f3338, .accent = 0xffa1b3ff, .text = 0xfff7e9ef, .dim = 0xffc3aab3, .c0 = 0xffa1b3ff, .c1 = 0xffb5e39d, .c2 = 0xffa0e8b5 }, // soft-console [17]
@@ -614,6 +985,37 @@ pub const swatches = [sm.themes.len]Swatch{
     .{ .bg = 0xffdce8ef, .inset = 0xffd0dfe8, .panel = 0xffeef6fa, .raised = 0xffffffff, .header = 0xffddeaf1, .accent = 0xff0c41c2, .text = 0xff20262b, .dim = 0xff54606a, .c0 = 0xff224fd2, .c1 = 0xffc45f3a, .c2 = 0xff5b18c2 }, // warm-paper [20]
     .{ .bg = 0xff1c1a11, .inset = 0xff14130c, .panel = 0xff262318, .raised = 0xff363222, .header = 0xff2d2a1d, .accent = 0xff4bb0e3, .text = 0xffeaeee3, .dim = 0xffa6ac96, .c0 = 0xff8ecf3f, .c1 = 0xff7a56e0, .c2 = 0xff56d39f }, // nocturne [21]
     .{ .bg = 0xff0f0608, .inset = 0xff0a0405, .panel = 0xff1d0f12, .raised = 0xff331c21, .header = 0xff261317, .accent = 0xffffa2b9, .text = 0xfffff1f4, .dim = 0xffc09aa2, .c0 = 0xff6b6bff, .c1 = 0xff65e2c9, .c2 = 0xffe6c83c }, // vantage [22]
+    .{ .bg = 0xff808000, .inset = 0xffffffff, .panel = 0xffc0c0c0, .raised = 0xffc8d0d4, .header = 0xffb4b4b4, .accent = 0xff800000, .text = 0xff000000, .dim = 0xff000000, .c0 = 0xff808000, .c1 = 0xff008080, .c2 = 0xff996633 }, // win311 [23]
+    .{ .bg = 0xfff7dfd6, .inset = 0xffffffff, .panel = 0xffd8e9ec, .raised = 0xfff0f6f7, .header = 0xfff8e4d8, .accent = 0xffdb5e24, .text = 0xff271811, .dim = 0xff6c5b52, .c0 = 0xfff3813c, .c1 = 0xff384ad9, .c2 = 0xff19a4d6 }, // winxp-luna [24]
+    .{ .bg = 0xffc4b8b8, .inset = 0xfff6f4f4, .panel = 0xffdddddd, .raised = 0xffece8e8, .header = 0xffd8d0d0, .accent = 0xff9e5252, .text = 0xff141111, .dim = 0xff564949, .c0 = 0xffb36666, .c1 = 0xff3b7dc4, .c2 = 0xff8f8f3a }, // macos9-platinum [25]
+    .{ .bg = 0xff888888, .inset = 0xffcccccc, .panel = 0xffaaaaaa, .raised = 0xffc4c4c4, .header = 0xff9a9a9a, .accent = 0xff111111, .text = 0xff000000, .dim = 0xff212121, .c0 = 0xff555555, .c1 = 0xff7c7c7c, .c2 = 0xff3a5a78 }, // nextstep [26]
+    .{ .bg = 0xff000509, .inset = 0xff000305, .panel = 0xff000a11, .raised = 0xff00121e, .header = 0xff000e17, .accent = 0xff00aaff, .text = 0xff33b8ff, .dim = 0xff2c77a8, .c0 = 0xff00b0ff, .c1 = 0xff007acc, .c2 = 0xff33bfff }, // crt-amber [27]
+    .{ .bg = 0xff0fac8b, .inset = 0xff0fbc9b, .panel = 0xff0fbc9b, .raised = 0xff24c6a7, .header = 0xff0fac8b, .accent = 0xff0f380f, .text = 0xff0f380f, .dim = 0xff1b3e1b, .c0 = 0xff306230, .c1 = 0xff1d471d, .c2 = 0xff286636 }, // pocket-lcd [28]
+    .{ .bg = 0xff1c060d, .inset = 0xff120308, .panel = 0xff2e0b16, .raised = 0xff471324, .header = 0xff3b0f1d, .accent = 0xff852aff, .text = 0xffffe6f5, .dim = 0xffc17999, .c0 = 0xff852aff, .c1 = 0xffff55a8, .c2 = 0xfff6823b }, // synthwave [29]
+    .{ .bg = 0xffdcd8d6, .inset = 0xfff5f3f2, .panel = 0xffe8e5e4, .raised = 0xfff8f6f5, .header = 0xffe2dedc, .accent = 0xff0043d9, .text = 0xff191614, .dim = 0xff695e59, .c0 = 0xff0048e8, .c1 = 0xff14a0d9, .c2 = 0xff999919 }, // op-tactile [30]
+    .{ .bg = 0xff101215, .inset = 0xff0b0d10, .panel = 0xff1a1d22, .raised = 0xff262b33, .header = 0xff1f232a, .accent = 0xff3ca9e5, .text = 0xffd8e6f0, .dim = 0xff83919e, .c0 = 0xff389bd9, .c1 = 0xff4e5bd9, .c2 = 0xff96a847 }, // analog-console [31]
+    .{ .bg = 0xff060907, .inset = 0xff040604, .panel = 0xff0d140f, .raised = 0xff17241b, .header = 0xff111b14, .accent = 0xff00ffc8, .text = 0xffe4f7ee, .dim = 0xff71917a, .c0 = 0xff00ffc8, .c1 = 0xffef46d9, .c2 = 0xfff8bd38 }, // acid-cyber [32]
+    .{ .bg = 0xffe4e8e8, .inset = 0xffffffff, .panel = 0xfff5f7f7, .raised = 0xffffffff, .header = 0xffecefef, .accent = 0xff1c1cd9, .text = 0xff0a0a0a, .dim = 0xff505454, .c0 = 0xff1c1cd9, .c1 = 0xff0084c4, .c2 = 0xff7a7a00 }, // swiss-grid [33]
+    .{ .bg = 0xffcbdee4, .inset = 0xffe3f6fd, .panel = 0xffd5e8ee, .raised = 0xffe3f6fd, .header = 0xffcbe0e7, .accent = 0xffb87520, .text = 0xff423607, .dim = 0xff6c6447, .c0 = 0xffd28b26, .c1 = 0xff0089b5, .c2 = 0xff8236d3 }, // solarized-sand [34]
+    .{ .bg = 0xffd6e4df, .inset = 0xfff5faf9, .panel = 0xffe7f1ee, .raised = 0xfff2f9f7, .header = 0xffdceae5, .accent = 0xff407326, .text = 0xff1d2619, .dim = 0xff586652, .c0 = 0xff568c3a, .c1 = 0xff2890b8, .c2 = 0xff3a8a4d }, // matcha-paper [35]
+    .{ .bg = 0xff060606, .inset = 0xff000000, .panel = 0xff0f0f0f, .raised = 0xff1a1a1a, .header = 0xff141414, .accent = 0xffffffff, .text = 0xfff5f5f5, .dim = 0xff858585, .c0 = 0xffd4d4d4, .c1 = 0xffe6e6e6, .c2 = 0xff787878 }, // brutalist-mono [36]
+    .{ .bg = 0xff140b09, .inset = 0xff0f0806, .panel = 0xff241511, .raised = 0xff3d241c, .header = 0xff301c16, .accent = 0xffff9b85, .text = 0xfffff2ed, .dim = 0xffb58c7c, .c0 = 0xffff9b85, .c1 = 0xffff75d8, .c2 = 0xffffa85e }, // liquid-obsidian [37]
+    .{ .bg = 0xff1e1616, .inset = 0xff1a1313, .panel = 0xff35231f, .raised = 0xff422e29, .header = 0xff3b2824, .accent = 0xfff7a27a, .text = 0xfff5cac0, .dim = 0xffb69792, .c0 = 0xfff7a27a, .c1 = 0xff6ace9e, .c2 = 0xffdec32a }, // tokyo-night [38]
+    .{ .bg = 0xff251818, .inset = 0xff1b1111, .panel = 0xff2e1e1e, .raised = 0xff443231, .header = 0xff382626, .accent = 0xfff7a6cb, .text = 0xfff4d6cd, .dim = 0xffaf9b97, .c0 = 0xfff7a6cb, .c1 = 0xffa1e3a6, .c2 = 0xffa88bf3 }, // catppuccin-mocha [39]
+    .{ .bg = 0xff1f1315, .inset = 0xff1a0f11, .panel = 0xff2e1d1f, .raised = 0xff452a2e, .header = 0xff3a2326, .accent = 0xffbabceb, .text = 0xfff4dee0, .dim = 0xffb19196, .c0 = 0xffbabceb, .c1 = 0xff77c1f6, .c2 = 0xffa0d46f }, // rose-pine [40]
+    .{ .bg = 0xff332924, .inset = 0xff2b221e, .panel = 0xff40342e, .raised = 0xff52423b, .header = 0xff4a3c35, .accent = 0xffd0c088, .text = 0xfff4efec, .dim = 0xffc1afa5, .c0 = 0xffd0c088, .c1 = 0xff8bcbeb, .c2 = 0xffad8eb4 }, // nordic-frost [41]
+    .{ .bg = 0xff868600, .inset = 0xffffffff, .panel = 0xffc0c0c0, .raised = 0xffc8d0d4, .header = 0xffb4b4b4, .accent = 0xff800000, .text = 0xff000000, .dim = 0xff080808, .c0 = 0xff808000, .c1 = 0xff008080, .c2 = 0xff845b2b }, // win95-classic [42]
+    .{ .bg = 0xffe6ded8, .inset = 0xffffffff, .panel = 0xfff2ece8, .raised = 0xfffcf8f5, .header = 0xffece3dd, .accent = 0xffc55c00, .text = 0xff1c1612, .dim = 0xff5e524a, .c0 = 0xffe5781a, .c1 = 0xff4545d9, .c2 = 0xff149ecc }, // osx-aqua [43]
+    .{ .bg = 0xff281b0a, .inset = 0xff201508, .panel = 0xff382711, .raised = 0xff523b1b, .header = 0xff453116, .accent = 0xffffb638, .text = 0xfffff7ee, .dim = 0xffd8c09d, .c0 = 0xffffb638, .c1 = 0xff43b4f0, .c2 = 0xff7ae04c }, // vista-aero [44]
+    .{ .bg = 0xff880000, .inset = 0xff550000, .panel = 0xffaa0000, .raised = 0xffbb1400, .header = 0xff770000, .accent = 0xff55ffff, .text = 0xffffffff, .dim = 0xffffc4a8, .c0 = 0xffffff55, .c1 = 0xffff55ff, .c2 = 0xffaaaa00 }, // dos-turbo [45]
+    .{ .bg = 0xff994c00, .inset = 0xff663300, .panel = 0xffaa5500, .raised = 0xffb86008, .header = 0xff884400, .accent = 0xff0088ff, .text = 0xffffffff, .dim = 0xffffe4cc, .c0 = 0xff0088ff, .c1 = 0xff44ddff, .c2 = 0xffff99cc }, // amiga-wb [46]
+    .{ .bg = 0xffd4d4d4, .inset = 0xfff4f4f4, .panel = 0xffdcdcdc, .raised = 0xffe8e8e8, .header = 0xff34c4e8, .accent = 0xff00c2f2, .text = 0xff101010, .dim = 0xff4a4a4a, .c0 = 0xff00c2f2, .c1 = 0xff4444cc, .c2 = 0xff2b82d9 }, // beos-r5 [47]
+    .{ .bg = 0xffc5ced2, .inset = 0xffdce6ea, .panel = 0xffd0dade, .raised = 0xffdee7eb, .header = 0xffc4cfd4, .accent = 0xff2828c4, .text = 0xff151718, .dim = 0xff474e52, .c0 = 0xff2828c4, .c1 = 0xff528f2d, .c2 = 0xff828c2a }, // mpc-tactile [48]
+    .{ .bg = 0xff090807, .inset = 0xff060504, .panel = 0xff12100e, .raised = 0xff201c18, .header = 0xff1a1714, .accent = 0xff1a5eff, .text = 0xfff7f5f2, .dim = 0xff9e968d, .c0 = 0xff1a5eff, .c1 = 0xffffdc3d, .c2 = 0xffccc2b8 }, // elektron-oled [49]
+    .{ .bg = 0xff18191a, .inset = 0xff101112, .panel = 0xff222426, .raised = 0xff303336, .header = 0xff292b2e, .accent = 0xff1e5af0, .text = 0xffe6eff4, .dim = 0xff96a2ab, .c0 = 0xff283be8, .c1 = 0xffdce6eb, .c2 = 0xff47c2de }, // tr-808-909 [50]
+    .{ .bg = 0xffd0ccc8, .inset = 0xffeeebe8, .panel = 0xffe0ddda, .raised = 0xfff0edea, .header = 0xffd8d3cf, .accent = 0xffb85f00, .text = 0xff181614, .dim = 0xff554f4a, .c0 = 0xffb85f00, .c1 = 0xff1495cc, .c2 = 0xff6438c4 }, // eurorack-patch [51]
+    .{ .bg = 0xff290d18, .inset = 0xff200911, .panel = 0xff3d1524, .raised = 0xff542033, .header = 0xff481a2b, .accent = 0xffd56aff, .text = 0xffffecf7, .dim = 0xffdba6bf, .c0 = 0xffd56aff, .c1 = 0xffb5f059, .c2 = 0xff9966ff }, // vapor-dreamglass [52]
+    .{ .bg = 0xff100b07, .inset = 0xff0b0704, .panel = 0xff1d140d, .raised = 0xff2f2115, .header = 0xff23180f, .accent = 0xffd8f000, .text = 0xfffff6e8, .dim = 0xffbca382, .c0 = 0xffd8f000, .c1 = 0xffff7b9d, .c2 = 0xff54d0ff }, // helix-cryo [53]
 };
 
 // ------------------------------------------------------------------ drawing helpers
@@ -661,7 +1063,7 @@ pub fn kindColor(t: *const tk.Tokens, e: at.Editor) tk.Rgba {
         .control_bar, .status_bar, .time_ruler, .edit_tools, .cmdline => t.area_header,
         .arrangement, .session, .clip_list, .patterns, .step_seq, .overview => tk.mix(t.surface_inset, t.accent, 0.22),
         .mixer => tk.mix(t.surface_raised, t.modulation, 0.25),
-        .device_chain, .clip, .tool, .specimen_lab, .synth_station, .organism, .orbs, .magic => tk.mix(t.surface_raised, t.state_play, 0.16),
+        .device_chain, .clip, .tool, .specimen_lab, .synth_station, .organism, .orbs, .magic, .helix_slice => tk.mix(t.surface_raised, t.state_play, 0.16),
         .browser, .info, .groove_pool, .inspector, .syslog, .history => t.surface_panel,
         else => t.surface_raised,
     };
@@ -715,7 +1117,7 @@ fn sketch(t: *const tk.Tokens, e: *draw.Emitter, ed: at.Editor, r: Rect, clip: R
                 e.rect(.{ .x = r.x + u * r.w, .y = r.y + r.h * (0.5 - 0.28 * @sin(u * 7) * (1 - u * 0.5)), .w = 2, .h = 2 }, tk.withAlpha(t.accent, 220), 1, c);
             }
         },
-        .organism, .specimen_lab, .orbs => for (0..7) |k| {
+        .organism, .specimen_lab, .orbs, .helix_slice => for (0..7) |k| {
             const d = (0.16 + 0.2 * S.frac(k)) * @min(r.w, r.h);
             e.rect(.{ .x = r.x + S.frac(k * 5 + 1) * (r.w - d), .y = r.y + S.frac(k * 11 + 3) * (r.h - d), .w = d, .h = d }, tk.withAlpha(if (k % 2 == 0) t.modulation else t.accent, 150), d / 2, c);
         },
@@ -882,28 +1284,179 @@ fn layoutsPart(v: *View, inner: f32, card_w: f32, one_row: bool) void {
     k.end();
 }
 
+const PackChromeCtx = struct {
+    sw: [6]tk.Rgba,
+    radius: f32,
+    screws: bool,
+    brackets: bool,
+    pill: bool,
+};
+
+fn drawPackChrome(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const PackChromeCtx = @ptrCast(@alignCast(ctx));
+    const rad = std.math.clamp(c.radius * 0.5, 0, 5);
+    // 3-zone mini-chrome bar: bg ground | panel body | inset well + accent trigger pill
+    e.rect(r, c.sw[0], rad, clip);
+    const body = Rect{ .x = r.x + 1, .y = r.y + 1, .w = @max(2, r.w - 2), .h = @max(2, r.h - 2) };
+    e.rect(body, c.sw[1], @max(0, rad - 0.5), clip);
+    // Inset display well on the left
+    const well_w = @max(10, body.w * 0.44);
+    e.rect(.{ .x = body.x + 3, .y = body.y + 2, .w = well_w, .h = @max(2, body.h - 4) }, c.sw[2], @min(rad, 2), clip);
+    // Mini text tick inside well
+    e.rect(.{ .x = body.x + 5, .y = body.y + body.h * 0.42, .w = well_w * 0.55, .h = 1.5 }, c.sw[4], 0, clip);
+    // Accent button / knob badge on the right
+    const btn_w: f32 = if (c.pill) 16 else 12;
+    const btn_h: f32 = @max(3, body.h - 4);
+    const btn_r: f32 = if (c.pill) btn_h * 0.5 else @min(rad, 2);
+    e.rect(.{ .x = body.x + body.w - btn_w - 3, .y = body.y + 2, .w = btn_w, .h = btn_h }, c.sw[3], btn_r, clip);
+    // Subtle hardware screws or corner brackets hint
+    if (c.screws) {
+        e.rect(.{ .x = body.x + 1, .y = body.y + 1, .w = 1.5, .h = 1.5 }, c.sw[5], 1, clip);
+        e.rect(.{ .x = body.x + body.w - 2.5, .y = body.y + 1, .w = 1.5, .h = 1.5 }, c.sw[5], 1, clip);
+    } else if (c.brackets) {
+        e.rect(.{ .x = body.x, .y = body.y, .w = 3, .h = 1 }, c.sw[3], 0, clip);
+        e.rect(.{ .x = body.x + body.w - 3, .y = body.y + body.h - 1, .w = 3, .h = 1 }, c.sw[3], 0, clip);
+    }
+}
+
+fn stylePacksPart(v: *View, inner: f32, compact: bool) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    const st = &v.ll;
+    const active_id = v.plook.active_pack.slice();
+
+    k.box(.{ .id = "ll.packs", .role = "group", .name = "Style Packs", .w = .grow, .dir = .column, .gap = 4 });
+    // Header + category pills + Pair panels toggle
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 20, .gap = 5, .cross = .center });
+    k.text("Style Packs", .{ .face = .xs_medium, .color = t.text_primary });
+    k.leaf(.{ .w = .fixed, .wv = 2 });
+    const f_labels = [_][]const u8{ "All", "OS Era", "Hardware", "Mood" };
+    for (f_labels, 0..) |lbl, fi| {
+        chip(v, "ll.pack_cat", @intCast(fi), .pack_cat, @intCast(fi), lbl, st.pack_cat == fi, 0);
+    }
+    k.leaf(.{ .w = .grow });
+    chip(v, "ll.pack_pairings", null, .pack_pairings, 0, if (v.plook.pair_panels) "Pair panels \u{2713}" else "Pair panels", v.plook.pair_panels, 0);
+    k.end();
+
+    // Filter packs
+    var idx_buf: [sp.packs.len]usize = undefined;
+    var n_vis: usize = 0;
+    for (sp.packs, 0..) |pk, pi| {
+        const want = st.pack_cat == 0 or (@as(u8, @intFromEnum(pk.category)) + 1 == st.pack_cat);
+        if (want) {
+            idx_buf[n_vis] = pi;
+            n_vis += 1;
+        }
+    }
+
+    const gap: f32 = 5;
+    const target_cols: usize = if (st.pack_cat == 0) 8 else @max(4, @min(n_vis, 6));
+    const card_w = @floor((inner - gap * @as(f32, @floatFromInt(target_cols - 1))) / @as(f32, @floatFromInt(target_cols)));
+    const bar_h: f32 = if (compact) 10 else 12;
+    var vi: usize = 0;
+    while (vi < n_vis) {
+        k.box(.{ .w = .grow, .gap = gap });
+        var c: usize = 0;
+        while (c < target_cols and vi < n_vis) : ({
+            c += 1;
+            vi += 1;
+        }) {
+            const pi = idx_buf[vi];
+            const pk = &sp.packs[pi];
+            const on = active_id.len > 0 and std.mem.eql(u8, active_id, pk.id);
+            k.box(.{
+                .id = "ll.pack",
+                .idx = @intCast(pi),
+                .tag = .{ .ll = code(.pack, @intCast(pi)) },
+                .role = "button",
+                .name = pk.label,
+                .states = k.fmt(",\"checked\":{},\"pack\":\"{s}\",\"cat\":\"{s}\"", .{ on, pk.id, pk.category.label() }),
+                .actions = "[\"click\"]",
+                .dir = .column,
+                .gap = 2,
+                .w = .fixed,
+                .wv = card_w,
+                .pad = .all(3),
+                .radius = 4,
+                .bg = if (on) tk.withAlpha(t.accent, 30) else tk.withAlpha(t.surface_inset, 140),
+                .border = if (on) t.accent else t.line_grid_bar,
+                .border_w = if (on) 2 else 1,
+            });
+            k.leaf(.{
+                .w = .grow,
+                .h = .fixed,
+                .hv = bar_h,
+                .custom = drawPackChrome,
+                .custom_ctx = k.keep(PackChromeCtx, .{
+                    .sw = pk.swatch,
+                    .radius = pk.style.radius orelse 2,
+                    .screws = pk.style.screws orelse false,
+                    .brackets = pk.style.brackets orelse false,
+                    .pill = pk.style.button == .pill or pk.style.button == .gel,
+                }),
+            });
+            k.box(.{ .w = .grow, .clip = true });
+            k.text(pk.label, .{ .face = .micro, .color = if (on) t.text_primary else t.text_secondary });
+            k.end();
+            if (!compact) {
+                k.box(.{ .w = .grow, .clip = true });
+                k.text(pk.category.label(), .{ .face = .micro, .color = t.text_dim });
+                k.end();
+            }
+            k.end();
+        }
+        k.end();
+    }
+    k.end();
+}
+
+fn looksFilterRow(v: *View) void {
+    const k = &v.lk;
+    const st = &v.ll;
+    const cats = [_]Category{ .all, .studio, .retro, .hardware, .light, .cyber, .atmospheric, .minimal };
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 5, .cross = .center });
+    for (cats) |cat| {
+        chip(v, "ll.cat", @intFromEnum(cat), .cat, @intFromEnum(cat), cat.label(), st.cat == cat, 0);
+    }
+    k.leaf(.{ .w = .grow });
+    const cust_lab = if (v.plook.style.isEmpty()) "Customize \u{2192}" else "Customize \u{2022} \u{2192}";
+    chip(v, "ll.go_customize", null, .tab, @intFromEnum(Tab.customize), cust_lab, !v.plook.style.isEmpty(), 0);
+    k.end();
+}
+
 fn looksPart(v: *View, inner: f32, card_w: f32, max_rows: usize) void {
     const k = &v.lk;
     const t = &v.tok;
     const st = &v.ll;
-    const gap: f32 = 8;
+    const gap: f32 = 5;
     const cols: usize = @max(1, @as(usize, @intFromFloat((inner + gap) / (card_w + gap))));
     if (st.tab == .looks) st.cols = @intCast(cols);
     const cl = sm.currentLook(v);
-    const sw_h = card_w * 0.6;
-    var i: usize = 0;
+    const sw_h = card_w * 0.42;
+    // Collect filtered theme indices (all themes when st.cat == .all or in sheet/map mode)
+    var idx_buf: [sm.themes.len]usize = undefined;
+    var n_vis: usize = 0;
+    const use_filter = st.variant == .tabs and st.tab == .looks and st.cat != .all;
+    for (sm.themes, 0..) |th, ti| {
+        if (!use_filter or categoryOf(th.id) == st.cat) {
+            idx_buf[n_vis] = ti;
+            n_vis += 1;
+        }
+    }
+    var vi: usize = 0;
     var rows: usize = 0;
     k.box(.{ .w = .grow, .dir = .column, .gap = gap });
-    while (i < sm.themes.len and rows < max_rows) : (rows += 1) {
+    while (vi < n_vis and rows < max_rows) : (rows += 1) {
         k.box(.{ .w = .grow, .gap = gap });
         var c: usize = 0;
-        while (c < cols and i < sm.themes.len) : ({
+        while (c < cols and vi < n_vis) : ({
             c += 1;
-            i += 1;
+            vi += 1;
         }) {
+            const i = idx_buf[vi];
             const on = cl != null and cl.? == i;
             const cursor = st.tab == .looks and st.cursor != null and st.cursor.? == i;
-            k.box(.{ .id = "ll.look", .idx = @intCast(i), .tag = .{ .ll = code(.look, @intCast(i)) }, .role = "button", .name = sm.themes[i].label, .states = k.fmt(",\"checked\":{},\"look\":\"{s}\"", .{ on, sm.themes[i].id }), .actions = "[\"click\"]", .dir = .column, .gap = 3, .w = .fixed, .wv = card_w, .pad = .all(3), .radius = 5, .bg = if (on) tk.withAlpha(t.accent, 28) else null, .border = cardBorder(v, on, cursor), .border_w = 2 });
+            k.box(.{ .id = "ll.look", .idx = @intCast(i), .tag = .{ .ll = code(.look, @intCast(i)) }, .role = "button", .name = sm.themes[i].label, .states = k.fmt(",\"checked\":{},\"look\":\"{s}\"", .{ on, sm.themes[i].id }), .actions = "[\"click\"]", .dir = .column, .gap = 2, .w = .fixed, .wv = card_w, .pad = .all(3), .radius = 4, .bg = if (on) tk.withAlpha(t.accent, 28) else null, .border = cardBorder(v, on, cursor), .border_w = 2 });
             k.leaf(.{ .w = .grow, .h = .fixed, .hv = sw_h, .custom = drawSwatch, .custom_ctx = k.keep(SwatchCtx, .{ .s = swatches[i] }) });
             k.box(.{ .w = .grow, .clip = true });
             k.text(sm.themes[i].label, .{ .face = .micro, .color = if (on) t.text_primary else t.text_secondary });
@@ -967,7 +1520,7 @@ fn coloursPart(v: *View, inner: f32) void {
     k.end();
     if (v.plook.draft != null) return ownEditor(v, inner);
     k.box(.{ .w = .grow, .dir = .column, .gap = 3 });
-    colourTiles(v, "ll.pal", .pal, cur, inner, 78, 14, true);
+    colourTiles(v, "ll.pal", .pal, cur, inner, 74, 11, true);
     k.end();
 }
 
@@ -1210,11 +1763,298 @@ fn panelsPart(v: *View, inner: f32, map_h: f32) void {
     k.end();
 }
 
-fn tabsRow(v: *View) void {
+// ------------------------------------------------------------------ D204 Zen + Blender Customize Studio
+
+const ZenPadCtx = struct { hue: f32, lit: f32, border: tk.Rgba, ring: tk.Rgba };
+
+fn drawZenPad(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const ZenPadCtx = @ptrCast(@alignCast(ctx));
+    const cols: usize = 36;
+    const rows: usize = 12;
+    const cw = r.w / @as(f32, @floatFromInt(cols));
+    const ch = r.h / @as(f32, @floatFromInt(rows));
+    const ic = r.intersect(clip);
+    for (0..rows) |ry| {
+        const l = 0.82 - (@as(f32, @floatFromInt(ry)) + 0.5) / @as(f32, @floatFromInt(rows)) * 0.64;
+        for (0..cols) |rx| {
+            const h = (@as(f32, @floatFromInt(rx)) + 0.5) / @as(f32, @floatFromInt(cols)) * 360.0;
+            const col = theme.colorAt(h, 0.78, l);
+            e.rect(.{ .x = r.x + @as(f32, @floatFromInt(rx)) * cw, .y = r.y + @as(f32, @floatFromInt(ry)) * ch, .w = cw + 0.6, .h = ch + 0.6 }, col, 0, ic);
+        }
+    }
+    // Crisp 1pt border
+    e.rect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, c.border, 0, clip);
+    e.rect(.{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, c.border, 0, clip);
+    e.rect(.{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, c.border, 0, clip);
+    e.rect(.{ .x = r.x + r.w - 1, .y = r.y, .w = 1, .h = r.h }, c.border, 0, clip);
+    // Live crosshair ring at (hue, lit)
+    const u = std.math.clamp(c.hue / 360.0, 0, 1);
+    const vy = std.math.clamp((0.82 - c.lit) / 0.64, 0, 1);
+    const cx = r.x + u * r.w;
+    const cy = r.y + vy * r.h;
+    e.rect(.{ .x = cx - 6, .y = cy - 6, .w = 12, .h = 12 }, tk.rgba(0, 0, 0, 190), 6, clip);
+    e.rect(.{ .x = cx - 5, .y = cy - 5, .w = 10, .h = 10 }, c.ring, 5, clip);
+    e.rect(.{ .x = cx - 3, .y = cy - 3, .w = 6, .h = 6 }, theme.colorAt(c.hue, 0.78, c.lit), 3, clip);
+}
+
+const SliderCtx = struct { frac: f32, def_frac: f32, well: tk.Rgba, fill: tk.Rgba, border: tk.Rgba, knob: tk.Rgba };
+
+fn drawSlider(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
+    const c: *const SliderCtx = @ptrCast(@alignCast(ctx));
+    const t_h: f32 = 8;
+    const ty = r.y + @round((r.h - t_h) / 2);
+    e.rect(.{ .x = r.x, .y = ty, .w = r.w, .h = t_h }, c.well, 3, clip);
+    const f = std.math.clamp(c.frac, 0, 1);
+    const df = std.math.clamp(c.def_frac, 0, 1);
+    const x0 = r.x + @min(f, df) * r.w;
+    const x1 = r.x + @max(f, df) * r.w;
+    if (x1 - x0 > 1) e.rect(.{ .x = x0, .y = ty, .w = x1 - x0, .h = t_h }, c.fill, 2, clip);
+    // Center/default notch tick
+    e.rect(.{ .x = r.x + df * r.w - 0.5, .y = ty - 2, .w = 1, .h = t_h + 4 }, c.border, 0, clip);
+    // Thumb pill
+    const kx = std.math.clamp(r.x + f * r.w - 4, r.x, r.x + r.w - 8);
+    e.rect(.{ .x = kx, .y = r.y + 2, .w = 8, .h = r.h - 4 }, c.knob, 3, clip);
+}
+
+fn zenSliderRow(v: *View, idx: u8, label: []const u8, frac: f32, def_frac: f32, val_txt: []const u8) void {
     const k = &v.lk;
-    const labels = [_][]const u8{ "Layouts", "Looks", "Panels" };
-    for (labels, 0..) |l, i| chip(v, "ll.tab", @intCast(i), .tab, @intCast(i), l, @intFromEnum(v.ll.tab) == i, 84);
-    _ = k;
+    const t = &v.tok;
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 20, .gap = 6, .cross = .center });
+    k.box(.{ .w = .fixed, .wv = 82, .cross = .center });
+    k.text(label, .{ .face = .micro, .color = t.text_secondary });
+    k.end();
+    k.leaf(.{
+        .id = "ll.zen_slider",
+        .idx = idx,
+        .tag = .{ .ll = code(.zen_slider, idx) },
+        .role = "slider",
+        .name = label,
+        .actions = "[\"click\",\"drag\"]",
+        .w = .grow,
+        .h = .fixed,
+        .hv = 18,
+        .custom = drawSlider,
+        .custom_ctx = k.keep(SliderCtx, .{ .frac = frac, .def_frac = def_frac, .well = t.surface_inset, .fill = t.accent, .border = t.line_grid_bar, .knob = t.text_primary }),
+    });
+    k.box(.{ .w = .fixed, .wv = 46, .main = .end, .cross = .center });
+    k.text(val_txt, .{ .face = .micro, .color = t.text_primary });
+    k.end();
+    k.end();
+}
+
+fn styleRow(v: *View, label: []const u8) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    k.box(.{ .w = .grow, .h = .fit, .gap = 4, .cross = .center });
+    k.box(.{ .w = .fixed, .wv = 66, .h = .fixed, .hv = 20, .cross = .center });
+    k.text(label, .{ .face = .micro, .color = t.text_secondary });
+    k.end();
+}
+
+fn customizePart(v: *View, inner: f32) void {
+    const k = &v.lk;
+    const t = &v.tok;
+    const st = &v.ll;
+    const o = v.plook.style;
+    const left_w: f32 = @floor((inner - 18) * 0.46);
+    const right_w: f32 = inner - left_w - 18;
+
+    k.box(.{ .id = "ll.customize", .role = "group", .name = "Style Studio", .w = .grow, .gap = 18 });
+
+    // ---- LEFT COLUMN: Zen Browser Color & Atmosphere Lab ----
+    k.box(.{ .w = .fixed, .wv = left_w, .dir = .column, .gap = 7 });
+    heading(k, t, "Color & Atmosphere", "drag the pad or double-click any slider to reset");
+
+    // Target selector (Ambient Tint vs Accent vs Clear)
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 22, .gap = 5, .cross = .center });
+    chip(v, "ll.zen_target", 0, .zen_target, 0, "Ambient Tint", st.zen_target == 0, 0);
+    chip(v, "ll.zen_target", 1, .zen_target, 1, "Accent", st.zen_target == 1, 0);
+    k.leaf(.{ .w = .grow });
+    if ((st.zen_target == 0 and o.tint_color != 0 and o.tint_strength > 0.005) or (st.zen_target == 1 and o.accent_color != 0)) {
+        chip(v, "ll.zen_clear", null, .zen_target, 2, "Clear", false, 0);
+    }
+    k.end();
+
+    // Interactive 2D Zen Color Pad
+    k.leaf(.{
+        .id = "ll.zen_pad",
+        .tag = .{ .ll = code(.zen_pad, 0) },
+        .role = "slider",
+        .name = "Color pad",
+        .actions = "[\"click\",\"drag\"]",
+        .w = .grow,
+        .h = .fixed,
+        .hv = 112,
+        .custom = drawZenPad,
+        .custom_ctx = k.keep(ZenPadCtx, .{ .hue = st.zen_hue, .lit = st.zen_lit, .border = t.line_grid_bar, .ring = tk.rgba(255, 255, 255, 240) }),
+    });
+
+    // 12 Curated Zen Mood Dots
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 20, .gap = 5, .cross = .center });
+    const dot_w = @floor((left_w - 5 * (zen_dots.len - 1)) / zen_dots.len);
+    for (zen_dots, 0..) |d, di| {
+        const dc = theme.colorAt(d.h, d.s, d.l);
+        k.leaf(.{
+            .id = "ll.zen_dot",
+            .idx = @intCast(di),
+            .tag = .{ .ll = code(.zen_dot, @intCast(di)) },
+            .role = "button",
+            .name = d.label,
+            .actions = "[\"click\"]",
+            .w = .fixed,
+            .wv = dot_w,
+            .h = .fixed,
+            .hv = 16,
+            .custom = drawFill,
+            .custom_ctx = k.keep(Fill, .{ .color = dc, .radius = 8 }),
+        });
+    }
+    k.end();
+
+    // 7 Live Transform & Atmosphere Sliders (drag, or double-click to reset)
+    const glow_v = o.glow orelse t.look.glow;
+    const rad_v = o.radius orelse t.radius_sm;
+    zenSliderRow(v, 0, "Ambient Tint", o.tint_strength / 0.45, 0.0, k.fmt("{d:.0}%", .{o.tint_strength * 100.0}));
+    zenSliderRow(v, 1, "Hue Shift", (o.hue + 180.0) / 360.0, 0.5, k.fmt("{d:.0}\u{00b0}", .{o.hue}));
+    zenSliderRow(v, 2, "Saturation", o.saturation / 2.0, 0.5, k.fmt("{d:.0}%", .{o.saturation * 100.0}));
+    zenSliderRow(v, 3, "Lightness", (o.lightness + 0.35) / 0.70, 0.5, k.fmt("{d:.0}%", .{o.lightness * 100.0}));
+    zenSliderRow(v, 4, "Contrast", (o.contrast - 0.60) / 1.00, 0.4, k.fmt("{d:.0}%", .{o.contrast * 100.0}));
+    zenSliderRow(v, 5, "Glow", glow_v / 1.50, 0.0, k.fmt("{d:.0}%", .{glow_v * 100.0}));
+    zenSliderRow(v, 6, "Corner Radius", rad_v / 12.0, 2.0 / 12.0, k.fmt("{d:.0} pt", .{rad_v}));
+
+    // Live contrast guard & save/reset actions
+    const cr = theme.contrast(t.text_primary, theme.textGrounds(t)[1]);
+    k.box(.{ .w = .grow, .h = .fixed, .hv = 24, .gap = 6, .cross = .center });
+    k.text(k.fmt("Contrast {d:.1}:1 \u{2713}", .{cr}), .{ .face = .micro, .color = if (cr >= 4.5) t.state_play else t.state_warn });
+    k.leaf(.{ .w = .grow });
+    chip(v, "ll.style_save_pal", null, .style_save_pal, 0, "Save palette", false, 0);
+    if (!o.isEmpty()) chip(v, "ll.style_reset", null, .style_reset, 0, "Reset style", false, 0);
+    k.end();
+
+    k.end(); // end left column
+
+    // ---- RIGHT COLUMN: Blender Preferences Widget & Chrome Studio ----
+    k.box(.{ .w = .fixed, .wv = right_w, .dir = .column, .gap = 6 });
+    heading(k, t, "Widgets & Chrome", "override button types, corners, frames, knobs and readouts live");
+
+    // 1. Button Styles (two tidy rows: Theme + 7 distinct button chrome types!)
+    styleRow(v, "Buttons");
+    k.box(.{ .w = .grow, .dir = .column, .gap = 4 });
+    k.box(.{ .w = .grow, .gap = 4 });
+    chip(v, "ll.style_btn", 0, .style_btn, 0, "Theme", o.button == null, 0);
+    chip(v, "ll.style_btn", 1, .style_btn, 1, "Flat", o.button == .flat, 0);
+    chip(v, "ll.style_btn", 2, .style_btn, 2, "Tinted", o.button == .tinted, 0);
+    chip(v, "ll.style_btn", 3, .style_btn, 3, "Outline", o.button == .outline, 0);
+    k.end();
+    k.box(.{ .w = .grow, .gap = 4 });
+    chip(v, "ll.style_btn", 4, .style_btn, 4, "3D Bevel", o.button == .bevel, 0);
+    chip(v, "ll.style_btn", 5, .style_btn, 5, "Pill", o.button == .pill, 0);
+    chip(v, "ll.style_btn", 6, .style_btn, 6, "Chamfer", o.button == .chamfer, 0);
+    chip(v, "ll.style_btn", 7, .style_btn, 7, "Gel", o.button == .gel, 0);
+    k.end();
+    k.end();
+    k.end();
+
+    // 2. Corners
+    styleRow(v, "Corners");
+    chip(v, "ll.style_corner", 0, .style_corner, 0, "Theme", o.corner == null, 0);
+    chip(v, "ll.style_corner", 1, .style_corner, 1, "Square", o.corner == .square, 0);
+    chip(v, "ll.style_corner", 2, .style_corner, 2, "Round", o.corner == .round, 0);
+    chip(v, "ll.style_corner", 3, .style_corner, 3, "Chamfer", o.corner == .chamfer, 0);
+    k.end();
+
+    // 3. Frames + Hardware details
+    styleRow(v, "Frames");
+    chip(v, "ll.style_frame", 0, .style_frame, 0, "Theme", o.frame == null, 0);
+    chip(v, "ll.style_frame", 1, .style_frame, 1, "None", o.frame == .none, 0);
+    chip(v, "ll.style_frame", 2, .style_frame, 2, "Line", o.frame == .line, 0);
+    chip(v, "ll.style_frame", 3, .style_frame, 3, "Rim", o.frame == .rim, 0);
+    const br_on = o.brackets orelse (t.look.shape[@intFromEnum(lk.Class.device)].brackets > 0);
+    const sc_on = o.screws orelse t.look.shape[@intFromEnum(lk.Class.device)].screws;
+    chip(v, "ll.style_brackets", null, .style_brackets, 0, "Brackets", br_on, 0);
+    chip(v, "ll.style_screws", null, .style_screws, 0, "Screws", sc_on, 0);
+    k.end();
+
+    // 4. Knobs
+    styleRow(v, "Knobs");
+    k.box(.{ .w = .grow, .dir = .column, .gap = 4 });
+    k.box(.{ .w = .grow, .gap = 4 });
+    chip(v, "ll.style_knob", 0, .style_knob, 0, "Theme", o.knob == null, 0);
+    chip(v, "ll.style_knob", 1, .style_knob, 1, "Ring", o.knob == .ring, 0);
+    chip(v, "ll.style_knob", 2, .style_knob, 2, "Dial", o.knob == .dial, 0);
+    chip(v, "ll.style_knob", 3, .style_knob, 3, "Wedge", o.knob == .wedge, 0);
+    k.end();
+    k.box(.{ .w = .grow, .gap = 4 });
+    chip(v, "ll.style_knob", 4, .style_knob, 4, "Disc", o.knob == .disc, 0);
+    chip(v, "ll.style_knob", 5, .style_knob, 5, "Field", o.knob == .field, 0);
+    chip(v, "ll.style_knob", 6, .style_knob, 6, "Slider", o.knob == .slider, 0);
+    k.end();
+    k.end();
+    k.end();
+
+    // 5. Param Bars & Meters
+    styleRow(v, "Bars");
+    chip(v, "ll.style_bar", 0, .style_bar, 0, "Theme", o.bar == null, 0);
+    chip(v, "ll.style_bar", 1, .style_bar, 1, "Fill", o.bar == .fill, 0);
+    chip(v, "ll.style_bar", 2, .style_bar, 2, "LED", o.bar == .outline, 0);
+    chip(v, "ll.style_bar", 3, .style_bar, 3, "Rule", o.bar == .rule, 0);
+    k.leaf(.{ .w = .fixed, .wv = 8 });
+    chip(v, "ll.style_meter", 1, .style_meter, 1, "Bar Mtr", o.meter == .bar, 0);
+    chip(v, "ll.style_meter", 2, .style_meter, 2, "LED Mtr", o.meter == .led, 0);
+    k.end();
+
+    // 6. Header Tabs
+    styleRow(v, "Headers");
+    chip(v, "ll.style_tab", 0, .style_tab, 0, "Theme", o.tab == null, 0);
+    chip(v, "ll.style_tab", 1, .style_tab, 1, "Notch", o.tab == .notch, 0);
+    chip(v, "ll.style_tab", 2, .style_tab, 2, "Inset", o.tab == .inset, 0);
+    chip(v, "ll.style_tab", 3, .style_tab, 3, "Pill", o.tab == .pill, 0);
+    chip(v, "ll.style_tab", 4, .style_tab, 4, "Text", o.tab == .text, 0);
+    chip(v, "ll.style_tab", 5, .style_tab, 5, "Tag", o.tab == .tag, 0);
+    k.end();
+
+    // 7. Handles
+    styleRow(v, "Handles");
+    chip(v, "ll.style_handle", 0, .style_handle, 0, "Theme", o.handle == null, 0);
+    chip(v, "ll.style_handle", 1, .style_handle, 1, "Disc", o.handle == .disc, 0);
+    chip(v, "ll.style_handle", 2, .style_handle, 2, "Ring", o.handle == .ring, 0);
+    chip(v, "ll.style_handle", 3, .style_handle, 3, "Square", o.handle == .square, 0);
+    chip(v, "ll.style_handle", 4, .style_handle, 4, "Diamond", o.handle == .diamond, 0);
+    k.end();
+
+    // 8. Visualizers
+    styleRow(v, "Visuals");
+    chip(v, "ll.style_viz", 0, .style_viz, 0, "Theme", o.viz == null, 0);
+    chip(v, "ll.style_viz", 1, .style_viz, 1, "Line", o.viz == .line, 0);
+    chip(v, "ll.style_viz", 2, .style_viz, 2, "Terrain", o.viz == .terrain, 0);
+    chip(v, "ll.style_viz", 3, .style_viz, 3, "Cells", o.viz == .cells, 0);
+    chip(v, "ll.style_viz", 4, .style_viz, 4, "Dots", o.viz == .dots, 0);
+    const mono_on = o.monochrome orelse t.look.viz.monochrome;
+    chip(v, "ll.style_mono", null, .style_mono, 0, "Mono", mono_on, 0);
+    k.end();
+
+    // 9. Typography & Case
+    styleRow(v, "Type");
+    chip(v, "ll.style_num", 0, .style_num, 0, "Theme", o.numerals == null, 0);
+    chip(v, "ll.style_num", 1, .style_num, 1, "Font", o.numerals == .font, 0);
+    chip(v, "ll.style_num", 2, .style_num, 2, "7-Seg", o.numerals == .seg7, 0);
+    chip(v, "ll.style_num", 3, .style_num, 3, "Dots", o.numerals == .dots, 0);
+    k.leaf(.{ .w = .fixed, .wv = 6 });
+    chip(v, "ll.style_case", 1, .style_case, 1, "Mixed", o.label_case == .asis, 0);
+    chip(v, "ll.style_case", 2, .style_case, 2, "UPPER", o.label_case == .upper, 0);
+    k.end();
+
+    // 10. Global feel controls (Glass & Right-click menu) right in Customize too
+    feelRow(v);
+
+    k.end(); // end right column
+    k.end(); // end ll.customize
+}
+
+fn tabsRow(v: *View) void {
+    const cust_label = if (v.plook.style.isEmpty()) "Customize" else "Customize \u{2022}";
+    const labels = [_][]const u8{ "Layouts", "Looks", "Panels", cust_label };
+    for (labels, 0..) |l, i| chip(v, "ll.tab", @intCast(i), .tab, @intCast(i), l, @intFromEnum(v.ll.tab) == i, if (i == 3) 94 else 82);
 }
 
 fn footer(v: *View) void {
@@ -1243,7 +2083,7 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
     const t = &v.tok;
     const k = &v.lk;
     const full = Rect{ .w = L.w, .h = L.h };
-    const dw = std.math.clamp(L.w - 40, 520, 940);
+    const dw = std.math.clamp(L.w - 40, 520, 980);
     const inner = dw - 36;
     const avail_h = L.h - 56 - 26;
     _ = k.begin(full, full);
@@ -1282,14 +2122,21 @@ pub fn emit(v: *View, e: *draw.Emitter, L: Layout) void {
                     layoutsPart(v, inner, 150, false);
                 },
                 .looks => {
-                    heading(k, t, "Pick a look", "point at one to see it, click to keep it");
-                    looksPart(v, inner, if (L.h < 760) 78 else 94, 99);
+                    stylePacksPart(v, inner, L.h < 760);
+                    k.box(.{ .w = .grow, .dir = .column, .gap = 4 });
+                    heading(k, t, "Pick a look", k.fmt("{d} themes \u{00b7} point to preview, click to keep, or Customize for Zen color & widgets", .{sm.themes.len}));
+                    looksFilterRow(v);
+                    looksPart(v, inner, if (L.h < 760) 72 else 80, 99);
+                    k.end();
                     coloursPart(v, inner);
                     feelRow(v);
                 },
                 .panels => {
                     heading(k, t, "Set up each panel", "");
                     panelsPart(v, inner, @min(400, avail_h - 120));
+                },
+                .customize => {
+                    customizePart(v, inner);
                 },
             },
             .sheet => {
@@ -1336,7 +2183,7 @@ fn labHere(v: *const View) bool {
 
 pub const pal_title = "Layout & Look…";
 pub const pal_detail = "pick a layout, a look and set up each panel  \u{2318}\u{2325}\u{21e7}W";
-pub const pal_aka = "customize customise appearance theme themes looks layouts workspace workspaces panels glass skin style settings";
+pub const pal_aka = "customize customise appearance theme themes looks layouts workspace workspaces panels glass skin style settings pack packs win95 aqua vista dos amiga beos mpc elektron 808 909 eurorack ssl techno dub swiss vapor";
 
 // ------------------------------------------------------------------ MCP
 

@@ -162,6 +162,8 @@ const ModJ = struct {
 const LaneJ = struct { id: core.Id, clip: core.Id = P.none, on: bool = true, shape: ShapeJ = .{}, host: core.Id = P.none, slot: u8 = 0 };
 /// D192 placed tool blocks (version 11; `core.Block` with only the used curve points).
 const BlockJ = struct { id: core.Id, lane: core.Id, start: core.Tick, length: core.Tick, loop: core.Tick = 0, offset: core.Tick = 0, on: bool = true, own: bool = false, shape: ShapeJ = .{} };
+/// D201 Effect Layer timeline region (absent in older files).
+const FxClipJ = struct { id: core.Id, name: []const u8 = "FX", color: u32 = 0, start: core.Tick = 0, length: core.Tick = 4 * core.time.ticks_per_quarter, fade_in: core.Tick = 0, fade_out: core.Tick = 0, fade_shape: P.FadeShape = .linear, mix: f32 = 1.0, tail: P.fx_layer.TailMode = .insert_mix, mute: bool = false, link: core.Id = P.none };
 const TrackJ = struct {
     id: core.Id,
     name: []const u8 = "",
@@ -179,6 +181,10 @@ const TrackJ = struct {
     lanes: []const LaneJ = &.{},
     // D192 (absent in older files: none, every lane loops as before)
     blocks: []const BlockJ = &.{},
+    // D201 Effect Layer (absent in older files)
+    fx_layer: P.fx_layer.Config = .{},
+    fx_tags: u32 = 0,
+    fx_clips: []const FxClipJ = &.{},
     auto_lanes: []const P.AutoLane = &.{},
     auto_points: []const P.AutoPoint = &.{},
     modulators: []const ModJ = &.{},
@@ -206,6 +212,8 @@ const TrackJ = struct {
     pads: []const PadJ = &.{},
     // freeze (docs/export.md; absent in older files: not frozen)
     freeze: P.render_cmd.Freeze = .{},
+    // D200 cross-version audio proxy stem (absent in older files: none)
+    compat_proxy: P.render_cmd.Freeze = .{},
     // v8 (Tune graph notes)
     tune_notes: []const P.TuneNote = &.{},
     // Live's crossfader assign (absent in older files: none)
@@ -400,6 +408,10 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const bj = try a.alloc(BlockJ, t.blocks.items.len);
             for (t.blocks.items, bj) |*b, *ob| ob.* = .{ .id = b.id, .lane = b.lane, .start = b.start, .length = b.length, .loop = b.loop, .offset = b.offset, .on = b.on, .own = b.own, .shape = try ShapeJ.of(a, &b.shape) };
             break :bs_ bj;
+        }, .fx_layer = t.fx_layer, .fx_tags = t.fx_tags, .fx_clips = fcs_: {
+            const fj = try a.alloc(FxClipJ, t.fx_clips.items.len);
+            for (t.fx_clips.items, fj) |*fc, *ofc| ofc.* = .{ .id = fc.id, .name = fc.name.slice(), .color = fc.color, .start = fc.start, .length = fc.length, .fade_in = fc.fade_in, .fade_out = fc.fade_out, .fade_shape = fc.fade_shape, .mix = fc.mix, .tail = fc.tail, .mute = fc.mute, .link = fc.link };
+            break :fcs_ fj;
         }, .auto_lanes = t.auto_lanes.items, .auto_points = t.auto_points.items, .modulators = ms_: {
             const mj = try a.alloc(ModJ, t.modulators.items.len);
             for (t.modulators.items, mj) |*m, *om| om.* = .{ .id = m.id, .kind = m.kind, .name = m.name.slice(), .on = m.on, .shape = try ShapeJ.of(a, &m.shape), .value = m.value, .smooth_ms = m.smooth_ms, .source = m.source };
@@ -426,7 +438,7 @@ pub fn toJson(gpa: std.mem.Allocator, p: *const core.Project) ![]u8 {
             const pj = try a.alloc(PadJ, t.pads.items.len);
             for (t.pads.items, pj) |*x, *ox| ox.* = .{ .id = x.id, .device = x.device, .index = x.index, .note = x.note, .name = x.name.slice(), .choke = x.choke, .mute = x.mute, .solo = x.solo, .p = &x.p };
             break :pads_ pj;
-        }, .freeze = t.freeze, .tune_notes = t.tune_notes.items, .xfade = t.xfade, .monitor = t.monitor };
+        }, .freeze = t.freeze, .compat_proxy = t.compat_proxy, .tune_notes = t.tune_notes.items, .xfade = t.xfade, .monitor = t.monitor };
     }
     const ss = try a.alloc(SourceJ, p.sources.items.len);
     for (p.sources.items, ss) |*x, *o| o.* = .{ .id = x.id, .kind = x.kind, .name = x.name.slice(), .media = x.media, .gain_db = x.gain_db, .fade_in = x.fade_in, .fade_out = x.fade_out, .fade_shape = x.fade_shape, .warp = x.warp };
@@ -507,6 +519,11 @@ pub fn fromJson(gpa: std.mem.Allocator, text: []const u8) !core.Project {
         for (t.playlists) |x| tp.playlists.appendAssumeCapacity(.{ .id = x.id, .name = core.Name.from(x.name), .rating = @min(x.rating, 5) });
         tp.show_lanes = t.show_lanes;
         tp.freeze = t.freeze;
+        tp.compat_proxy = t.compat_proxy;
+        tp.fx_layer = t.fx_layer;
+        tp.fx_tags = t.fx_tags;
+        try tp.fx_clips.ensureTotalCapacity(gpa, t.fx_clips.len);
+        for (t.fx_clips) |fc| tp.fx_clips.appendAssumeCapacity(.{ .id = fc.id, .name = core.Name.from(fc.name), .color = fc.color, .start = fc.start, .length = fc.length, .fade_in = fc.fade_in, .fade_out = fc.fade_out, .fade_shape = fc.fade_shape, .mix = fc.mix, .tail = fc.tail, .mute = fc.mute, .link = fc.link });
         try tp.gain_points.appendSlice(gpa, t.gain_points);
         try tp.transients.appendSlice(gpa, t.transients);
         try tp.zones.appendSlice(gpa, t.zones);
@@ -733,7 +750,7 @@ fn expectSameProject(a: *const core.Project, b: *const core.Project) !void {
             try testing.expectEqual(c.bypass, d.bypass);
             switch (c.kind) {
                 .eq => try testing.expectEqualDeep(c.eq, d.eq),
-                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
+                .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => {
                     try testing.expectEqualDeep(c.fx, d.fx);
                     try testing.expectEqual(c.sidechain, d.sidechain);
                 },
@@ -1433,4 +1450,34 @@ test "D198 a source and segment types survive the project file; plain curves are
     defer q.deinit(gpa);
     try expectSameShape(&p.tracks.items[0].lanes.items[0].shape, &q.tracks.items[0].lanes.items[0].shape);
     try testing.expectEqual(P.curves.Source.lfo, q.tracks.items[0].lanes.items[0].shape.src);
+}
+
+test "D200 compat: unknown entity kinds and compat_proxy round-trip losslessly in project.json" {
+    const gpa = testing.allocator;
+    var p: core.Project = .{};
+    defer p.deinit(gpa);
+    const tid = (try p.apply(gpa, .{ .add_track = .{ .name = core.Name.from("Lead") } })).created;
+    try p.media.append(gpa, .{ .id = 5, .path = core.Name.from("media/proxy.wav"), .sample_rate = 48_000, .channels = 2, .frames = 4800 });
+    _ = try p.apply(gpa, .{ .set_compat_proxy = .{ .track = tid, .proxy = .{ .media = 5, .start = 960 } } });
+    // Attach an unknown entity kind as an older build would after materializing a newer Loro dump
+    const c = try P.Compat.create(gpa);
+    try c.extra_ents.put(c.alloc(), try c.alloc().dupe(u8, "chord:99"), try c.alloc().dupe(u8, "{\"name\":\"Cmaj7\",\"root\":60}"));
+    p.compat = c;
+
+    const text = try toJson(gpa, &p);
+    defer gpa.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "\"extra_entities\"") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "\"chord:99\"") != null);
+
+    var q = try fromJson(gpa, text);
+    defer q.deinit(gpa);
+    try testing.expectEqual(@as(core.MediaId, 5), q.tracks.items[0].compat_proxy.media);
+    try testing.expectEqual(@as(core.Tick, 960), q.tracks.items[0].compat_proxy.start);
+    try testing.expect(q.compat != null);
+    try testing.expect(q.compat.?.extra_ents.contains("chord:99"));
+
+    // Second save keeps extra_entities intact
+    const text2 = try toJson(gpa, &q);
+    defer gpa.free(text2);
+    try testing.expect(std.mem.indexOf(u8, text2, "\"chord:99\"") != null);
 }

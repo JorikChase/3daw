@@ -57,6 +57,8 @@ pub const link_ctl = @import("link_ctl.zig");
 pub const devtools_ctl = @import("devtools_ctl.zig");
 /// D112 continual updates (Settings ▸ Updates; src/app/update.zig is the logic).
 pub const update_ctl = @import("update_ctl.zig");
+/// D199 seamless update handoff (`--resume <handoff.json>`).
+pub const handoff = @import("handoff.zig");
 pub const update = @import("update");
 /// D119 crash recovery: backup snapshots of unsaved work, the offer after a crash.
 pub const recovery = @import("recovery.zig");
@@ -85,6 +87,7 @@ test {
     _ = settings_ctl;
     _ = devtools_ctl;
     _ = update_ctl;
+    _ = handoff;
     _ = recovery;
 }
 
@@ -301,7 +304,7 @@ pub const App = struct {
         app.off_loader = .{ .ctl = &app.plugs, .offline = true };
         e.setPluginLoader(app.live_loader.loader());
         if (opt.plugins.scan) app.plugs.startScan();
-        update_ctl.init(app, st.update_auto, opt.test_run, opt.args);
+        update_ctl.init(app, st.update_auto, st.update_live, opt.settings_dir, opt.test_run, opt.args);
         if (opt.test_run) {
             test_hooks.enabled = true; // D119 crash tests (TDAW_TEST_CRASH)
             core.history.persist.hook = test_hooks.hit; // "snapshot": history records written, refs not yet
@@ -840,6 +843,48 @@ pub const App = struct {
     /// D119: a recovered project (recovery_ctl.restore) swapped in like an open.
     pub fn installRecovered(app: *App, p: core.Project, store: *io_mod.MediaStore, path: []const u8) !void {
         return app.install(p, store, path);
+    }
+
+    /// D199: restores unsaved edits + full R27 undo history from a seamless update handoff
+    /// checkpoint before the window opens (silent — no recovery modal).
+    pub fn applyHandoffProject(app: *App, cp: *const handoff.Checkpoint) void {
+        if (cp.recovery_dir.len > 0) {
+            recovery_ctl.restoreHandoff(app, cp.recovery_dir) catch |e| {
+                std.log.warn("handoff: recovery restore failed ({t}); opening saved folder", .{e});
+                if (cp.project_folder.len > 0 and hasProject(app.io, cp.project_folder)) {
+                    app.openProject(cp.project_folder) catch {};
+                }
+            };
+        } else if (cp.project_folder.len > 0 and !std.mem.eql(u8, cp.project_folder, app.folder) and hasProject(app.io, cp.project_folder)) {
+            app.openProject(cp.project_folder) catch |e| std.log.warn("handoff: open failed ({t})", .{e});
+        }
+    }
+
+    /// D199: restores transport, view scroll/zoom/selection, active workflow guide and
+    /// multiplayer connection after the window opens.
+    pub fn applyHandoffView(app: *App, cp: *const handoff.Checkpoint) void {
+        app.core.syncLoop();
+        if (cp.playhead > 0) app.engine.transport(.{ .locate = cp.playhead }) catch {};
+        if (app.win) |w| {
+            const v = &w.view;
+            if (cp.sel_track != 0 and app.project.trackIndex(cp.sel_track) != null) v.sel_track = cp.sel_track;
+            if (cp.sel_clip != 0) v.sel_clip = cp.sel_clip;
+            if (cp.sel_device != 0) v.sel_device = cp.sel_device;
+            if (std.math.isFinite(cp.ppq) and cp.ppq > 0) v.ppq = cp.ppq;
+            if (std.math.isFinite(cp.scroll_x) and cp.scroll_x >= 0) v.scroll_x = cp.scroll_x;
+            if (std.math.isFinite(cp.scroll_y) and cp.scroll_y >= 0) v.scroll_y = cp.scroll_y;
+            v.bottom = if (cp.bottom == @intFromEnum(ui.view.Bottom.piano)) .piano else .devices;
+            if (cp.guide_active) ui.view.guide_ui.start(v, cp.guide_idx, cp.guide_step);
+        }
+        if (cp.collab_host) {
+            var arena = std.heap.ArenaAllocator.init(app.gpa);
+            defer arena.deinit();
+            _ = app.sessionShare(arena.allocator()) catch |e| std.log.warn("handoff: collab re-share failed ({t})", .{e});
+        } else if (cp.collab_ticket.len > 0) {
+            app.startUiLong(.{ .session_join = .{ .ticket = cp.collab_ticket } }) catch |e| std.log.warn("handoff: collab re-join failed ({t})", .{e});
+        }
+        if (cp.playing) app.engine.transport(.play) catch {};
+        app.say("Updated to 3DAW {s} — resumed right where you left off", .{app_version});
     }
 
     /// `project_new`: an empty project in `path` (a `name.3daw` folder that holds no project
@@ -2166,7 +2211,13 @@ pub const App = struct {
             .station_live = .{ .ctx = &app.core, .available = appcore.Core.station_available, .read = appcore.Core.stationLive },
         });
         app.win.?.workspaces(wo.presets_dir, wo.prefs_dir);
+        app.win.?.setLiveResize(app, liveResizeCb);
         app.syncPanels();
+    }
+
+    fn liveResizeCb(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.uiStep();
     }
 
     /// Import a non-WAV audio file (MP3, AIFF, FLAC, M4A…): decode with AudioToolbox, write a WAV
@@ -2382,9 +2433,12 @@ pub const App = struct {
                     .new => .new_project, // D177 J2: the File menu
                     .save_copy => .save_copy,
                     .export_als => .export_als,
+                    .import_dawproject => .open_dawproject,
+                    .export_dawproject => .export_dawproject,
                 };
                 try app.pal.run(.action, @intFromEnum(act), if (app.win) |w| w.view.sel_track else null, null);
             },
+            .sonify_helix => |sh| try app.sonifyHelix(sh.scale),
             .specimen_file => |x| @import("inst_ctl.zig").specimenFile(app, x.device, x.op) catch |e| app.sayWarn("Specimen file: {t}", .{e}),
             .inst_preset => |x| {
                 var arena = std.heap.ArenaAllocator.init(app.gpa);
@@ -2652,8 +2706,12 @@ pub const App = struct {
 
     fn handleRequest(app: *App, r: ui.Request) !void {
         log.crumb("ui request {t}", .{r});
+        if (r == .window_snap) {
+            if (app.win) |w| w.snapWindow(r.window_snap);
+            return;
+        }
         if (r == .settings) switch (r.settings) {
-            .update_check, .update_install, .update_relaunch, .update_auto => {
+            .update_check, .update_install, .update_relaunch, .update_auto, .update_live => {
                 if (update_ctl.apply(app, r.settings)) settings_ctl.save(app);
                 return;
             },
@@ -2700,6 +2758,10 @@ pub const App = struct {
     pub fn importAt(app: *App, path: []const u8, track: ?core.Id, at: core.Tick) !void {
         if (std.ascii.endsWithIgnoreCase(path, ".als")) return app.startUiLong(.{ .open_als = .{ .path = path } });
         if (std.ascii.endsWithIgnoreCase(path, ".aaf")) return app.startUiLong(.{ .open_aaf = .{ .path = path } });
+        if (std.ascii.endsWithIgnoreCase(path, ".dawproject")) {
+            const n_tracks = try app.importDawproject(path);
+            return app.say("Imported {s}: {d} track(s) (DAWproject 1.0)", .{ std.fs.path.basename(path), n_tracks });
+        }
         if (isMidiPath(path)) { // M5 MIDI
             const r = try app.importMidi(path, track, at);
             return app.say("Imported {d} note(s) on {d} track(s)", .{ r.notes, @max(r.tracks, 1) });
@@ -2746,6 +2808,23 @@ pub const App = struct {
         if (app.project.findClip(clip)) |l| {
             const w = app.project.tracks.items[l.track].clips.items[l.clip].warp;
             if (w.mode != wm) _ = try app.applyCommand(.{ .set_clip_warp = .{ .clip = clip, .on = w.on, .mode = wm } });
+        }
+        // D179 Loop Tempo Detection: surface estimated BPM & bar count for imported loops (1.5..30 s)
+        if (app.media.get(id)) |buf| {
+            const sr = @max(m.sample_rate, 1.0);
+            const dur_s = @as(f64, @floatFromInt(buf.frames())) / sr;
+            if (dur_s >= 1.5 and dur_s <= 30.0 and buf.channels.len > 0) {
+                const right: ?[]const f32 = if (buf.channels.len > 1) buf.channels[1] else null;
+                if (dsp.tempo_detect.detect(app.gpa, buf.channels[0], right, sr)) |td| {
+                    if (td.confidence >= 0.45 and td.bpm >= 50.0 and td.bpm <= 220.0) {
+                        if (td.bars) |nb| {
+                            app.say("{s}: detected ~{d:.1} BPM ({d} bar{s})", .{ name.slice(), td.bpm, nb, if (nb == 1) "" else "s" });
+                        } else {
+                            app.say("{s}: detected ~{d:.1} BPM", .{ name.slice(), td.bpm });
+                        }
+                    }
+                } else |_| {}
+            }
         }
         return clip;
     }
@@ -2849,6 +2928,264 @@ pub const App = struct {
         for (r.lines.items, lines) |l, *o| o.* = try arena.dupe(u8, l);
         for (r.lines.items) |l| std.log.info(".aaf export {s}: {s}", .{ std.fs.path.basename(path), l });
         return .{ .tracks = c.tracks, .clips = c.clips, .media = c.media, .fades = c.fades, .clip_gain = c.clip_gain, .gain_envelopes = c.gain_envelopes, .markers = c.markers, .missing_media = c.missing_media, .lines = lines };
+    }
+
+    /// D181: write the project as an open `.dawproject` 1.0 ZIP archive at `path`.
+    pub fn exportDawproject(app: *App, path: []const u8, arena: std.mem.Allocator) !usize {
+        const dp = io_mod.dawproject;
+        const tpq: f64 = @floatFromInt(core.time.ticks_per_quarter);
+        const tracks = try arena.alloc(dp.Track, app.project.tracks.items.len);
+        for (app.project.tracks.items, tracks, 0..) |*tr, *out, ti| {
+            const tid = try std.fmt.allocPrint(arena, "t{d}", .{ti + 1});
+            const col = try std.fmt.allocPrint(arena, "#{x:0>6}", .{tr.color & 0xffffff});
+            const aclips = try arena.alloc(dp.AudioClip, tr.clips.items.len);
+            for (tr.clips.items, aclips) |c, *ac| {
+                const m = app.project.findMedia(c.media);
+                ac.* = .{
+                    .name = c.name.slice(),
+                    .time = @as(f64, @floatFromInt(c.start)) / tpq,
+                    .duration = @as(f64, @floatFromInt(c.length)) / tpq,
+                    .play_start = if (m) |mm| @as(f64, @floatFromInt(c.offset)) / @max(mm.sample_rate, 1.0) else 0,
+                    .fade_in = @as(f64, @floatFromInt(c.fade_in)) / tpq,
+                    .fade_out = @as(f64, @floatFromInt(c.fade_out)) / tpq,
+                    .file_ref = if (m) |mm| mm.path.slice() else "",
+                    .sample_rate = if (m) |mm| @intFromFloat(@round(@max(mm.sample_rate, 1.0))) else 48000,
+                    .channels = if (m) |mm| mm.channels else 2,
+                };
+            }
+            const mclips = try arena.alloc(dp.MidiClip, tr.midi_clips.items.len);
+            for (tr.midi_clips.items, mclips) |mc, *mo| {
+                const cid = if (mc.link != core.project.none) mc.link else mc.id;
+                var nlist: std.ArrayList(dp.MidiNote) = .empty;
+                for (tr.notes.items) |nt| {
+                    if (nt.clip != cid) continue;
+                    try nlist.append(arena, .{
+                        .time = @as(f64, @floatFromInt(nt.tick)) / tpq,
+                        .duration = @as(f64, @floatFromInt(nt.length)) / tpq,
+                        .key = nt.key,
+                        .vel = nt.velocity,
+                        .channel = 0,
+                    });
+                }
+                mo.* = .{
+                    .name = mc.name.slice(),
+                    .time = @as(f64, @floatFromInt(mc.start)) / tpq,
+                    .duration = @as(f64, @floatFromInt(mc.length)) / tpq,
+                    .notes = nlist.items,
+                };
+            }
+            var eq_bands: []dp.EqBand = &.{};
+            for (tr.devices.items) |*d| {
+                if (d.kind == .eq) {
+                    var list: std.ArrayList(dp.EqBand) = .empty;
+                    for (d.eq) |eb| {
+                        try list.append(arena, .{
+                            .enabled = eb.on,
+                            .band_type = switch (eb.kind) {
+                                .bell => .bell,
+                                .low_shelf => .low_shelf,
+                                .high_shelf => .high_shelf,
+                                .low_cut => .low_cut,
+                                .high_cut => .high_cut,
+                                .notch => .notch,
+                                .band_pass => .band_pass,
+                                .tilt_shelf, .flat_tilt => .bell,
+                            },
+                            .freq = eb.freq_hz,
+                            .gain = eb.gain_db,
+                            .q = eb.q,
+                        });
+                    }
+                    eq_bands = list.items;
+                    break;
+                }
+            }
+            const gain_lin: f32 = if (tr.gain_db <= -120) 0 else @floatCast(std.math.pow(f64, 10.0, @as(f64, tr.gain_db) / 20.0));
+            out.* = .{
+                .id = tid,
+                .name = tr.name.slice(),
+                .color = col,
+                .kind = if (tr.role == .main) .master else if (tr.kind == .midi) .notes else .audio,
+                .gain = gain_lin,
+                .pan = tr.pan,
+                .mute = tr.mute,
+                .solo = tr.solo,
+                .audio_clips = aclips,
+                .midi_clips = mclips,
+                .eq_bands = eq_bands,
+            };
+        }
+        const title = history_ctl.stem(app.folder);
+        const proj: dp.DawProject = .{
+            .title = if (title.len > 0) title else "3DAW Project",
+            .tempo_bpm = app.project.tempo_bpm,
+            .time_sig_num = app.project.beats_per_bar,
+            .time_sig_den = 4,
+            .tracks = tracks,
+        };
+        const bytes = try dp.writeZip(arena, &proj, proj.title);
+        try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = bytes });
+        std.log.info(".dawproject export {s}: {d} tracks ({d} bytes)", .{ std.fs.path.basename(path), tracks.len, bytes.len });
+        return tracks.len;
+    }
+
+    /// D181: import a `.dawproject` 1.0 ZIP archive into the current project (tempo, signature,
+    /// tracks with color/gain/pan/mute/solo, MIDI clips & notes, and EQ bands).
+    pub fn importDawproject(app: *App, path: []const u8) !usize {
+        const dp = io_mod.dawproject;
+        const raw = try Io.Dir.cwd().readFileAlloc(app.io, path, app.gpa, .limited(64 << 20));
+        defer app.gpa.free(raw);
+        var proj = try dp.readZip(app.gpa, raw);
+        defer proj.deinit();
+
+        if (proj.tempo_bpm >= 20.0 and proj.tempo_bpm <= 999.0) {
+            _ = app.applyCommand(.{ .set_tempo = .{ .bpm = proj.tempo_bpm } }) catch {};
+        }
+        if (proj.time_sig_num >= 1 and proj.time_sig_num <= 32) {
+            _ = app.applyCommand(.{ .set_signature = .{ .beats = @intCast(proj.time_sig_num) } }) catch {};
+        }
+
+        const tpq: f64 = @floatFromInt(core.time.ticks_per_quarter);
+        var imported: usize = 0;
+        for (proj.tracks) |tr| {
+            if (tr.kind == .master) continue;
+            const kind: core.project.TrackKind = if (tr.kind == .notes or (tr.midi_clips.len > 0 and tr.audio_clips.len == 0)) .midi else .audio;
+            const col = parseHexColor(tr.color) orelse 0x4c9bff;
+            const tid = (try app.applyCommand(.{
+                .add_track = .{
+                    .name = core.Name.from(if (tr.name.len > 0) tr.name else "Track"),
+                    .color = col,
+                    .kind = kind,
+                },
+            })).created;
+            imported += 1;
+
+            const gain_db: f32 = if (tr.gain <= 1e-6) -60.0 else std.math.clamp(@as(f32, @floatCast(20.0 * std.math.log10(@as(f64, tr.gain)))), -60.0, 12.0);
+            _ = app.applyCommand(.{ .set_track_gain = .{ .track = tid, .db = gain_db } }) catch {};
+            _ = app.applyCommand(.{ .set_track_pan = .{ .track = tid, .pan = std.math.clamp(tr.pan, -1.0, 1.0) } }) catch {};
+            if (tr.mute) _ = app.applyCommand(.{ .set_track_mute = .{ .track = tid, .on = true } }) catch {};
+            if (tr.solo) _ = app.applyCommand(.{ .set_track_solo = .{ .track = tid, .on = true } }) catch {};
+
+            for (tr.midi_clips) |mc| {
+                const start: core.Tick = @max(0, @as(core.Tick, @intFromFloat(@round(mc.time * tpq))));
+                const len: core.Tick = @max(core.time.ticks_per_quarter / 4, @as(core.Tick, @intFromFloat(@round(@max(mc.duration, 0.25) * tpq))));
+                const cid = (app.applyCommand(.{
+                    .add_midi_clip = .{
+                        .track = tid,
+                        .start = start,
+                        .length = len,
+                        .name = core.Name.from(if (mc.name.len > 0) mc.name else "MIDI"),
+                    },
+                }) catch continue).created;
+                for (mc.notes) |nt| {
+                    const nt_tick: core.Tick = @max(0, @as(core.Tick, @intFromFloat(@round(nt.time * tpq))));
+                    const nt_len: core.Tick = @max(1, @as(core.Tick, @intFromFloat(@round(@max(nt.duration, 1.0 / 64.0) * tpq))));
+                    _ = app.applyCommand(.{
+                        .add_note = .{
+                            .clip = cid,
+                            .tick = nt_tick,
+                            .length = nt_len,
+                            .key = @min(nt.key, 127),
+                            .velocity = std.math.clamp(nt.vel, 0.01, 1.0),
+                        },
+                    }) catch {};
+                }
+            }
+
+            if (tr.eq_bands.len > 0) {
+                if (app.applyCommand(.{ .add_device = .{ .track = tid, .kind = .eq } })) |res| {
+                    const eq_id = res.created;
+                    const max_b = @min(tr.eq_bands.len, core.project.eq_bands);
+                    for (tr.eq_bands[0..max_b], 0..) |eb, bi| {
+                        const ek: core.project.EqBandKind = switch (eb.band_type) {
+                            .bell => .bell,
+                            .low_shelf => .low_shelf,
+                            .high_shelf => .high_shelf,
+                            .low_cut => .low_cut,
+                            .high_cut => .high_cut,
+                            .notch => .notch,
+                            .band_pass => .band_pass,
+                        };
+                        _ = app.applyCommand(.{
+                            .set_eq_band = .{
+                                .device = eq_id,
+                                .band = @intCast(bi),
+                                .value = .{
+                                    .on = eb.enabled,
+                                    .kind = ek,
+                                    .freq_hz = std.math.clamp(@as(f32, @floatCast(eb.freq)), 20.0, 20_000.0),
+                                    .gain_db = std.math.clamp(@as(f32, @floatCast(eb.gain)), -24.0, 24.0),
+                                    .q = std.math.clamp(@as(f32, @floatCast(eb.q)), 0.1, 18.0),
+                                },
+                            },
+                        }) catch {};
+                    }
+                } else |_| {}
+            }
+        }
+        std.log.info(".dawproject import {s}: {d} track(s)", .{ std.fs.path.basename(path), imported });
+        return imported;
+    }
+
+    fn parseHexColor(s: []const u8) ?u32 {
+        const hex = if (s.len > 0 and s[0] == '#') s[1..] else s;
+        if (hex.len != 6) return null;
+        return std.fmt.parseInt(u32, hex, 16) catch null;
+    }
+
+    /// R39: sonify PDB 8EE9's 15-bp `5'-ATAAAAGGA[ATG]GGG-3'` duplex into a musical MIDI clip
+    /// on the currently selected (or newly created) MIDI track at the playhead.
+    pub fn sonifyHelix(app: *App, scale_idx: u8) !void {
+        const hu = ui.view.helix_ui;
+        var target_track: ?core.Id = null;
+        if (app.win) |w| if (w.view.sel_track) |sid| if (app.project.trackIndex(sid)) |ti| {
+            if (app.project.tracks.items[ti].kind == .midi) target_track = sid;
+        };
+        if (target_track == null) {
+            for (app.project.tracks.items) |*tr| {
+                if (tr.kind == .midi and tr.role == .normal) {
+                    target_track = tr.id;
+                    break;
+                }
+            }
+        }
+        const tid = target_track orelse (try app.applyCommand(.{
+            .add_track = .{ .name = core.Name.from("8EE9 ATG"), .color = 0x00f0d8, .kind = .midi },
+        })).created;
+
+        const tpq = core.time.ticks_per_quarter;
+        const start: core.Tick = @max(0, app.engine.snapshot().playhead);
+        const clip_len: core.Tick = 8 * tpq; // 2 bars (16 eighth-note steps)
+        const cid = (try app.applyCommand(.{
+            .add_midi_clip = .{
+                .track = tid,
+                .start = start,
+                .length = clip_len,
+                .name = core.Name.from("8EE9 5'-ATG-3'"),
+                .color = 0x00f0d8,
+            },
+        })).created;
+
+        var buf: [64]hu.CodonNote = undefined;
+        const n = hu.buildCodonNotes(scale_idx, &buf);
+        for (buf[0..n]) |nt| {
+            _ = app.applyCommand(.{
+                .add_note = .{
+                    .clip = cid,
+                    .tick = nt.tick,
+                    .length = nt.length,
+                    .key = nt.key,
+                    .velocity = nt.velocity,
+                },
+            }) catch {};
+        }
+        if (app.win) |w| {
+            w.view.sel_track = tid;
+            w.view.sel_clip = cid;
+            w.view.pr.clip = cid;
+        }
+        const sc_name = hu.scale_names[scale_idx % hu.scale_names.len];
+        app.say("Sonified PDB 8EE9 5'-ATG-3' ({d} notes, {s})", .{ n, sc_name });
     }
 
     /// Bounds (window points) of a UI-tree node from the last frame.

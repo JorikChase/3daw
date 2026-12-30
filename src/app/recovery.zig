@@ -297,6 +297,16 @@ pub fn readManifest(gpa: std.mem.Allocator, io: Io, dir: []const u8) !std.json.P
     return parsed;
 }
 
+/// D199: loads a specific recovery folder's manifest directly (for seamless `--resume` handoff).
+pub fn loadDir(gpa: std.mem.Allocator, io: Io, dir: []const u8) ?Found {
+    const parsed = readManifest(gpa, io, dir) catch return null;
+    const owned = gpa.dupe(u8, dir) catch {
+        parsed.deinit();
+        return null;
+    };
+    return .{ .dir = owned, .parsed = parsed, .lock_fd = -1 };
+}
+
 /// The newest snapshot of a session that did not quit cleanly (its lock is free), or null.
 /// Folders of such sessions with nothing to recover are deleted. `own` (this process's folder
 /// name) is skipped.

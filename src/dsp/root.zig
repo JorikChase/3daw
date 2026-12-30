@@ -22,6 +22,17 @@ pub const dyn = @import("dyn.zig");
 pub const delay = @import("delay.zig");
 pub const sat = @import("sat.zig");
 pub const xover = @import("xover.zig");
+// ---- Wave 3 SOTA Native FX, MIDI FX & Assist (R37 §3)
+pub const utility = @import("utility.zig");
+pub const modfx = @import("modfx.zig");
+pub const autofilter = @import("autofilter.zig");
+pub const deesser = @import("deesser.zig");
+pub const gate_trans = @import("gate_trans.zig");
+pub const lofi = @import("lofi.zig");
+pub const shimmer = @import("shimmer.zig");
+pub const midifx = @import("midifx.zig");
+pub const tempo_detect = @import("tempo_detect.zig");
+pub const loudness_assist = @import("loudness_assist.zig");
 // ---- Reverb
 pub const reverb = @import("reverb.zig");
 // ---- EQ v2
@@ -66,7 +77,18 @@ test {
     _ = delay;
     _ = sat;
     _ = xover;
+    _ = utility;
+    _ = modfx;
+    _ = autofilter;
+    _ = deesser;
+    _ = gate_trans;
+    _ = lofi;
+    _ = shimmer;
+    _ = midifx;
+    _ = tempo_detect;
+    _ = loudness_assist;
     _ = reverb;
     _ = analyzer;
     _ = @import("fx_bench.zig");
+    _ = @import("sonic_test.zig");
 }

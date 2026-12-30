@@ -41,11 +41,11 @@ pub const Field = struct { key: []const u8, val: Value };
 pub const Fields = std.ArrayList(Field);
 pub const Lookup = std.StringHashMapUnmanaged(Value);
 
-pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad, transient, locator, block };
+pub const Kind = enum { track, clip, device, lane, media, auto_lane, auto_point, modulator, route, warp_marker, blob, midi_clip, note, source, playlist, gain_point, scene, tune_note, zone, pad, transient, locator, block, fx_clip };
 const n_kinds = @typeInfo(Kind).@"enum".fields.len;
 
 pub const project_skip: []const []const u8 = &.{ "tracks", "media", "sources", "scenes", "locators", "next_id", "revision", "compat" };
-pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients", "blocks" };
+pub const track_skip: []const []const u8 = &.{ "id", "clips", "devices", "lanes", "auto_lanes", "auto_points", "modulators", "routes", "midi_clips", "notes", "warp_markers", "playlists", "gain_points", "tune_notes", "zones", "pads", "transients", "blocks", "fx_clips" };
 pub const entity_skip: []const []const u8 = &.{"id"};
 
 fn inList(comptime list: []const []const u8, comptime name: []const u8) bool {
@@ -411,12 +411,15 @@ pub const Reader = struct {
 // ---------------------------------------------------------------- dump -> Project
 
 pub const Entity = struct { key: []const u8, f: Lookup };
+/// D200: an entity whose kind this build does not know (`"<kind>:<id>"`), preserved into project.json.
+pub const ExtraEntity = struct { name: []const u8, f: Lookup };
 
 /// Parsed `c3d_dump`. All slices point into `bytes` or the arena.
 pub const Dump = struct {
     arena: std.heap.ArenaAllocator,
     project: Lookup = .empty,
     ents: [n_kinds]std.ArrayList(Entity) = @splat(.empty),
+    extra_ents: std.ArrayList(ExtraEntity) = .empty,
     lists: std.StringHashMapUnmanaged([]const []const u8) = .empty,
 
     pub fn deinit(d: *Dump) void {
@@ -442,9 +445,12 @@ pub const Dump = struct {
                     d.project = m;
                 } else {
                     const colon = std.mem.indexOfScalar(u8, name, ':') orelse return error.Corrupt;
-                    // a kind this build does not know stays in the document untouched (R32)
-                    if (std.meta.stringToEnum(Kind, name[0..colon])) |kind|
+                    // a kind this build does not know stays in the document AND in project.json (D200)
+                    if (std.meta.stringToEnum(Kind, name[0..colon])) |kind| {
                         try d.ents[@intFromEnum(kind)].append(a, .{ .key = name[colon + 1 ..], .f = m });
+                    } else {
+                        try d.extra_ents.append(a, .{ .name = name, .f = m });
+                    }
                 }
             },
             'L' => {
@@ -1039,6 +1045,27 @@ fn materializeM3(gpa: Allocator, a: Allocator, d: *const Dump, p: *P.Project, tr
             tr.blocks.appendAssumeCapacity(b);
         }
     }
+    // D201: timeline Effect Regions live on their Effect Layer track
+    var fx_clips: std.AutoHashMapUnmanaged(Id, *const Lookup) = .empty;
+    var fx_g: Group = .empty;
+    for (d.ents[@intFromEnum(Kind.fx_clip)].items) |*e| {
+        if (!alive(&e.f)) continue;
+        const id = std.fmt.parseInt(Id, e.key, 10) catch continue;
+        const tid = getId(&e.f, "track");
+        if (!tracks.contains(tid)) continue;
+        try fx_clips.put(a, id, &e.f);
+        const g = try fx_g.getOrPutValue(a, tid, .empty);
+        try g.value_ptr.append(a, id);
+    }
+    for (p.tracks.items) |*tr| {
+        const fo = try ordered(a, d.lists.get(try listName(a, "fx_clips", tr.id)), if (fx_g.get(tr.id)) |g| g.items else &.{});
+        try tr.fx_clips.ensureTotalCapacity(gpa, fo.len);
+        for (fo) |id| {
+            var fc: P.FxClip = .{ .id = id };
+            decode(P.FxClip, &fc, "", entity_skip, fx_clips.get(id).?);
+            tr.fx_clips.appendAssumeCapacity(fc);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Project pair -> ops
@@ -1148,6 +1175,7 @@ pub fn diff(gpa: Allocator, before: *const P.Project, after: *const P.Project, o
     try childDiff(a, o, P.Lane, "lanes", .lane, before, after);
     try childDiff(a, o, P.AutoLane, "auto_lanes", .auto_lane, before, after);
     try childDiff(a, o, P.Block, "blocks", .block, before, after);
+    try childDiff(a, o, P.FxClip, "fx_clips", .fx_clip, before, after);
     try childDiff(a, o, P.AutoPoint, "auto_points", .auto_point, before, after);
     try childDiff(a, o, P.Modulator, "modulators", .modulator, before, after);
     try childDiff(a, o, P.Route, "routes", .route, before, after);
@@ -1247,6 +1275,7 @@ fn overlayPass(a: Allocator, p: *P.Project, ops: []const u8, types: bool) !void 
                 .transient => if (P.findTransient(p, id)) |l| decode(P.Transient, &p.tracks.items[l.track].transients.items[l.index], "", entity_skip, &one),
                 .tune_note => if (P.findTuneNote(p, id)) |l| decode(P.TuneNote, &p.tracks.items[l.track].tune_notes.items[l.index], "", entity_skip, &one),
                 .block => if (P.blocks.find(p, id)) |l| decode(P.Block, &p.tracks.items[l.track].blocks.items[l.index], "", entity_skip, &one),
+                .fx_clip => if (P.fx_layer.find(p, id)) |l| decode(P.FxClip, &p.tracks.items[l.track].fx_clips.items[l.clip], "", entity_skip, &one),
                 .source => if (P.findSource(p, id)) |i| decode(P.ClipSource, &p.sources.items[i], "", entity_skip, &one),
                 .scene => if (P.session.sceneIndex(p, id)) |i| decode(P.session.Scene, &p.scenes.items[i], "", entity_skip, &one),
                 .locator => if (p.locatorIndex(id)) |i| decode(P.Locator, &p.locators.items[i], "", entity_skip, &one),
@@ -1320,6 +1349,7 @@ pub fn canonical(gpa: Allocator, p: *const P.Project) ![]u8 {
         for (t.tune_notes.items) |*x| try canonFields(a, &out, " tune_note", x.id, try fieldsOf(a, P.TuneNote, x, entity_skip, null));
         for (t.transients.items) |*x| try canonFields(a, &out, " transient", x.id, try fieldsOf(a, P.Transient, x, entity_skip, null));
         for (t.blocks.items) |*x| try canonFields(a, &out, " block", x.id, try fieldsOf(a, P.Block, x, entity_skip, null));
+        for (t.fx_clips.items) |*x| try canonFields(a, &out, " fx_clip", x.id, try fieldsOf(a, P.FxClip, x, entity_skip, null));
     }
     return gpa.dupe(u8, out.items);
 }
@@ -1512,6 +1542,17 @@ fn scanCompat(gpa: Allocator, d: *const Dump, p: *P.Project, known: ?*const Know
             }
         };
     }
+    // D200: preserve unknown entity kinds dumped by libcollab so Save never drops them.
+    for (d.extra_ents.items) |*e| {
+        if (!alive(&e.f)) continue;
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        if (try flatJson(scratch.allocator(), &e.f, null, "")) |j| {
+            if (c == null) c = try P.Compat.create(gpa);
+            const ca = c.?.alloc();
+            try c.?.extra_ents.put(ca, try ca.dupe(u8, e.name), try ca.dupe(u8, j));
+        }
+    }
     p.compat = c;
 }
 
@@ -1653,6 +1694,13 @@ fn limit(comptime kind: []const u8, comptime k: []const u8) ?Limit {
         .{ "block", "length", Limit{ .int = .{ 1, max_i64 } } },
         .{ "block", "loop", Limit{ .int = .{ 1, max_i64 } } },
         .{ "block", "offset", Limit{ .int = .{ 0, max_i64 } } },
+        // D201 Effect Layer regions
+        .{ "fx_clip", "start", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "fx_clip", "length", Limit{ .int = .{ 1, max_i64 } } },
+        .{ "fx_clip", "fade_in", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "fx_clip", "fade_out", Limit{ .int = .{ 0, max_i64 } } },
+        .{ "fx_clip", "mix", Limit{ .float = .{ 0, 1, 0 } } },
+        .{ "fx_clip", "link", Limit{ .ref = .{ true, &.{ "fx_clip", "source" } } } },
         .{ "auto_point", "lane", Limit{ .ref = .{ false, &.{"auto_lane"} } } },
         .{ "auto_point", "tick", Limit{ .int = .{ 0, max_i64 } } },
         .{ "auto_point", "value", Limit{ .float = .{ 0, 1, 0 } } },
@@ -1768,6 +1816,7 @@ pub fn rules(gpa: Allocator) ![]u8 {
         Spec{ "zone", P.Zone, entity_skip, true },
         Spec{ "pad", P.Pad, entity_skip, true },
         Spec{ "block", P.Block, entity_skip, true },
+        Spec{ "fx_clip", P.FxClip, entity_skip, true },
     };
     inline for (specs) |sp| {
         try w.begin(sp[0]);

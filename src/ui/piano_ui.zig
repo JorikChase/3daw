@@ -490,6 +490,24 @@ pub fn emitArrangeClips(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Pr
         if (c.lane != M.none) continue; // D69: take-lane clips draw in their lane
         emitArrangeClip(v, e, L, p, tr, c, midiClipRect(v, L, i, c));
     }
+    // D203: live preview while double-click-dragging a new MIDI clip
+    if (v.drag == .midi_create and v.drag.midi_create.track == tr.id) {
+        const d = v.drag.midi_create;
+        const a = @min(d.t0, d.t1);
+        const b = @max(d.t0, d.t1);
+        const row = v.trackRow(L, i);
+        const x0 = v.tickToX(L, a);
+        const x1 = v.tickToX(L, b);
+        const lc = L.lanes;
+        const col = @import("skin.zig").trackColor(&v.tok, tr.color);
+        const pr = Rect{ .x = x0, .y = row.y + 1, .w = @max(4, x1 - x0), .h = @max(8, row.h - 2) };
+        e.rect(pr.intersect(lc), tk.withAlpha(col, 72), v.tok.radius_sm, lc);
+        e.rect((Rect{ .x = pr.x, .y = pr.y, .w = pr.w, .h = 13 }).intersect(lc), tk.withAlpha(col, 190), v.tok.radius_sm, lc);
+        const bars = @as(f64, @floatFromInt(b - a)) / @as(f64, @floatFromInt(tpq * @as(Tick, @max(1, p.beats_per_bar))));
+        var lb: [24]u8 = undefined;
+        const lab = std.fmt.bufPrint(&lb, "MIDI \u{00b7} {d:.1} bars", .{bars}) catch "MIDI";
+        if (pr.w > 24) vw.textFit(e, .micro, lab, @max(pr.x + 4, lc.x + 4), pr.y + 10, @import("theme.zig").titleInk(col), pr.w - 8, pr.intersect(lc));
+    }
 }
 
 /// One MIDI clip in the arrangement at `r` (main row or a take lane).
@@ -1213,14 +1231,22 @@ pub fn intercept(v: *View, L: Layout, p: *const core.Project, target: vw.Target,
         .arrangement, .clip, .clip_l, .clip_r => v.pr.sel_clip = null,
         else => {},
     }
-    // D177 J8: a double-click on an empty MIDI lane does nothing, as in Live's Arrangement (an
-    // empty clip comes from ⇧⌘M on a time selection)
-    _ = p;
-    _ = L;
-    _ = x;
-    _ = clicks;
+    // D203: double-click & drag on an empty MIDI lane creates a clip of any length (4 bars if released without dragging).
+    if (!v.right_down and clicks >= 2 and target == .lane) {
+        const tid = target.lane;
+        if (p.trackIndex(tid)) |ti| {
+            const tr = &p.tracks.items[ti];
+            if (tr.role == .normal and tr.kind == .midi and x >= L.lanes.x) {
+                const t0 = @max(0, v.snap(v.xToTick(L, x), mods));
+                const def_len: Tick = tpq * @as(Tick, @max(1, p.beats_per_bar)) * 4;
+                v.sel_track = tid;
+                v.sel_clip = null;
+                v.drag = .{ .midi_create = .{ .track = tid, .x0 = x, .t0 = t0, .t1 = t0 + def_len, .dragged = false } };
+                return true;
+            }
+        }
+    }
     _ = y;
-    _ = mods;
     return false;
 }
 
@@ -1383,6 +1409,15 @@ pub fn pointerDrag(v: *View, L: Layout, p: *const core.Project, x: f32, y: f32, 
                 v.edit(.{ .trim_midi_clip = .{ .clip = d.clip, .start = d.start0, .length = len, .offset = d.off0 } }, v.dragKey(52, d.clip));
             }
         },
+        .midi_create => |*d| {
+            if (!d.dragged and @abs(x - d.x0) >= 6) d.dragged = true;
+            if (d.dragged) {
+                const grid = vw.arrsel.gridTicks(v, @max(1, p.beats_per_bar));
+                var t1: Tick = @max(@as(Tick, 0), v.snap(v.xToTick(L, x), mods));
+                if (t1 == d.t0) t1 = d.t0 + grid;
+                d.t1 = t1;
+            }
+        },
         .pr_move => |*d| {
             const dt = snapDelta(v, dxTicks(v, x - d.x0), mods);
             const dk: i32 = @intFromFloat(@round(-(y - d.y0) / s.key_h));
@@ -1486,6 +1521,19 @@ fn snapDelta(v: *const View, dt: Tick, mods: T.Mods) Tick {
 
 pub fn pointerUp(v: *View, L: Layout, p: *const core.Project) void {
     switch (v.drag) {
+        .midi_create => |d| {
+            const start = @min(d.t0, d.t1);
+            const grid = vw.arrsel.gridTicks(v, @max(1, p.beats_per_bar));
+            const len: Tick = @max(grid, @max(d.t0, d.t1) - start);
+            var top: Id = 0;
+            for (p.tracks.items) |*t| for (t.midi_clips.items) |c| {
+                top = @max(top, c.id);
+            };
+            v.new_midi_after = top;
+            v.sel_track = d.track;
+            v.sel_clip = null;
+            v.edit(.{ .add_midi_clip = .{ .track = d.track, .start = start, .length = len } }, 0);
+        },
         .pr_dup => |d| {
             if (d.dt == 0 and d.dk == 0) return;
             const cid = v.pr.clip orelse return;

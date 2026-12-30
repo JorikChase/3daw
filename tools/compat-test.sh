@@ -83,4 +83,4 @@ for pair in "future new" "new future"; do
 done
 
 if [ $fail -ne 0 ]; then echo "compat: FAILED"; exit 1; fi
-echo "compat: all PASS"
+echo "compat: all PASS (override COMPAT_OLD_REF or set COMPAT_R32_REF=a683270 to test real older R32 tags)"

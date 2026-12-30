@@ -13,6 +13,7 @@ const wg = @import("layout/widgets.zig");
 const pui = @import("params_ui.zig");
 const skin = @import("skin.zig");
 const cfx = @import("console_fx.zig");
+const delay_ui = @import("delay_ui.zig");
 
 const View = vw.View;
 const Layout = vw.Layout;
@@ -40,10 +41,19 @@ pub fn columns(kind: core.fx.Kind, panel_h: f32) usize {
     return (n + rows - 1) / rows;
 }
 
+/// Minimum width reserved for the inline visualizer beside parameter columns.
+fn vizMinW(kind: core.fx.Kind) f32 {
+    return switch (kind) {
+        .delay => 200,
+        .compressor, .limiter, .saturator, .autofilter, .lofi, .modfx, .deesser, .gate_trans, .utility => 140,
+        else => 0,
+    };
+}
+
 /// Width that fits every parameter column at `col_min` (devices_ui raises its minimum to it,
 /// so a crowded rack scrolls instead of clipping a column to a stub).
 pub fn fitWidth(kind: core.fx.Kind, panel_h: f32) f32 {
-    return 24 + @as(f32, @floatFromInt(columns(kind, panel_h))) * col_min;
+    return 24 + @as(f32, @floatFromInt(columns(kind, panel_h))) * col_min + vizMinW(kind);
 }
 
 pub fn kindName(k: core.project.DeviceKind) []const u8 {
@@ -55,6 +65,15 @@ pub fn kindName(k: core.project.DeviceKind) []const u8 {
         .multiband => "Multiband",
         .tune => "Tune",
         .reverb => "Reverb",
+        .utility => "Utility",
+        .modfx => "Modulation",
+        .autofilter => "Auto-Filter",
+        .deesser => "De-Esser",
+        .gate_trans => "Gate / Transient",
+        .lofi => "Lo-Fi",
+        .arpeggiator => "Arpeggiator",
+        .chord => "Chord",
+        .scale_lock => "Scale Lock",
         .scope => "Vectorscope",
         .correlation => "Correlation",
         .spectrum => "Spectrum",
@@ -127,7 +146,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
         }
         k.leaf(.{ .w = .grow });
         if (dev.kind == .tune) @import("tune_ui.zig").readout(v, dev, did, grOf(v, dev.id));
-        if (dev.kind == .compressor or dev.kind == .limiter or dev.kind == .multiband) {
+        if (dev.kind == .compressor or dev.kind == .limiter or dev.kind == .multiband or dev.kind == .deesser or dev.kind == .gate_trans) {
             const gr = grOf(v, dev.id);
             const nb: usize = if (dev.kind == .multiband) 3 else 1;
             for (0..nb) |b| {
@@ -159,10 +178,17 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     const grid_h = if (tune_graph) @as(f32, @floatFromInt(tune_rows)) * row_h + 2 else @max(0, gridH(L.panel.h) - if (v.tool_emit) @as(f32, 12) else 0);
     const rows: usize = @max(1, @as(usize, @intFromFloat(grid_h / row_h)));
     const cols = (ss.len + rows - 1) / rows;
-    // M5 layout: columns share the device's width (at most col_w each). The rack keeps a device
-    // at least `fitWidth` wide; a column is never wider than its share, so a device dragged
-    // narrower squeezes every column (names clip) instead of cutting the last one to a stub.
-    const cw = @max(1, @min(col_w, (L.panel.w - 24) / @as(f32, @floatFromInt(@max(cols, 1)))));
+    // M5 layout: columns share the device's width (at most col_w each), leaving room for the
+    // inline Echo / Dynamics / Saturator visualizer whenever the panel is wide enough so columns
+    // never drop below col_min.
+    const want_viz = vizMinW(kind);
+    const cols_f: f32 = @floatFromInt(@max(cols, 1));
+    const inner_w = @max(1, L.panel.w - 24);
+    const viz_reserve: f32 = if (want_viz > 0 and inner_w >= cols_f * col_min + 110)
+        @min(want_viz, inner_w - cols_f * col_min)
+    else
+        0;
+    const cw = @max(1, @min(col_w, (inner_w - viz_reserve) / cols_f));
     const name_w = @round(cw * 96 / col_w);
     const bar_w = @round(cw * 70 / col_w);
     k.box(.{ .w = .grow, .h = .fixed, .hv = grid_h, .clip = true });
@@ -218,8 +244,25 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
         @import("inst_ui.zig").display(v, p, tr, dev, did);
         return;
     }
-    // D76 Console: an instrument display in the width the columns leave (display only)
-    if (framed) {
+    // Bespoke Echo v2 visualization panel beside the Delay parameter columns (all 42 themes)
+    if (dev.kind == .delay) {
+        var dc: delay_ui.Ctx = .{
+            .t = t,
+            .fx = undefined,
+            .n_fx = @min(dev.fx.len, 24),
+            .gr = grOf(v, dev.id),
+            .bpm = p.tempo_bpm,
+            .bpb = p.beats_per_bar,
+            .color = neon,
+            .bypass = dev.bypass,
+        };
+        for (0..dc.n_fx) |j| dc.fx[j] = dev.fx[j];
+        k.leaf(.{ .w = .grow, .h = .grow, .custom = delay_ui.draw_, .custom_ctx = k.keep(delay_ui.Ctx, dc) });
+        return;
+    }
+    // Live bespoke displays for Dynamics, Saturator & all 6 Wave 3 FX in ALL themes
+    // (Studio Dark/Light + Console/Terminal/Field/Minimal/3die), and Tune pitch grid in framed skins.
+    if (framed or dev.kind == .compressor or dev.kind == .limiter or dev.kind == .multiband or dev.kind == .saturator or dev.kind == .autofilter or dev.kind == .lofi or dev.kind == .modfx or dev.kind == .deesser or dev.kind == .gate_trans or dev.kind == .utility) {
         var c: cfx.Ctx = .{ .t = t, .kind = dev.kind, .fx = undefined, .n_fx = @min(dev.fx.len, 32), .gr = grOf(v, dev.id), .hist = undefined, .n_hist = 0, .color = neon, .bypass = dev.bypass };
         for (0..c.n_fx) |j| c.fx[j] = dev.fx[j];
         const h = v.console_hist.push(dev.id, c.gr);
@@ -289,6 +332,7 @@ pub fn pointerDown(v: *View, p: *const core.Project, target: vw.Target, x: f32, 
             }
             v.edit(.{ .set_sidechain = .{ .device = id, .track = next } }, 0);
         },
+        .loud_apply => |id| @import("analysis_ui.zig").applyLoudnessGain(v, p, id),
         else => {},
     }
 }

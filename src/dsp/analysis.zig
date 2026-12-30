@@ -100,6 +100,7 @@ pub const Params = struct {
     /// scope
     gain_db: f32 = 0,
     auto_gain: bool = true,
+    persistence_ms: f32 = 250,
     /// correlation / width window (ms)
     window_ms: f32 = 300,
     /// spectrum: 0 mid, 1 side, 2 left, 3 right
@@ -143,6 +144,11 @@ pub const State = struct {
     corr_hist: [hist_len]f32 = @splat(0),
     short_hist: [hist_len]f32 = @splat(-70),
     hist_head: usize = 0,
+    /// persistent scope phosphor history (oldest first, scaled by persistence_ms)
+    scope_l: [scope_pts]f32 = @splat(0),
+    scope_r: [scope_pts]f32 = @splat(0),
+    scope_n: u16 = 0,
+    scope_primed: bool = false,
     /// scratch
     l: [fft_n]f32 = undefined,
     r: [fft_n]f32 = undefined,
@@ -244,7 +250,8 @@ pub fn analyze(tap: *const Tap, kind: Kind, fs: f32, p: Params, dt: f32, st: *St
     out.corr = st.corr;
     out.width = st.width;
     out.balance = st.balance;
-    // scope points: the latest 2·scope_pts samples, every other one (keeps the trace's shape)
+    // scope points: for the vectorscope, Persistence (20..2000 ms) controls how long the
+    // phosphor trace retains older points across frames and how fast stale energy decays.
     {
         const take = @min(need, scope_pts * 2);
         const src_l = l[need - take ..];
@@ -252,10 +259,48 @@ pub fn analyze(tap: *const Tap, kind: Kind, fs: f32, p: Params, dt: f32, st: *St
         var g = std.math.pow(f32, 10, p.gain_db / 20);
         if (p.auto_gain) g *= stereo.scopeGain(src_l, src_r);
         out.scope_gain = g;
-        out.n_pts = @intCast(take / 2);
-        for (0..out.n_pts) |i| {
-            out.pts_l[i] = src_l[i * 2] * g;
-            out.pts_r[i] = src_r[i * 2] * g;
+        if (kind == .scope) {
+            const pers_s = std.math.clamp(p.persistence_ms, 20, 2000) * 0.001;
+            const n_avail: usize = take / 2;
+            if (!st.scope_primed or pers_s <= 0.025) {
+                for (0..n_avail) |i| {
+                    st.scope_l[i] = src_l[i * 2] * g;
+                    st.scope_r[i] = src_r[i * 2] * g;
+                }
+                st.scope_n = @intCast(n_avail);
+                st.scope_primed = true;
+            } else {
+                // How many slots of the 512-point trail correspond to this frame's dt vs persistence_ms
+                const dt_c = std.math.clamp(dt, 1.0 / 240.0, 0.25);
+                const push_n: usize = @intCast(std.math.clamp(@as(usize, @intFromFloat(@round(@as(f32, scope_pts) * dt_c / pers_s))), 8, scope_pts));
+                const decay = @exp(-dt_c / pers_s);
+                if (push_n < scope_pts) {
+                    const keep = scope_pts - push_n;
+                    std.mem.copyForwards(f32, st.scope_l[0..keep], st.scope_l[push_n..scope_pts]);
+                    std.mem.copyForwards(f32, st.scope_r[0..keep], st.scope_r[push_n..scope_pts]);
+                    for (0..keep) |i| {
+                        st.scope_l[i] *= decay;
+                        st.scope_r[i] *= decay;
+                    }
+                }
+                const dst0 = scope_pts - push_n;
+                for (0..push_n) |i| {
+                    const si = if (n_avail > 1) (i * (n_avail - 1)) / @max(1, push_n - 1) else 0;
+                    const idx = @min(si * 2, src_l.len - 1);
+                    st.scope_l[dst0 + i] = src_l[idx] * g;
+                    st.scope_r[dst0 + i] = src_r[idx] * g;
+                }
+                st.scope_n = scope_pts;
+            }
+            out.n_pts = st.scope_n;
+            out.pts_l = st.scope_l;
+            out.pts_r = st.scope_r;
+        } else {
+            out.n_pts = @intCast(take / 2);
+            for (0..out.n_pts) |i| {
+                out.pts_l[i] = src_l[i * 2] * g;
+                out.pts_r[i] = src_r[i * 2] * g;
+            }
         }
     }
     if (kind == .spectrum or kind == .width) {
@@ -316,6 +361,7 @@ pub fn paramsOf(kind: Kind, fx: []const f32) Params {
         .scope => {
             p.gain_db = fx[F.scope.gain];
             p.auto_gain = fx[F.scope.auto_gain] >= 0.5;
+            p.persistence_ms = fx[F.scope.persistence];
         },
         .correlation => p.window_ms = fx[F.correlation.window],
         .width => p.window_ms = fx[F.width.window],
@@ -437,4 +483,48 @@ test "analysis tap: latest window, oldest first, and loudness published" {
     try std.testing.expectApproxEqAbs(@as(f32, -23), t.readout().momentary, 0.15);
     t.put(&c1, &c1, 1);
     try std.testing.expect(!std.math.isFinite(t.readout().integrated));
+}
+
+test "analysis: scope persistence parameter controls phosphor trace retention" {
+    const gpa = std.testing.allocator;
+    const t = try gpa.create(Tap);
+    defer gpa.destroy(t);
+    t.init(48000, false);
+    // Feed a 20 ms loud stereo burst, then 80 ms of silence
+    var burst: [960]f32 = undefined;
+    for (&burst, 0..) |*v, i| v.* = 0.8 * @sin(2 * std.math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 48000.0);
+    const silence: [960]f32 = @splat(0);
+
+    // Short persistence (20 ms) vs long persistence (1500 ms)
+    const st_short = try gpa.create(State);
+    defer gpa.destroy(st_short);
+    st_short.* = .{};
+    const st_long = try gpa.create(State);
+    defer gpa.destroy(st_long);
+    st_long.* = .{};
+    var fr_short: Frame = .{};
+    var fr_long: Frame = .{};
+
+    // Verify paramsOf reads F.scope.persistence
+    var fx = @import("core").fx.defaults(.scope);
+    fx[@import("core").fx.scope.persistence] = 1500;
+    const p_parsed = paramsOf(.scope, &fx);
+    try std.testing.expectApproxEqAbs(@as(f32, 1500), p_parsed.persistence_ms, 1e-3);
+
+    t.put(&burst, &burst, 0);
+    analyze(t, .scope, 48000, .{ .auto_gain = false, .persistence_ms = 20 }, 1.0 / 60.0, st_short, &fr_short);
+    analyze(t, .scope, 48000, .{ .auto_gain = false, .persistence_ms = 1500 }, 1.0 / 60.0, st_long, &fr_long);
+    // Now feed 5 frames of silence (~100 ms total)
+    for (0..5) |_| {
+        t.put(&silence, &silence, 0);
+        analyze(t, .scope, 48000, .{ .auto_gain = false, .persistence_ms = 20 }, 1.0 / 60.0, st_short, &fr_short);
+        analyze(t, .scope, 48000, .{ .auto_gain = false, .persistence_ms = 1500 }, 1.0 / 60.0, st_long, &fr_long);
+    }
+    var e_short: f64 = 0;
+    var e_long: f64 = 0;
+    for (0..fr_short.n_pts) |i| e_short += fr_short.pts_l[i] * fr_short.pts_l[i];
+    for (0..fr_long.n_pts) |i| e_long += fr_long.pts_l[i] * fr_long.pts_l[i];
+    // Short persistence cleared out to near-zero; long persistence retains the burst's afterglow!
+    try std.testing.expect(e_short < 1e-4);
+    try std.testing.expect(e_long > 1.0);
 }

@@ -24,10 +24,13 @@ git pull --ff-only || echo "(could not pull; building the current checkout)"
 sh src/ui/fetch-deps.sh
 sh src/plugins/fetch-deps.sh
 sh src/link/fetch-deps.sh   # D139 Ableton Link SDK (GPL-2.0-or-later)
-TDAW_MINOS=$(sw_vers -productVersion | cut -d. -f1-2) sh scripts/package.sh HEAD
+[ -n "${TDAW_NO_SYNTH:-}" ] || sh src/synth/fetch-deps.sh   # D194 Synth Station engine
+# D199: build IN-PLACE with dynamic deps so .zig-cache and src/collab/target stay warm on updates.
+MINOS=$(sw_vers -productVersion | cut -d. -f1-2)
+MACOSX_DEPLOYMENT_TARGET=$MINOS zig build app -Doptimize=ReleaseFast -Ddynamic_deps=true -Dminos="$MINOS"
 APP="$HOME/Applications/3DAW.app"
 mkdir -p "$HOME/Applications"
 if [ -d "$APP" ]; then mv "$APP" "$HOME/.Trash/3DAW-old-$(date +%Y%m%d%H%M%S).app"; fi
-cp -R dist/3DAW.app "$APP"
+ditto zig-out/3DAW.app "$APP"
 echo "Installed $(defaults read "$APP/Contents/Info.plist" CFBundleVersion) at $APP"
 open "$APP"

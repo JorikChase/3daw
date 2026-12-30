@@ -290,3 +290,225 @@ test "D160 mixer panel: Main stays at the right, the wheel and the selection rea
     _ = f.frame();
     try testing.expect(f.v.findNode(.{ .strip_title = ids[0] }) != null);
 }
+
+test "D204 Style Studio: all 42 themes load cleanly, category filter & Zen/Blender overrides apply live and reset" {
+    // 1. Every theme file loads cleanly and exposes valid button/token state
+    var store = theme.Store.init(testing.allocator, "design/tokens.json", "design/themes");
+    defer store.deinit();
+    try testing.expect(sm.themes.len >= 42);
+    for (sm.themes) |th| {
+        const tok = store.load(th.id) catch return;
+        try testing.expect(tok.look.id.len > 0);
+        // WCAG AA primary text contrast on rendered surface_panel (respecting Aero glass tint)
+        const cr = theme.contrast(tok.text_primary, theme.textGrounds(&tok)[1]);
+        if (cr < 4.5) {
+            std.debug.print("theme {s} contrast {d:.2} < 4.5\n", .{ th.id, cr });
+            return error.TestUnexpectedResult;
+        }
+    }
+    // Spot-check Win 3.11 and Win XP Luna signatures
+    const w311 = try store.load("win311");
+    try testing.expectEqual(@import("look.zig").ButtonStyle.bevel, w311.look.control.button);
+    try testing.expectEqual(@as(f32, 0), w311.radius_sm);
+    const wxp = try store.load("winxp-luna");
+    try testing.expectEqual(@import("look.zig").ButtonStyle.gel, wxp.look.control.button);
+
+    // 2. Unified topbar layouts_button opens Layout & Look Studio directly; switch to Looks tab & filter
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    try f.click(.layouts_button);
+    try testing.expectEqual(view.Dialog.layout_look, f.v.dialog);
+    try f.click(.{ .ll = ll.code(.tab, @intFromEnum(ll.Tab.looks)) });
+    try testing.expectEqual(ll.Tab.looks, f.v.ll.tab);
+
+    // Filter to Retro OS -> Win 3.11 visible, Studio Dark hidden
+    try f.click(.{ .ll = ll.code(.cat, @intFromEnum(ll.Category.retro)) });
+    try testing.expect(f.v.findNode(.{ .ll = ll.code(.look, @intCast(ll.lookIndex("win311").?)) }) != null);
+    try testing.expect(f.v.findNode(.{ .ll = ll.code(.look, @intCast(ll.lookIndex("studio-dark").?)) }) == null);
+
+    // 3. Switch to Customize tab -> Blender button & corner overrides + Zen ambient tint apply live
+    try f.click(.{ .ll = ll.code(.tab, @intFromEnum(ll.Tab.customize)) });
+    try testing.expectEqual(ll.Tab.customize, f.v.ll.tab);
+    try f.click(.{ .ll = ll.code(.style_btn, 4) }); // 3D Bevel
+    try testing.expectEqual(@import("look.zig").ButtonStyle.bevel, f.v.tok.look.control.button);
+    try f.click(.{ .ll = ll.code(.style_knob, 2) }); // Dial
+    try testing.expectEqual(@import("look.zig").KnobStyle.dial, f.v.tok.look.control.knob);
+    try f.click(.{ .ll = ll.code(.zen_dot, 2) }); // Emerald ambient tint
+    try testing.expect(f.v.plook.style.tint_strength > 0.1);
+    try testing.expect(!f.v.plook.style.isEmpty());
+
+    // 4. Reset style restores theme defaults
+    try f.click(.{ .ll = ll.code(.style_reset, 0) });
+    try testing.expect(f.v.plook.style.isEmpty());
+    try testing.expectEqual(@import("look.zig").ButtonStyle.flat, f.v.tok.look.control.button);
+}
+
+test "D204/R36 Style Packs: 1-click apply, panel pairings, live hover preview, ⌘Z undo, and StylePrefs ZON round-trip" {
+    const sp = @import("style_packs.zig");
+    const plooks = @import("panel_looks.zig");
+    const lk = @import("look.zig");
+    const prim = @import("prim.zig");
+
+    // 1. Validate every Style Pack's base_look, pairings, and WCAG AA contrast
+    var store = theme.Store.init(testing.allocator, "design/tokens.json", "design/themes");
+    defer store.deinit();
+    try testing.expect(sp.packs.len >= 12);
+    for (sp.packs) |pk| {
+        try testing.expect(ll.lookIndex(pk.base_look) != null);
+        var tok = store.load(pk.base_look) catch return;
+        pk.style.apply(&tok);
+        const cr = theme.contrast(tok.text_primary, theme.textGrounds(&tok)[1]);
+        if (cr < 4.5) {
+            std.debug.print("pack {s} contrast {d:.2} < 4.5\n", .{ pk.id, cr });
+            return error.TestUnexpectedResult;
+        }
+        for (pk.pairings) |pr| {
+            try testing.expect(ll.lookIndex(pr.look) != null);
+            if (pr.palette.len > 0) try testing.expect(ll.lookIndex(pr.palette) != null);
+        }
+    }
+
+    // 2. Open Looks tab with real theme loader wired -> Style Packs strip & all 53 looks render
+    var f = try F.init(testing.allocator);
+    defer f.deinit();
+    f.v.setTokens(try store.load("classic"));
+    f.v.plook.loader = plooks.storeLoader(&store);
+    _ = f.frame();
+
+    ll.open(&f.v, .looks);
+    _ = f.frame();
+    _ = f.frame();
+
+    // Every pack card and every look card must be present when filters are on All
+    for (sp.packs, 0..) |_, pi| {
+        try testing.expect(f.v.findNode(.{ .ll = ll.code(.pack, @intCast(pi)) }) != null);
+    }
+    for (sm.themes, 0..) |_, ti| {
+        try testing.expect(f.v.findNode(.{ .ll = ll.code(.look, @intCast(ti)) }) != null);
+    }
+
+    // 3. Hovering a pack previews its look + StyleOverride without dirtying prefsKey
+    const elektron_idx = sp.indexOf("elektron-oled").?;
+    const key_before = av.prefsKey(&f.v);
+    {
+        const n = f.v.findNode(.{ .ll = ll.code(.pack, @intCast(elektron_idx)) }).?;
+        try f.v.inject(.{ .pointer_move = .{ .x = n.rect.x + n.rect.w / 2, .y = n.rect.y + n.rect.h / 2 } });
+        _ = f.frame();
+        _ = f.frame();
+        try testing.expectEqualStrings("elektron-oled", f.v.tok.look.id.slice());
+        try testing.expectEqual(lk.KnobStyle.dial, f.v.tok.look.control.knob);
+        try testing.expectEqual(key_before, av.prefsKey(&f.v));
+        // Move off to Done -> restores classic
+        const dn = f.v.findNode(.{ .ll = ll.code(.done, 0) }).?;
+        try f.v.inject(.{ .pointer_move = .{ .x = dn.rect.x + dn.rect.w / 2, .y = dn.rect.y + dn.rect.h / 2 } });
+        _ = f.frame();
+        _ = f.frame();
+        try testing.expectEqualStrings("classic", f.v.tok.look.id.slice());
+    }
+
+    // 4. 1-click apply of Elektron OLED applies base look, StyleOverride, glass_off, and panel pairings
+    const req_before = f.v.requests.items.len;
+    try f.click(.{ .ll = ll.code(.pack, @intCast(elektron_idx)) });
+    try testing.expectEqualStrings("elektron-oled", f.lookReq(req_before).?);
+    try testing.expectEqualStrings("elektron-oled", f.v.plook.active_pack.slice());
+    try testing.expectEqualStrings("elektron-oled", f.v.tok.look.id.slice());
+    try testing.expectEqual(lk.ButtonStyle.outline, f.v.tok.look.control.button);
+    try testing.expectEqual(lk.KnobStyle.dial, f.v.tok.look.control.knob);
+    try testing.expectEqual(lk.Numerals.dots, f.v.tok.look.type.numerals);
+    try testing.expect(f.v.tok.look.viz.monochrome);
+    try testing.expect(f.v.glass_off);
+    // Check that device_chain panel got paired to 3die-amber
+    var paired_device = false;
+    {
+        const tr = av.tree(&f.v);
+        for (tr.nodes[0..tr.n_nodes], 0..) |*nd, i| {
+            if (nd.live and tr.isArea(@intCast(i)) and nd.editor == .device_chain) {
+                try testing.expectEqualStrings("3die-amber", nd.look.slice());
+                paired_device = true;
+            }
+        }
+    }
+    try testing.expect(paired_device);
+    try testing.expect(av.prefsKey(&f.v) != key_before);
+
+    // 5. Single ⌘Z undoes the entire Style Pack (look, overrides, active_pack, panel pairings)
+    ll.key(&f.v, .z, .{ .cmd = true });
+    _ = f.frame();
+    try testing.expectEqualStrings("classic", f.v.tok.look.id.slice());
+    try testing.expectEqualStrings("", f.v.plook.active_pack.slice());
+    try testing.expect(f.v.plook.style.isEmpty());
+    {
+        const tr = av.tree(&f.v);
+        for (tr.nodes[0..tr.n_nodes], 0..) |*nd, i| {
+            if (nd.live and tr.isArea(@intCast(i)) and nd.editor == .device_chain) {
+                try testing.expectEqualStrings("", nd.look.slice());
+            }
+        }
+    }
+
+    // Redo restores Elektron OLED
+    ll.key(&f.v, .z, .{ .cmd = true, .shift = true });
+    _ = f.frame();
+    try testing.expectEqualStrings("elektron-oled", f.v.plook.active_pack.slice());
+    try testing.expectEqual(lk.KnobStyle.dial, f.v.tok.look.control.knob);
+
+    // 6. StylePrefs ZON write/read round-trip (pack + Zen + Blender tweaks)
+    var tweaked = f.v.plook.style;
+    tweaked.hue = -18;
+    tweaked.saturation = 1.25;
+    tweaked.lightness = 0.05;
+    tweaked.contrast = 1.15;
+    tweaked.tint_color = tk.fromRgb24(0x2266aa);
+    tweaked.tint_strength = 0.22;
+    tweaked.accent_color = tk.fromRgb24(0xff8800);
+    tweaked.button = .chamfer;
+    tweaked.corner = .chamfer;
+    tweaked.radius = 4;
+    tweaked.brackets = true;
+    tweaked.screws = true;
+    tweaked.glow = 0.65;
+    plooks.setStyle(&f.v, tweaked);
+    f.v.plook.active_pack = .from("elektron-oled");
+    f.v.plook.pair_panels = false;
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try av.writePrefs(&f.v, &aw.writer);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), ".pack = \"elektron-oled\"") != null);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), ".button = \"chamfer\"") != null);
+    const z = try testing.allocator.dupeZ(u8, aw.written());
+    defer testing.allocator.free(z);
+
+    // Restore into a brand-new View starting in classic
+    var f2 = try F.init(testing.allocator);
+    defer f2.deinit();
+    f2.v.setTokens(try store.load("classic"));
+    f2.v.plook.loader = plooks.storeLoader(&store);
+    try testing.expect(av.readPrefs(&f2.v, z));
+    _ = f2.frame();
+    // Simulate host fulfilling look_next request from tick
+    for (f2.v.requests.items) |r| if (r == .set_look) f2.v.setTokens(try store.load(r.set_look.id));
+    _ = f2.frame();
+
+    const s2 = f2.v.plook.style;
+    try testing.expectEqualStrings("elektron-oled", f2.v.plook.active_pack.slice());
+    try testing.expect(!f2.v.plook.pair_panels);
+    try testing.expectEqual(lk.ButtonStyle.chamfer, s2.button.?);
+    try testing.expectEqual(prim.Corner.chamfer, s2.corner.?);
+    try testing.expectEqual(@as(f32, 4), s2.radius.?);
+    try testing.expectEqual(true, s2.brackets.?);
+    try testing.expectEqual(true, s2.screws.?);
+    try testing.expectEqual(@as(f32, 0.65), s2.glow.?);
+    try testing.expectApproxEqAbs(@as(f32, -18), s2.hue, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 1.25), s2.saturation, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.05), s2.lightness, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 1.15), s2.contrast, 0.01);
+    try testing.expectEqual(tk.fromRgb24(0x2266aa), s2.tint_color);
+    try testing.expectApproxEqAbs(@as(f32, 0.22), s2.tint_strength, 0.01);
+    try testing.expectEqual(tk.fromRgb24(0xff8800), s2.accent_color);
+    // Resolved tokens match & preserve WCAG AA contrast
+    try testing.expectEqualStrings("elektron-oled", f2.v.tok.look.id.slice());
+    try testing.expectEqual(lk.ButtonStyle.chamfer, f2.v.tok.look.control.button);
+    try testing.expectEqual(@as(f32, 4), f2.v.tok.radius_sm);
+    try testing.expect(theme.contrast(f2.v.tok.text_primary, theme.textGrounds(&f2.v.tok)[1]) >= 4.5);
+}

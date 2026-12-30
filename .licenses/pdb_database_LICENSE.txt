@@ -1,0 +1,4 @@
+RCSB Protein Data Bank (PDB) Data Usage Policy Notification
+Notified user on: 2026-12-30T11:32:00+01:00
+Policy URL: https://www.rcsb.org/pages/usage-policy
+Notice: Experimental biomolecular structure data retrieved via RCSB PDB is governed by the RCSB PDB Data Usage Policies (CC0 1.0 Universal Public Domain Dedication for PDB archive data). Please review terms at https://www.rcsb.org/pages/usage-policy.

@@ -246,7 +246,13 @@ test "navbar dropdowns open under their button at every window size; cascades fl
         for ([_]view.Target{ .settings_button, .layouts_button }) |tg| {
             const n = f.v.findNode(tg) orelse return error.NoButton;
             const r = n.rect;
-            try f.click(r.x + r.w / 2, r.y + r.h / 2);
+            if (tg == .layouts_button) {
+                try f.v.inject(.{ .pointer_down = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2, .button = .right } });
+                try f.v.inject(.{ .pointer_up = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 } });
+                try f.frame();
+            } else {
+                try f.click(r.x + r.w / 2, r.y + r.h / 2);
+            }
             try testing.expect(f.v.ctx.open and f.v.ctx.style == .list);
             const d0 = cm.levelRect(&f.v, 0);
             try expectUnder(&f, r, d0, @tagName(tg));

@@ -101,6 +101,9 @@ pub const State = struct {
     offer_shown: bool = false,
     /// This project came from a recovery and has not been saved since.
     recovered: bool = false,
+    /// D199: keep this session's recovery folder past a clean quit so the relaunched process can
+    /// restore unsaved edits and full R27 undo history silently via `--resume`.
+    handoff_keep: bool = false,
 };
 
 fn nowMs(io: Io) i64 {
@@ -173,7 +176,7 @@ pub fn deinit(app: *App, clean: bool) void {
     if (s.offer) |*f| f.deinit(app.gpa); // unanswered: offered again next launch
     s.offer = null;
     if (s.dir) |d| {
-        if (clean) rec.remove(app.io, d);
+        if (clean and !s.handoff_keep) rec.remove(app.io, d);
         rec.unlock(s.lock_fd);
         app.gpa.free(d);
     }
@@ -509,6 +512,37 @@ pub fn flushNow(app: *App) !void {
         rounds += 1;
         if (rounds > 64) break;
     }
+}
+
+/// D199: synchronously flush unsaved work + R27 undo history for an update relaunch and mark
+/// this session's recovery folder to survive exit so `--resume` restores it silently.
+/// Returns the recovery folder path when a snapshot is on disk, else null (project is clean).
+pub fn flushForHandoff(app: *App) ?[]const u8 {
+    const s = &app.rec;
+    const dir = s.dir orelse return null;
+    if (!dirty(app) and !app.isUntitled()) return null;
+    // Force a recovery manifest even for an Untitled project with edits or starter state
+    flushNow(app) catch |e| {
+        std.log.warn("handoff: flush failed ({t})", .{e});
+        return null;
+    };
+    if (!s.has_snapshot) return null;
+    s.handoff_keep = true;
+    return dir;
+}
+
+/// D199: silently restore a flushed handoff recovery folder (no modal offer) and delete it.
+pub fn restoreHandoff(app: *App, dir: []const u8) !void {
+    var found = rec.loadDir(app.gpa, app.io, dir) orelse return error.NotFound;
+    defer found.deinit(app.gpa);
+    // Drop any crash-recovery offer that points at the same handoff folder.
+    if (app.rec.offer) |*o| if (std.mem.eql(u8, o.dir, dir)) {
+        o.deinit(app.gpa);
+        app.rec.offer = null;
+        app.rec.offer_shown = false;
+    };
+    try restore(app, &found);
+    rec.remove(app.io, dir);
 }
 
 // ------------------------------------------------------------------ the offer

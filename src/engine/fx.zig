@@ -33,6 +33,15 @@ pub const State = union(enum) {
     tune: *dsp.tune.Tune,
     // ---- Reverb: large (16 lines + scope), heap
     reverb: *dsp.reverb.Reverb,
+    // ---- Wave 3 SOTA Native FX (R37 §3): heap-allocated to keep State compact
+    util: *dsp.utility.Utility,
+    mod: *dsp.modfx.ModFx,
+    af: *dsp.autofilter.AutoFilter,
+    ds: *dsp.deesser.DeEsser,
+    gt: *dsp.gate_trans.GateTrans,
+    lf: *dsp.lofi.LoFi,
+    // ---- Wave 3 Native MIDI FX: audio pass-through (processed on MIDI stream in engine/midi.zig)
+    midi_pass: void,
     // ---- D79 analysis devices: a pass-through tap (stereo ring + loudness meter), heap
     tap: *dsp.analysis.Tap,
     // ---- Native instruments (docs/instruments.md): voice state, heap
@@ -96,6 +105,37 @@ pub const FxBox = struct {
                 z.* = try dsp.reverb.Reverb.init(gpa, fs);
                 break :blk .{ .reverb = z };
             },
+            .utility => blk: {
+                const z = try gpa.create(dsp.utility.Utility);
+                z.* = dsp.utility.Utility.init(fs);
+                break :blk .{ .util = z };
+            },
+            .modfx => blk: {
+                const z = try gpa.create(dsp.modfx.ModFx);
+                z.* = dsp.modfx.ModFx.init(fs);
+                break :blk .{ .mod = z };
+            },
+            .autofilter => blk: {
+                const z = try gpa.create(dsp.autofilter.AutoFilter);
+                z.* = dsp.autofilter.AutoFilter.init(fs);
+                break :blk .{ .af = z };
+            },
+            .deesser => blk: {
+                const z = try gpa.create(dsp.deesser.DeEsser);
+                z.* = dsp.deesser.DeEsser.init(fs);
+                break :blk .{ .ds = z };
+            },
+            .gate_trans => blk: {
+                const z = try gpa.create(dsp.gate_trans.GateTrans);
+                z.* = dsp.gate_trans.GateTrans.init(fs);
+                break :blk .{ .gt = z };
+            },
+            .lofi => blk: {
+                const z = try gpa.create(dsp.lofi.LoFi);
+                z.* = dsp.lofi.LoFi.init(fs);
+                break :blk .{ .lf = z };
+            },
+            .arpeggiator, .chord, .scale_lock => .{ .midi_pass = {} },
             .sampler => blk: {
                 const z = try gpa.create(dsp.inst.Sampler);
                 z.* = dsp.inst.Sampler.init(fs);
@@ -158,6 +198,13 @@ pub const FxBox = struct {
                 z.deinit(gpa);
                 gpa.destroy(z);
             },
+            .util => |z| gpa.destroy(z),
+            .mod => |z| gpa.destroy(z),
+            .af => |z| gpa.destroy(z),
+            .ds => |z| gpa.destroy(z),
+            .gt => |z| gpa.destroy(z),
+            .lf => |z| gpa.destroy(z),
+            .midi_pass => {},
         }
         gpa.free(b.pads_ovr);
         gpa.destroy(b);
@@ -392,6 +439,7 @@ pub fn latencyOfArmed(kind: F.Kind, p: *const [F.max_params]f32, fs: f64, armed:
         .delay, .multiband => 0,
         .tune => @intCast(dsp.tune.Tune.latencyFor(fs, dsp.tune.modeOf(p, armed))),
         .reverb => dsp.reverb.Reverb.latency,
+        .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock => 0,
         .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm => 0,
         .station => if (station.available) station.latency else 0,
     };
@@ -429,26 +477,79 @@ pub fn compParams(p: *const [F.max_params]f32) dsp.dyn.CompParams {
         .lookahead_ms = p[C.lookahead],
         .makeup_db = p[C.makeup],
         .mix = p[C.mix],
+        .sc_hpf_hz = if (p[C.sc_hpf] >= 20) p[C.sc_hpf] else 20,
+        .auto_release = p[C.auto_release] >= 0.5,
     };
 }
 
 pub fn limParams(p: *const [F.max_params]f32) dsp.dyn.LimParams {
     const L = F.lim;
-    return .{ .input_db = p[L.input], .ceiling_db = p[L.ceiling], .release_ms = p[L.release], .lookahead_ms = p[L.lookahead] };
+    return .{
+        .input_db = p[L.input],
+        .ceiling_db = p[L.ceiling],
+        .release_ms = p[L.release],
+        .lookahead_ms = p[L.lookahead],
+        .true_peak = p[L.true_peak] < 0.5,
+    };
 }
 
 pub fn satParams(p: *const [F.max_params]f32) dsp.sat.Params {
     const S = F.sat;
-    return .{ .drive_db = p[S.drive], .curve = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(p[S.curve], 0, 3)))), .output_db = p[S.output], .mix = p[S.mix] };
+    return .{
+        .drive_db = p[S.drive],
+        .curve = @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(p[S.curve], 0, 3)))),
+        .output_db = p[S.output],
+        .mix = p[S.mix],
+        .bias = p[S.bias],
+        .auto_gain = p[S.auto_gain] >= 0.5,
+    };
 }
 
 pub fn delayParams(p: *const [F.max_params]f32, bpm: f64, bpb: u8, fs: f64) dsp.delay.Params {
     const D = F.delay;
-    const secs: f64 = if (p[D.sync] >= 0.5)
+    const sync = p[D.sync] >= 0.5;
+    const secs: f64 = if (sync)
         F.divisionQuarters(@intFromFloat(@max(0, p[D.division])), bpb) * 60.0 / bpm
     else
         p[D.time] * 0.001;
-    return .{ .time = secs * fs, .feedback = p[D.feedback], .pingpong = p[D.pingpong] >= 0.5, .hp_hz = p[D.hp], .lp_hz = p[D.lp], .mix = p[D.mix] };
+    // Legacy projects saved before Echo v2 have 0 for indices 8..20 (filter_q min is 0.5).
+    const v2 = p[D.filter_q] >= 0.1;
+    const r_secs: f64 = if (sync)
+        F.divisionQuarters(@intFromFloat(@max(0, p[D.r_division])), bpb) * 60.0 / bpm
+    else
+        @max(1.0, p[D.r_time]) * 0.001;
+    const mode: dsp.delay.Mode = if (v2)
+        @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[D.mode]), 0, 3))))
+    else
+        .stereo;
+    const time_mode: dsp.delay.TimeMode = if (v2)
+        @enumFromInt(@as(u8, @intFromFloat(std.math.clamp(@round(p[D.time_mode]), 0, 2))))
+    else
+        .fade;
+    const mix_law: dsp.delay.MixLaw = if (v2)
+        (if (p[D.mix_law] >= 0.5) .linear else .equal_power)
+    else
+        .linear;
+    return .{
+        .time = secs * fs,
+        .feedback = p[D.feedback],
+        .pingpong = p[D.pingpong] >= 0.5,
+        .hp_hz = p[D.hp],
+        .lp_hz = p[D.lp],
+        .mix = p[D.mix],
+        .mode = mode,
+        .time_r = if (mode == .dual_lr) r_secs * fs else null,
+        .offset_frac = if (v2) p[D.offset] else 0,
+        .time_mode = time_mode,
+        .drive = if (v2) p[D.drive] else 0,
+        .mod_rate_hz = if (v2) @max(0.05, p[D.mod_rate]) else 0.6,
+        .mod_depth = if (v2) p[D.mod_depth] else 0,
+        .duck_db = if (v2) p[D.ducking] else 0,
+        .freeze = v2 and p[D.freeze] >= 0.5,
+        .width = if (v2) p[D.width] else 1,
+        .filter_q = if (v2) p[D.filter_q] else 0.7071,
+        .mix_law = mix_law,
+    };
 }
 
 pub fn mbParams(p: *const [F.max_params]f32) dsp.xover.Params {
@@ -486,6 +587,7 @@ pub fn processAt(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, 
         .delay => |*d| {
             const dp = delayParams(params, bpm, bpb, b.fs);
             d.process(&dp, l, r);
+            gr = .{ d.wet_rms[0], d.wet_rms[1], d.duck_gr_db };
         },
         .sat => |*s| {
             const sp = satParams(params);
@@ -513,6 +615,36 @@ pub fn processAt(ref: *const FxRef, params: *const [F.max_params]f32, bpm: f64, 
             z.process(&dsp.reverb.paramsOf(params, bpm, bpb, b.fs), l, r);
             gr = .{ z.wet_level, dbOf(z.duck_gain), dbOf(z.gate_gain) };
         },
+        // ---- Wave 3 SOTA Native FX (R37 §3)
+        .util => |z| {
+            const up = dsp.utility.paramsOf(params[0..32]);
+            z.process(&up, l, r);
+        },
+        .mod => |z| {
+            const mp = dsp.modfx.paramsOf(params[0..32], bpm, bpb);
+            z.process(&mp, l, r);
+            gr = .{ z.wet_rms[0], z.wet_rms[1], z.lfo_l };
+        },
+        .af => |z| {
+            const ap = dsp.autofilter.paramsOf(params[0..32], bpm, bpb);
+            z.process(&ap, l, r, if (key) |k| k[0] else null, if (key) |k| k[1] else null);
+            gr = .{ z.cutoff_hz, z.env_val, z.lfo_val };
+        },
+        .ds => |z| {
+            const dp = dsp.deesser.paramsOf(params[0..32]);
+            z.process(&dp, l, r);
+            gr[0] = z.gr_db;
+        },
+        .gt => |z| {
+            const gp = dsp.gate_trans.paramsOf(params[0..32]);
+            z.process(&gp, l, r);
+            gr = .{ z.gr_db, z.trans_db, if (z.gate_open) 1.0 else 0.0 };
+        },
+        .lf => |z| {
+            const lp = dsp.lofi.paramsOf(params[0..32]);
+            z.process(&lp, l, r);
+        },
+        .midi_pass => return,
         // ---- D79 analysis: audio untouched, samples to the tap (loudness meters there)
         .tap => |z| z.put(l, r, if (b.kind == .loudness) params[F.loud.reset] else 0),
         .smp, .drm, .spc, .fmz, .stn => return, // instruments: `processInst`

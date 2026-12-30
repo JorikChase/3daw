@@ -324,10 +324,13 @@ test "D122: every workspace is one click away in the workspace menu at any windo
     av.openShipped(&f.v);
     try f.frame();
     try testing.expect(f.v.ws.list.items.len >= 4);
-    // 1024 pt (where tabs used to hide behind a "+N" chip): the menu lists them all
+    // 1024 pt (where tabs used to hide behind a "+N" chip): right-clicking layouts_button lists them all
     f.v.resize(1024, 640, 2);
     try f.frame();
-    try f.click(.layouts_button, .{});
+    const lb = f.v.findNode(.layouts_button) orelse return error.NoButton;
+    try f.v.inject(.{ .pointer_down = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + lb.rect.h / 2, .button = .right } });
+    try f.v.inject(.{ .pointer_up = .{ .x = lb.rect.x + lb.rect.w / 2, .y = lb.rect.y + lb.rect.h / 2 } });
+    try f.frame();
     try testing.expect(f.v.ctx.open);
     const last = f.v.ws.list.items[f.v.ws.list.items.len - 1];
     var hit: ?u8 = null;

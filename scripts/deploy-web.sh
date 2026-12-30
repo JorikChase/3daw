@@ -18,5 +18,5 @@ printf '{"commit":"%s","built":"%s"}\n' "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 
 # Cache-bust the entry points per commit (Caddy also sends no-cache).
 sed -i '' "s/3daw\.js\"/3daw.js?v=$SHA\"/; s/<title>\([^<]*\)<\/title>/<title>\1 ($SHA)<\/title>/" "$OUT/index.html"
 ssh iori-vps 'mkdir -p /var/www/3daw'
-rsync -az --delete --exclude '__shots/' "$OUT/" iori-vps:/var/www/3daw/
+rsync -az --delete --exclude '__shots/' --exclude 'updates/' "$OUT/" iori-vps:/var/www/3daw/
 echo "deployed $SHA → https://3die.fr/3daw/"

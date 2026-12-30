@@ -9,6 +9,7 @@
 //! <prefs>/tickets-queue/ and are retried every minute.
 const std = @import("std");
 const builtin = @import("builtin");
+const app_build = @import("app_build");
 const mcp = @import("mcp");
 const ui = @import("ui");
 const sounds = @import("sounds");
@@ -91,8 +92,7 @@ fn loadCfg(app: *App) void {
     const s = &app.dt;
     if (s.loaded) return;
     s.loaded = true;
-    @memcpy(s.url[0..default_url.len], default_url);
-    s.url_len = default_url.len;
+    setCfg(s, default_url, app_build.ticket_key);
     var pb: [600]u8 = undefined;
     if (prefsPath(app, &pb, "tickets.zon")) |p| {
         if (Io.Dir.cwd().readFileAlloc(app.io, p, app.gpa, .limited(4096))) |text| {
@@ -101,12 +101,20 @@ fn loadCfg(app: *App) void {
             defer app.gpa.free(z);
             if (std.zon.parse.fromSliceAlloc(Cfg, app.gpa, z, null, .{ .ignore_unknown_fields = true })) |c| {
                 defer std.zon.parse.free(app.gpa, c);
-                setCfg(s, c.url, c.key);
+                const next_url = if (c.url.len > 0) c.url else s.url[0..s.url_len];
+                const next_key = if (c.key.len > 0) c.key else s.key[0..s.key_len];
+                setCfg(s, next_url, next_key);
             } else |_| {}
         } else |_| {}
     }
-    if (std.c.getenv("3DAW_TICKETS_URL")) |u| setCfg(s, std.mem.span(u), s.key[0..s.key_len]);
-    if (std.c.getenv("3DAW_TICKETS_KEY")) |k| setCfg(s, s.url[0..s.url_len], std.mem.span(k));
+    if (std.c.getenv("3DAW_TICKETS_URL")) |u| {
+        const uv = std.mem.span(u);
+        if (uv.len > 0) setCfg(s, uv, s.key[0..s.key_len]);
+    }
+    if (std.c.getenv("3DAW_TICKETS_KEY")) |k| {
+        const kv = std.mem.span(k);
+        if (kv.len > 0) setCfg(s, s.url[0..s.url_len], kv);
+    }
 }
 
 fn setCfg(s: *State, url: []const u8, key: []const u8) void {
@@ -216,10 +224,24 @@ fn ticketsConfig(app: *App, args_json: []const u8) !void {
     setCfg(s, url orelse s.url[0..s.url_len], key orelse s.key[0..s.key_len]);
     saveCfg(app) catch |e| {
         var b: [120]u8 = undefined;
+        if (viewOf(app)) |vw| if (vw.dt.report.open) {
+            vw.dt.report.sending = false;
+            vw.dt.report.ok = false;
+            vw.dt.report.status.set("Could not save tickets.zon.");
+        };
         return say(app, std.fmt.bufPrint(&b, "  could not save tickets.zon: {s}", .{@errorName(e)}) catch "  save failed");
     };
     var b: [200]u8 = undefined;
     say(app, std.fmt.bufPrint(&b, "  tickets go to {s} with key {s}… (saved in the prefs folder, readable only by you)", .{ s.url[0..s.url_len], s.key[0..@min(8, s.key_len)] }) catch "  saved");
+    if (s.key_len > 0) {
+        s.next_retry_ns = 0;
+        retryQueue(app);
+        if (viewOf(app)) |vw| if (vw.dt.report.open and vw.dt.report.sending and s.send == null) {
+            vw.dt.report.sending = false;
+            vw.dt.report.ok = true;
+            vw.dt.report.status.set("Key saved \u{2014} click Send to file your report.");
+        };
+    }
 }
 
 fn finishCall(app: *App, c: *Call) void {
@@ -411,7 +433,7 @@ fn share(app: *App, origin_in: Origin, note_in: []const u8, content_in: []const 
     const qname = try std.fmt.allocPrint(a, "{d}-{s}.json", .{ @as(u64, @intCast(@max(0, @divTrunc(Io.Timestamp.now(app.io, .real).toNanoseconds(), 1000)))), if (origin == .report) "report" else @tagName(panel) });
     const qpath = queueWrite(app, qname, body.written());
     if (s.key_len == 0) {
-        if (vw) |v| origin.result(v, false, "Saved, not sent: no ticket key yet. Run tickets_config key=… in the Command line.");
+        if (vw) |v| origin.result(v, false, "Saved locally \u{2014} click Set key to add your tester key and send.");
         if (qpath) |q| app.gpa.free(q);
         return;
     }

@@ -30,17 +30,38 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("secret key written to {s} (keep it private and backed up)\npublic key: {x}\n", .{ args[2], &kp.public_key.toBytes() });
         return;
     }
-    var o: struct { zip: ?[]const u8 = null, url: ?[]const u8 = null, version: ?[]const u8 = null, build: ?u32 = null, build_id: []const u8 = "", min_macos: []const u8 = "", notes: []const u8 = "", key: ?[]const u8 = null, out: ?[]const u8 = null, manifest: ?[]const u8 = null, pubkey: ?[]const u8 = null } = .{};
+    var o: struct { zip: ?[]const u8 = null, url: ?[]const u8 = null, overlay: ?[]const u8 = null, overlay_url: ?[]const u8 = null, deps_hash: []const u8 = "", version: ?[]const u8 = null, build: ?u32 = null, build_id: []const u8 = "", min_macos: []const u8 = "", notes: []const u8 = "", key: ?[]const u8 = null, out: ?[]const u8 = null, manifest: ?[]const u8 = null, pubkey: ?[]const u8 = null } = .{};
     var i: usize = 2;
     while (i + 1 < args.len) : (i += 2) {
         const k = args[i];
         const v = args[i + 1];
-        if (std.mem.eql(u8, k, "--zip")) o.zip = v else if (std.mem.eql(u8, k, "--url")) o.url = v else if (std.mem.eql(u8, k, "--version")) o.version = v else if (std.mem.eql(u8, k, "--build")) o.build = try std.fmt.parseInt(u32, v, 10) else if (std.mem.eql(u8, k, "--build-id")) o.build_id = v else if (std.mem.eql(u8, k, "--min-macos")) o.min_macos = v else if (std.mem.eql(u8, k, "--notes")) o.notes = v else if (std.mem.eql(u8, k, "--key")) o.key = v else if (std.mem.eql(u8, k, "--out")) o.out = v else if (std.mem.eql(u8, k, "--manifest")) o.manifest = v else if (std.mem.eql(u8, k, "--pubkey")) o.pubkey = v else return usage();
+        if (std.mem.eql(u8, k, "--zip")) o.zip = v else if (std.mem.eql(u8, k, "--url")) o.url = v else if (std.mem.eql(u8, k, "--overlay")) o.overlay = v else if (std.mem.eql(u8, k, "--overlay-url")) o.overlay_url = v else if (std.mem.eql(u8, k, "--deps-hash")) o.deps_hash = v else if (std.mem.eql(u8, k, "--version")) o.version = v else if (std.mem.eql(u8, k, "--build")) o.build = try std.fmt.parseInt(u32, v, 10) else if (std.mem.eql(u8, k, "--build-id")) o.build_id = v else if (std.mem.eql(u8, k, "--min-macos")) o.min_macos = v else if (std.mem.eql(u8, k, "--notes")) o.notes = v else if (std.mem.eql(u8, k, "--key")) o.key = v else if (std.mem.eql(u8, k, "--out")) o.out = v else if (std.mem.eql(u8, k, "--manifest")) o.manifest = v else if (std.mem.eql(u8, k, "--pubkey")) o.pubkey = v else return usage();
     }
     if (std.mem.eql(u8, cmd, "make")) {
         var hex: [64]u8 = undefined;
         const size = try update.hashFile(io, o.zip orelse return usage(), &hex);
-        var m: update.Manifest = .{ .version = o.version orelse return usage(), .build = o.build orelse return usage(), .build_id = o.build_id, .url = o.url orelse return usage(), .sha256 = &hex, .size = size, .min_macos = o.min_macos, .notes = o.notes };
+        var ohex: [64]u8 = undefined;
+        var osize: u64 = 0;
+        const has_overlay = o.overlay != null and o.overlay_url != null;
+        if (has_overlay) {
+            osize = try update.hashFile(io, o.overlay.?, &ohex);
+            _ = try update.source(o.overlay_url.?);
+        }
+        var m: update.Manifest = .{
+            .schema = if (has_overlay) 2 else 1,
+            .version = o.version orelse return usage(),
+            .build = o.build orelse return usage(),
+            .build_id = o.build_id,
+            .url = o.url orelse return usage(),
+            .sha256 = &hex,
+            .size = size,
+            .min_macos = o.min_macos,
+            .notes = o.notes,
+            .overlay_url = if (has_overlay) o.overlay_url.? else "",
+            .overlay_sha256 = if (has_overlay) &ohex else "",
+            .overlay_size = osize,
+            .deps_hash = o.deps_hash,
+        };
         _ = try update.source(m.url); // https only
         var sig: [128]u8 = undefined;
         if (o.key) |kf| {
@@ -54,7 +75,7 @@ pub fn main(init: std.process.Init) !void {
         try std.json.Stringify.value(m, .{ .whitespace = .indent_2 }, &aw.writer);
         try aw.writer.writeByte('\n');
         if (o.out) |p| try cwd.writeFile(io, .{ .sub_path = p, .data = aw.written() }) else std.debug.print("{s}", .{aw.written()});
-        std.debug.print("{s}: {s} build {d}, {d} bytes, sha256 {s}, {s}\n", .{ o.out orelse "stdout", m.version, m.build, size, &hex, if (m.sig.len > 0) "signed" else "UNSIGNED" });
+        std.debug.print("{s}: {s} build {d} (schema {d}), {d} bytes{s}, {s}\n", .{ o.out orelse "stdout", m.version, m.build, m.schema, size, if (has_overlay) " + thin overlay" else "", if (m.sig.len > 0) "signed" else "UNSIGNED" });
         return;
     }
     if (std.mem.eql(u8, cmd, "verify")) {

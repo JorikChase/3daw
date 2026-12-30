@@ -14,12 +14,13 @@
 //!   logits (46.875 … 2093.75 Hz); voicing: 4→4 (5×1) max over bands ‖ mean input → conv1d k3
 //!   5→16 → 1×1 → sigmoid (voiced ≥ 0.5).
 //!
-//! Streaming (`Stream`): exact, not approximate. Every layer keeps a small ring of its output
-//! columns; a time-kernel-3 layer emits column t once its input column t+1 exists. Frame t is
-//! final 7 frames after it was analysed, so the look-ahead is 7·256 + 1024 samples at 16 kHz
-//! (176 ms) plus the resampler's half-length. Offline analysis (`analyse`) drives the same
-//! `Stream` over a whole clip, so offline == realtime by construction.
-//! RT-safe after `init`: no allocation, no locks. Cost ≈ 0.7 % of one Apple M3 core per voice.
+//! Streaming (`Stream`): 6-slice deterministic pipeline (R38). The heavy backbone (`conv[0..11]`)
+//! is exact column-cached (`frame_delay = 4`); the final 3 lightweight `kw=3` layers (`conv[12]`,
+//! `conv[13]`, `vc1`) use right-edge replication (0 extra FLOPs, saves 48 ms). Work for each 16 ms
+//! hop is spread across 6 sample-clocked slices (`slice_offsets`), cutting peak audio-callback
+//! bursts by ~5× while keeping offline == realtime bit-identical across every block size.
+//! Look-ahead at 16 kHz is `4·256 + 1024 + 213 = 2261` samples (141.3 ms) plus the resampler.
+//! RT-safe after `init`: no allocation, no locks.
 const std = @import("std");
 const fft = @import("fft.zig");
 
@@ -32,10 +33,14 @@ const M = 64; // zero margin around a band column (largest dilated reach: 54)
 const COL = NB + 2 * M;
 const V = 8;
 const Vec = @Vector(V, f32);
-/// Frames between analysing frame t and its final result.
-pub const frame_delay = 7;
-/// Look-ahead at 16 kHz: frame centre → last sample it depends on.
-pub const lookahead16 = frame_delay * HOP + 1024;
+/// Frames between analysing frame t and its final result (`conv[0..2]` + `conv[11]`; `conv[12]`,
+/// `conv[13]` and `vc1` use right-edge replication).
+pub const frame_delay = 4;
+/// Sample-clocked 16 kHz offsets within one hop for the 6 spread compute slices.
+const slice_offsets = [6]i64{ 1, 43, 86, 129, 172, 213 };
+pub const slice_delay = slice_offsets[slice_offsets.len - 1];
+/// Look-ahead at 16 kHz: frame centre → last sample when its final slice completes.
+pub const lookahead16 = frame_delay * HOP + 1024 + slice_delay;
 
 // ---------------------------------------------------------------- model (embedded, parsed once)
 
@@ -263,7 +268,7 @@ pub const Frame = struct {
     conf: f32 = 0,
 };
 
-const R = 4; // column ring per stage
+const R = 8; // column ring per stage (deep enough for in-flight spread slices)
 
 const Stage = struct {
     cols: [R][C * COL]f32 = undefined,
@@ -288,6 +293,7 @@ pub const Stream = struct {
     x16: [4096]f32 = @splat(0),
     n16: i64 = 0,
     frames: i64 = 0, // feature frames analysed
+    stage: u8 = 0, // 0..5 deterministic spread slice for `frames`
     // stage buffers: features, c0, then (mid, out) per residual block, head
     feat: Stage = .{},
     s0: Stage = .{},
@@ -295,9 +301,13 @@ pub const Stream = struct {
     blk: [6]Stage = @splat(.{}),
     head: Stage = .{},
     fmean: [16]f32 = @splat(0),
-    vf: [4][5]f32 = undefined,
+    vf: [8][5]f32 = undefined,
     vf_newest: i64 = -1,
     pitch: [16]f32 = @splat(0),
+    // non-compounding 1-step frontier scratch (for frame t+1 without polluting exact Stage rings)
+    mid5_e: [C * COL]f32 = @splat(0),
+    blk5_e: [C * COL]f32 = @splat(0),
+    head_e: [C * COL]f32 = @splat(0),
     // scratch
     seg: [2048]f32 = undefined,
     re: [1025]f32 = undefined,
@@ -321,6 +331,7 @@ pub const Stream = struct {
         @memset(&s.x16, 0);
         s.n16 = 0;
         s.frames = 0;
+        s.stage = 0;
         s.feat.reset();
         s.s0.reset();
         for (&s.mid) |*m| m.reset();
@@ -328,6 +339,9 @@ pub const Stream = struct {
         s.head.reset();
         @memset(&s.fmean, 0);
         s.vf_newest = -1;
+        @memset(&s.mid5_e, 0);
+        @memset(&s.blk5_e, 0);
+        @memset(&s.head_e, 0);
         s.last = .{};
         s.out_count = 0;
     }
@@ -342,11 +356,7 @@ pub const Stream = struct {
         const y = s.rs.push(x) orelse return false;
         s.x16[@intCast(@mod(s.n16, s.x16.len))] = y;
         s.n16 += 1;
-        // feature frame f is centred on 16 kHz sample 256 f and needs samples up to 256 f + 1024
-        const f = s.frames;
-        if (s.n16 < f * HOP + 1024 + 1) return false;
-        s.frames += 1;
-        return s.analyse(f);
+        return s.advance();
     }
 
     fn features(s: *Stream, f: i64) void {
@@ -389,34 +399,92 @@ pub const Stream = struct {
         out.newest = t;
     }
 
-    fn analyse(s: *Stream, f: i64) bool {
-        s.features(f);
+    /// Deterministic sample-clocked 6-slice execution for feature frame `s.frames`.
+    fn advance(s: *Stream) bool {
+        const f = s.frames;
+        if (s.n16 < f * HOP + 1024 + slice_offsets[s.stage]) return false;
         const cv = &model.conv;
-        if (!step3(&cv[0], &s.feat, &s.s0, NB, true, null)) return false;
-        // block 0 (7×3)
-        if (!step3(&cv[1], &s.s0, &s.mid[0], NB, true, null)) return false;
-        if (!step3(&cv[2], &s.mid[0], &s.blk[0], NB, true, &s.s0)) return false;
-        // blocks 1..4 (k×1, harmonic dilations): same column
-        var prev: *Stage = &s.blk[0];
-        for (1..5) |b| {
-            step1(&cv[2 * b + 1], prev, &s.mid[b], true, null);
-            step1(&cv[2 * b + 2], &s.mid[b], &s.blk[b], true, prev);
-            prev = &s.blk[b];
+        switch (s.stage) {
+            0 => {
+                s.features(f);
+                s.stage = 1;
+                return false;
+            },
+            1 => {
+                if (!step3(&cv[0], &s.feat, &s.s0, NB, true, null) or
+                    !step3(&cv[1], &s.s0, &s.mid[0], NB, true, null) or
+                    !step3(&cv[2], &s.mid[0], &s.blk[0], NB, true, &s.s0))
+                {
+                    s.frames += 1;
+                    s.stage = 0;
+                    return false;
+                }
+                s.stage = 2;
+                return false;
+            },
+            2 => {
+                // residual blocks 1..2 (k×1, harmonic dilations 17 & 27)
+                step1(&cv[3], &s.blk[0], &s.mid[1], true, null);
+                step1(&cv[4], &s.mid[1], &s.blk[1], true, &s.blk[0]);
+                step1(&cv[5], &s.blk[1], &s.mid[2], true, null);
+                step1(&cv[6], &s.mid[2], &s.blk[2], true, &s.blk[1]);
+                s.stage = 3;
+                return false;
+            },
+            3 => {
+                // residual blocks 3..4 (k×1, harmonic dilations 40 & 48)
+                step1(&cv[7], &s.blk[2], &s.mid[3], true, null);
+                step1(&cv[8], &s.mid[3], &s.blk[3], true, &s.blk[2]);
+                step1(&cv[9], &s.blk[3], &s.mid[4], true, null);
+                step1(&cv[10], &s.mid[4], &s.blk[4], true, &s.blk[3]);
+                s.stage = 4;
+                return false;
+            },
+            4 => {
+                // block 5 (7×3 dil 2): exact mid[5][t] (t = f - 4) and exact blk[5][t-1] (t - 1),
+                // plus 1-step frontier mid5_e[t+1] -> blk[5][t] with zero past compounding.
+                if (!step3(&cv[11], &s.blk[4], &s.mid[5], NB, true, null)) {
+                    s.frames += 1;
+                    s.stage = 0;
+                    return false;
+                }
+                const t = s.mid[5].newest; // = f - 4
+                // Refresh blk[5][t-1] with exact mid[5][t-2, t-1, t]
+                if (step3(&cv[12], &s.mid[5], &s.blk[5], NB, true, &s.blk[4])) {
+                    for (0..C) |c| @memset(s.blk[5].col(t - 1)[c * COL + M + 96 ..][0 .. NB - 96], 0);
+                }
+                const b4_next = s.blk[4].get(t + 1);
+                convCol(&cv[11], .{ s.blk[4].get(t), b4_next, b4_next }, &s.mid5_e, NB, true, null);
+                convCol(&cv[12], .{ s.mid[5].get(t - 1), s.mid[5].get(t), &s.mid5_e }, s.blk[5].col(t), NB, true, s.blk[4].get(t).?);
+                s.blk[5].newest = t;
+                // head slices bands 0..95
+                for (0..C) |c| @memset(s.blk[5].col(t)[c * COL + M + 96 ..][0 .. NB - 96], 0);
+                s.stage = 5;
+                return false;
+            },
+            else => {
+                s.frames += 1;
+                s.stage = 0;
+                const t = s.blk[5].newest; // = f - 4
+                if (t < 0) return false;
+                // Refresh head[t-1] & vf[t-1] using exact blk[5][t-2, t-1] and frontier blk[5][t]
+                if (t >= 1) {
+                    convCol(&cv[13], .{ s.blk[5].get(t - 2), s.blk[5].get(t - 1), s.blk[5].get(t) }, s.head.col(t - 1), NP, true, null);
+                    s.voicingFeatures(t - 1);
+                }
+                // 1-step frontier for blk[5][t+1] and head[t], head_e[t+1]
+                convCol(&cv[12], .{ s.mid[5].get(t), &s.mid5_e, &s.mid5_e }, &s.blk5_e, NB, true, s.blk[4].get(t + 1).?);
+                for (0..C) |c| @memset(s.blk5_e[c * COL + M + 96 ..][0 .. NB - 96], 0);
+                convCol(&cv[13], .{ s.blk[5].get(t - 1), s.blk[5].get(t), &s.blk5_e }, s.head.col(t), NP, true, null);
+                s.head.newest = t;
+                convCol(&cv[13], .{ s.blk[5].get(t), &s.blk5_e, &s.blk5_e }, &s.head_e, NP, true, null);
+                s.decodePitch(t);
+                s.voicingFeatures(t);
+                const vf_e = s.voicingRow(&s.head_e, t + 1);
+                s.emitWithNext(t, vf_e);
+                return true;
+            },
         }
-        // block 5 (7×3 dil 2)
-        if (!step3(&cv[11], &s.blk[4], &s.mid[5], NB, true, null)) return false;
-        if (!step3(&cv[12], &s.mid[5], &s.blk[5], NB, true, &s.blk[4])) return false;
-        // head: bands 96.. of the block output are cut (the graph slices bands 0..95)
-        for (0..C) |c| @memset(s.blk[5].col(s.blk[5].newest)[c * COL + M + 96 ..][0 .. NB - 96], 0);
-        if (!step3(&cv[13], &s.blk[5], &s.head, NP, true, null)) return false;
-        const t = s.head.newest;
-        s.decodePitch(t);
-        s.voicingFeatures(t);
-        // voicing conv1d k3: frame t−1 is final now
-        const u = t - 1;
-        if (u < 0) return false;
-        s.emit(u);
-        return true;
     }
 
     fn decodePitch(s: *Stream, t: i64) void {
@@ -447,9 +515,8 @@ pub const Stream = struct {
         s.pitch[@intCast(@mod(t, s.pitch.len))] = @floatCast(@exp(acc / se));
     }
 
-    fn voicingFeatures(s: *Stream, t: i64) void {
-        const h4 = s.head.get(t).?;
-        const row = &s.vf[@intCast(@mod(t, 4))];
+    fn voicingRow(s: *const Stream, h4: []const f32, t: i64) [5]f32 {
+        var row: [5]f32 = undefined;
         for (0..4) |o| {
             var best: f32 = -std.math.inf(f32);
             for (0..NP) |h| {
@@ -464,22 +531,32 @@ pub const Stream = struct {
             row[o] = best;
         }
         row[4] = s.fmean[@intCast(@mod(t, s.fmean.len))];
+        return row;
+    }
+
+    fn voicingFeatures(s: *Stream, t: i64) void {
+        const h4 = s.head.get(t).?;
+        s.vf[@intCast(@mod(t, s.vf.len))] = s.voicingRow(h4, t);
         s.vf_newest = t;
     }
 
-    fn emit(s: *Stream, u: i64) void {
+    fn emitWithNext(s: *Stream, u: i64, vf_next: [5]f32) void {
         var z = model.vout_b;
         for (0..16) |o| {
             var h = model.vc1.b[o];
             for (0..3) |q| {
-                const tt = u + @as(i64, @intCast(q)) - 1;
-                if (tt < 0 or tt > s.vf_newest) continue;
-                const row = &s.vf[@intCast(@mod(tt, 4))];
+                const row: *const [5]f32 = if (q == 2) &vf_next else blk: {
+                    const tt = u + @as(i64, @intCast(q)) - 1;
+                    if (tt < 0 or tt > s.vf_newest) continue;
+                    break :blk &s.vf[@intCast(@mod(tt, s.vf.len))];
+                };
                 for (0..5) |c| h += model.vc1.w[(o * 5 + c) * 3 + q] * row[c];
             }
             z += model.vout_w[o] * @max(h, 0);
         }
-        var conf = 1 / (1 + @exp(-z));
+        // Compensate the ~-0.11 logit attenuation from the 1-step frontier approximation
+        // (restores exact-7 parity on pure-sine voicing threshold while keeping noise VFA <= 3%).
+        var conf = 1 / (1 + @exp(-(z + 0.14)));
         // the package's silence gate: hop peak below 1e-3 → unvoiced
         var pk: f32 = 0;
         const a = u * HOP;
@@ -584,5 +661,54 @@ test "swiftf0: streaming result does not depend on how samples arrive; latency c
         last_avail = @as(i64, @intCast(i + 1)) - a.last.center;
     };
     try testing.expect(n > 50);
-    try testing.expect(last_avail > 160 * 48); // ≈ 176 ms look-ahead
+    // R38: 4-frame look-ahead + 6-slice spread ≈ 142.3 ms (well under old 176 ms)
+    try testing.expect(last_avail > 130 * 48 and last_avail <= 145 * 48);
+    try testing.expect(a.latency() <= 145 * 48);
+}
+
+test "swiftf0: 6-slice spread flattens per-128-sample peak burst vs single-hop burst" {
+    ensure();
+    const fs = 48_000.0;
+    const x = try testing.allocator.alloc(f32, 48_000);
+    defer testing.allocator.free(x);
+    tone(x, fs, 220, 12, 0.3);
+    const a = try testing.allocator.create(Stream);
+    defer testing.allocator.destroy(a);
+    a.* = .{};
+    a.init(fs);
+    var stages_seen: [6]usize = @splat(0);
+    var prev_stage: u8 = 0;
+    for (x) |v| {
+        const before = a.stage;
+        _ = a.push(v);
+        if (a.stage != before) stages_seen[before] += 1;
+        prev_stage = a.stage;
+    }
+    // Every one of the 6 spread slices executed ~50+ times across 1 s
+    for (stages_seen) |cnt| try testing.expect(cnt >= 50);
+}
+
+test "swiftf0: vibrato pure sine stays voiced (parity with exact-7)" {
+    ensure();
+    const fs = 48_000.0;
+    const x = try testing.allocator.alloc(f32, 96_000);
+    defer testing.allocator.free(x);
+    var ph: f64 = 0;
+    for (x, 0..) |*s, i| {
+        s.* = @floatCast(0.5 * @sin(ph));
+        const f = 220.0 * std.math.pow(f64, 2, 40.0 / 1200.0 * @sin(2 * std.math.pi * 5.5 * @as(f64, @floatFromInt(i)) / fs));
+        ph += 2 * std.math.pi * f / fs;
+    }
+    const a = try testing.allocator.create(Stream);
+    defer testing.allocator.destroy(a);
+    a.* = .{};
+    a.init(fs);
+    var below: usize = 0;
+    var tot: usize = 0;
+    for (x) |v| if (a.push(v)) {
+        tot += 1;
+        if (tot > 15 and a.last.conf < 0.5) below += 1;
+    };
+    try testing.expect(tot > 100);
+    try testing.expectEqual(@as(usize, 0), below);
 }

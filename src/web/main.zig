@@ -504,7 +504,7 @@ fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
             // the browser keeps one working copy (autosaved); Save hands it out as a download
             .save, .save_as => _ = web_save(),
             .open => page_action = 1,
-            .new, .save_copy, .export_als => app.say(.info, "New, Save a Copy and Export .als are in the desktop app (the browser keeps one working copy)", .{}),
+            .new, .save_copy, .export_als, .import_dawproject, .export_dawproject => app.say(.info, "New, Save a Copy and Import/Export .als/.dawproject are in the desktop app (the browser keeps one working copy)", .{}),
         },
         .missing_media => |x| return missingRequest(x),
         .drag_peek => {}, // D188: the outline shows one bar and the name (no files to read here)
@@ -513,6 +513,7 @@ fn hostPlugin(_: *anyopaque, r: T.Request) anyerror!void {
         .pattern_file => |x| return patternFile(x),
         .browser_add_folder => app.say(.info, "Places folders need the desktop app (the browser cannot index a folder); drop files or use Open folder…", .{}),
         .inst_preset, .rack_pick, .rack_item => app.say(.warn, "Instrument presets and the Sampler Rack's file picks are desktop-only for now", .{}),
+        .sonify_helix => app.say(.info, "Helix ATG Sonifier is available in the desktop app", .{}),
         else => app.say(.warn, "Plugins (VST3, AU, CLAP) and the sandbox {s}", .{desktop_only}),
     }
 }

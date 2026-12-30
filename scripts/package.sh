@@ -20,14 +20,22 @@ git -C "$REPO" worktree add --detach "$WORK" "$REF" >/dev/null
 trap 'git -C "$REPO" worktree remove --force "$WORK" >/dev/null 2>&1 || true' EXIT
 
 # git-ignored dependencies come from the main checkout
-for d in src/ui/deps src/plugins/deps src/link/deps; do
+for d in src/ui/deps src/plugins/deps src/link/deps src/synth/deps; do
   [ -e "$REPO/$d" ] && ln -s "$REPO/$d" "$WORK/$d"
 done
+# D199: optional cache reuse for fast local packaging (TDAW_SHARE_CACHE=1)
+CACHE_ARGS=
+if [ "${TDAW_SHARE_CACHE:-0}" = "1" ]; then
+  [ -d "$REPO/src/collab/target" ] && export CARGO_TARGET_DIR="$REPO/src/collab/target"
+  CACHE_ARGS="--cache-dir $REPO/.zig-cache"
+fi
 
 (
   cd "$WORK"
   # Native build (an explicit -Dtarget makes Zig cross-compile without the SDK's frameworks).
-  MACOSX_DEPLOYMENT_TARGET=$MINOS zig build app -Doptimize=ReleaseFast -Dminos="$MINOS" -p "$WORK/out"
+  # D199: dynamic_deps=true splits heavy engines into .dylibs for fast relinks and thin updates.
+  # shellcheck disable=SC2086
+  MACOSX_DEPLOYMENT_TARGET=$MINOS zig build app -Doptimize=ReleaseFast -Ddynamic_deps=true -Dminos="$MINOS" $CACHE_ARGS -p "$WORK/out"
 )
 VERSION=$(plutil -extract CFBundleShortVersionString raw "$WORK/out/3DAW.app/Contents/Info.plist")
 BUILD=$(plutil -extract CFBundleVersion raw "$WORK/out/3DAW.app/Contents/Info.plist")

@@ -49,7 +49,7 @@ pub const dot_min: f32 = 9;
 /// Most step hit targets per frame (milestones first).
 const max_hits = 700;
 
-pub const Btn = enum(u8) { fit, zoom_in, zoom_out, back, fwd, fork, name, edit_ok, edit_cancel, set_b, compare, merge, pick, close_cmp, apply, all_mine, all_theirs, ab_render, ab_a, ab_b, ab_play, ab_stop, rows_up, rows_down };
+pub const Btn = enum(u8) { fit, zoom_in, zoom_out, back, fwd, prev_save, next_save, save_now, fork, name, edit_ok, edit_cancel, set_b, compare, merge, pick, close_cmp, apply, all_mine, all_theirs, ab_render, ab_a, ab_b, ab_play, ab_stop, rows_up, rows_down };
 /// Height of the compare / merge pane's title row and of one conflict row.
 pub const pane_head_h: f32 = 24;
 pub const conf_row_h: f32 = 20;
@@ -186,12 +186,83 @@ fn span(ms: i64, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d} days", .{@divFloor(s, 86400)}) catch "";
 }
 
-/// Branch colours: the main line in the accent, the others from a fixed ring.
+/// True when the timeline canvas sits on a light surface (Win 3.11, Paper Light, etc.).
+fn lightCanvas(t: *const tk.Tokens) bool {
+    const c = t.surface_inset;
+    const r: f32 = @floatFromInt(c & 0xff);
+    const g: f32 = @floatFromInt((c >> 8) & 0xff);
+    const b: f32 = @floatFromInt((c >> 16) & 0xff);
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 135.0;
+}
+
+/// Contrast-safe emerald green for added clips & Saved checkpoints across light and dark themes.
+fn okGreen(t: *const tk.Tokens) tk.Rgba {
+    return if (lightCanvas(t)) tk.rgba(22, 128, 52, 255) else tk.rgba(98, 210, 111, 255);
+}
+
+/// Contrast-safe amber/gold ink on the timeline / compare surfaces.
+fn warnInk(t: *const tk.Tokens) tk.Rgba {
+    return if (lightCanvas(t)) tk.rgba(148, 86, 0, 255) else t.state_warn;
+}
+
+/// Branch colours: the main line in the accent, the others from a theme-adaptive high-contrast ring.
 pub fn branchColor(t: *const tk.Tokens, b: u32) tk.Rgba {
     if (b == nil) return t.text_dim;
     if (b == 0) return t.accent;
-    const palette = [_]tk.Rgba{ tk.rgba(76, 194, 214, 255), tk.rgba(170, 120, 255, 255), tk.rgba(98, 210, 111, 255), tk.rgba(240, 110, 170, 255), tk.rgba(245, 197, 66, 255), tk.rgba(120, 160, 255, 255) };
+    const dark_palette = [_]tk.Rgba{ tk.rgba(76, 194, 214, 255), tk.rgba(170, 120, 255, 255), tk.rgba(98, 210, 111, 255), tk.rgba(240, 110, 170, 255), tk.rgba(245, 197, 66, 255), tk.rgba(120, 160, 255, 255) };
+    const light_palette = [_]tk.Rgba{ tk.rgba(12, 118, 140, 255), tk.rgba(108, 56, 188, 255), tk.rgba(24, 128, 54, 255), tk.rgba(176, 36, 98, 255), tk.rgba(154, 96, 0, 255), tk.rgba(38, 78, 186, 255) };
+    const palette = if (lightCanvas(t)) light_palette else dark_palette;
     return palette[(b - 1) % palette.len];
+}
+
+/// Count save checkpoints (`Flag.save | Flag.save_as | Flag.copy`) and steps from `g.saved` to `g.head`.
+const SaveStats = struct { saves: u32 = 0, unsaved_steps: u32 = 0, at_saved: bool = false, prev_save: u32 = nil, next_save: u32 = nil };
+
+fn saveStats(g: *const G.Graph) SaveStats {
+    var out: SaveStats = .{};
+    const save_mask = Flag.save | Flag.save_as | Flag.copy;
+    const head_x = if (g.head < g.nodes.len) g.nodes[g.head].x_ms else 0;
+    var best_prev_x: i64 = std.math.minInt(i64);
+    var best_next_x: i64 = std.math.maxInt(i64);
+    for (g.nodes, 0..) |n, idx| {
+        const id: u32 = @intCast(idx);
+        const is_save = (n.flags & save_mask) != 0 or id == g.saved;
+        if (!is_save) continue;
+        out.saves += 1;
+        if (id != g.head) {
+            if (n.x_ms < head_x or (n.x_ms == head_x and id < g.head)) {
+                if (n.x_ms > best_prev_x or (n.x_ms == best_prev_x and id > out.prev_save)) {
+                    best_prev_x = n.x_ms;
+                    out.prev_save = id;
+                }
+            } else {
+                if (n.x_ms < best_next_x or (n.x_ms == best_next_x and (out.next_save == nil or id < out.next_save))) {
+                    best_next_x = n.x_ms;
+                    out.next_save = id;
+                }
+            }
+        }
+    }
+    if (g.saved != nil and g.saved < g.nodes.len) {
+        if (g.head == g.saved) {
+            out.at_saved = true;
+            return out;
+        }
+        // Walk back from head up to 1024 steps to see how many edits since the last save.
+        var cur = g.head;
+        var steps: u32 = 0;
+        while (cur != nil and cur < g.nodes.len and steps < 1024) : (steps += 1) {
+            if (cur == g.saved) {
+                out.unsaved_steps = steps;
+                break;
+            }
+            cur = g.nodes[cur].parent;
+        }
+        if (cur != g.saved) out.unsaved_steps = 1; // on another branch / diverged from disk save
+    } else {
+        out.unsaved_steps = @intCast(@min(g.stepCount(), 9999));
+    }
+    return out;
 }
 
 /// The name a node shows (a named version, else its mark's name), or "".
@@ -404,14 +475,18 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
         const f = n.flags;
         const hot = id == c.hover or id == s.sel or id == s.sel_b;
         if (f & Flag.head != 0) dot(e, x, y, 20, tk.withAlpha(t.text_primary, 60), bclip);
+        const is_disk_saved = id == g.saved;
+        const save_col = okGreen(t);
+        if (is_disk_saved) ring(e, x, y, 20, 2, save_col, tk.withAlpha(save_col, 32), bclip);
         if (f & Flag.named != 0) {
-            // a version: a diamond-ish tag (two triangles) in the warn colour
-            dot(e, x, y, 14, t.state_warn, bclip);
+            // a version: a diamond-ish tag in the warn colour
+            dot(e, x, y, 14, warnInk(t), bclip);
             dot(e, x, y, 6, t.surface_inset, bclip);
         } else if (f & (Flag.save_as | Flag.copy) != 0) {
             ring(e, x, y, 14, 3, col, t.text_primary, bclip);
-        } else if (f & Flag.save != 0) {
-            e.rect(.{ .x = x - 6, .y = y - 6, .w = 12, .h = 12 }, col, 2, bclip);
+        } else if (f & Flag.save != 0 or is_disk_saved) {
+            const sc = if (is_disk_saved) save_col else col;
+            e.rect(.{ .x = x - 6, .y = y - 6, .w = 12, .h = 12 }, sc, 2, bclip);
             e.rect(.{ .x = x - 3, .y = y - 6, .w = 6, .h = 4 }, t.surface_inset, 1, bclip);
         } else if (f & (Flag.session | Flag.recovered) != 0) {
             ring(e, x, y, 13, 2, if (f & Flag.recovered != 0) t.state_record else t.modulation, t.surface_inset, bclip);
@@ -425,17 +500,32 @@ fn drawGraph(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) v
         if (f & Flag.head != 0) ring(e, x, y, 18, 2, t.text_primary, tk.withAlpha(t.text_primary, 0), bclip);
         if (hot) ring(e, x, y, 22, 1.5, t.focus_ring, 0, bclip);
         if (id == s.sel_b) {
-            ring(e, x, y, 24, 2, t.state_warn, 0, bclip);
+            ring(e, x, y, 24, 2, warnInk(t), 0, bclip);
             abTag(e, t, x, y, "B", bclip);
         } else if (s.sel_b != nil and (id == s.sel or (s.sel == nil and id == g.head))) abTag(e, t, x, y, "A", bclip);
-        // names: versions above, sessions/recoveries below (time)
+        // names: versions above, save checkpoints clearly tagged, sessions/recoveries below (time)
         const nm = nodeName(g, id);
-        if (nm.len > 0 and f & Flag.named != 0) e.text(.micro, nm, x - e.measure(.micro, nm) / 2, y - 11, t.state_warn, bclip);
+        if (nm.len > 0 and f & Flag.named != 0) {
+            e.text(.micro, nm, x - e.measure(.micro, nm) / 2, y - 11, warnInk(t), bclip);
+        } else if (is_disk_saved) {
+            var cb: [12]u8 = undefined;
+            var sb: [24]u8 = undefined;
+            const slbl = std.fmt.bufPrint(&sb, "Saved {s}", .{clock(n.time_ms, s.tz_offset_ms, false, &cb)}) catch "Saved";
+            const sw = e.measure(.micro, slbl) + 8;
+            const sr = Rect{ .x = x - sw / 2, .y = y - 24, .w = sw, .h = 13 };
+            e.rect(sr, save_col, 3, bclip);
+            e.text(.micro, slbl, sr.x + 4, sr.y + 9.5, vw.inkOn(t, save_col), bclip);
+        } else if (f & Flag.save != 0) {
+            var cb: [12]u8 = undefined;
+            var sb: [24]u8 = undefined;
+            const slbl = std.fmt.bufPrint(&sb, "Save {s}", .{clock(n.time_ms, s.tz_offset_ms, false, &cb)}) catch "Save";
+            e.text(.micro, slbl, x - e.measure(.micro, slbl) / 2, y - 11, t.text_secondary, bclip);
+        }
         if (f & (Flag.session | Flag.recovered) != 0) {
             var b: [24]u8 = undefined;
             var cb: [12]u8 = undefined;
             const lbl = std.fmt.bufPrint(&b, "{s} {s}", .{ if (f & Flag.recovered != 0) "Recovered" else "Session", clock(n.time_ms, s.tz_offset_ms, false, &cb) }) catch "";
-            e.text(.micro, lbl, x - e.measure(.micro, lbl) / 2, y + 17, t.text_dim, bclip);
+            e.text(.micro, lbl, x - e.measure(.micro, lbl) / 2, y + 17, t.text_secondary, bclip);
         }
     };
     // ---- branch names: at the start of each named lane (stubs: after the flag)
@@ -581,23 +671,38 @@ pub fn draw_(v: *View, e: *draw.Emitter, b: Rect) void {
         const n_br: usize = if (g_opt) |g| g.branches.len else 0;
         k.box(.{ .id = "history", .role = "group", .name = "History", .value = k.fmt("{{\"steps\":{d},\"branches\":{d},\"head\":{d},\"current\":{d}}}", .{ n_steps, n_br, if (g_opt) |g| g.head else 0, if (g_opt) |g| g.cur else 0 }), .dir = .column, .w = .grow, .h = .grow, .clip = true });
         defer k.end();
-        // header: what it is, then the tools
-        k.box(.{ .w = .grow, .h = .fixed, .hv = header_h, .gap = 4, .cross = .center, .pad = .{ .l = 8, .r = 6 } });
-        k.box(.{ .w = .grow, .h = .fixed, .hv = header_h, .cross = .center });
-        k.text(if (g_opt == null) "History: no steps yet" else k.fmt("{d} steps · {d} branch{s}", .{ n_steps, n_br, if (n_br == 1) "" else "es" }), .{ .face = .micro, .color = t.text_secondary });
+        // header: what it is (with save checkpoint status), then the tools
+        const ss = if (g_opt) |g| saveStats(g) else SaveStats{};
+        const narrow = b.w < 820;
+        k.box(.{ .w = .grow, .h = .fixed, .hv = header_h, .gap = if (narrow) 2 else 4, .cross = .center, .pad = .{ .l = 8, .r = 6 }, .clip = true });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = header_h, .cross = .center, .clip = true });
+        const summary_txt = if (g_opt == null)
+            "History: no steps yet"
+        else if (ss.at_saved)
+            k.fmt("{d} steps \u{00b7} {d} save{s} \u{00b7} Saved", .{ n_steps, ss.saves, if (ss.saves == 1) "" else "s" })
+        else if (ss.saves > 0)
+            k.fmt("{d} steps \u{00b7} {d} save{s} \u{00b7} {d} unsaved", .{ n_steps, ss.saves, if (ss.saves == 1) "" else "s", ss.unsaved_steps })
+        else
+            k.fmt("{d} steps \u{00b7} {d} branch{s}", .{ n_steps, n_br, if (n_br == 1) "" else "es" });
+        k.text(summary_txt, .{ .face = .micro, .color = if (ss.at_saved) okGreen(t) else t.text_secondary });
         k.end();
-        btn(k, t, "history.back", .back, "Back", false, 54, "Previous state in time (⌥⌘Z)");
-        btn(k, t, "history.fwd", .fwd, "Fwd", false, 50, "Next state in time (⇧⌥⌘Z)");
-        btn(k, t, "history.fork", .fork, "Fork", s.edit == .fork, 54, "Start a branch at the selected step");
-        btn(k, t, "history.name", .name, "Name", s.edit == .name, 56, "Name the selected step as a version");
-        btn(k, t, "history.set_b", .set_b, if (s.sel_b != nil) k.fmt("B {d}", .{s.sel_b}) else "B", s.picking_b or s.sel_b != nil, 48, "Choose the second step (B): the next click on the timeline");
+        btn(k, t, "history.back", .back, if (narrow) "◀" else "Back", false, if (narrow) 24 else 48, "Previous state in time (⌥⌘Z)");
+        btn(k, t, "history.fwd", .fwd, if (narrow) "▶" else "Fwd", false, if (narrow) 24 else 44, "Next state in time (⇧⌥⌘Z)");
+        if (!narrow and ss.saves > 0) {
+            btnOn(k, t, "history.prev_save", .prev_save, "◀Save", false, 48, ss.prev_save != nil);
+            btnOn(k, t, "history.next_save", .next_save, "Save▶", false, 48, ss.next_save != nil);
+        }
+        if (!narrow) btn(k, t, "history.save_now", .save_now, "Save", false, 42, "Save a checkpoint now (⌘S)");
+        btn(k, t, "history.fork", .fork, "Fork", s.edit == .fork, if (narrow) 40 else 48, "Start a branch at the selected step");
+        btn(k, t, "history.name", .name, "Name", s.edit == .name, if (narrow) 42 else 48, "Name the selected step as a version");
+        btn(k, t, "history.set_b", .set_b, if (s.sel_b != nil) k.fmt("B {d}", .{s.sel_b}) else "B", s.picking_b or s.sel_b != nil, if (narrow) 34 else 44, "Choose the second step (B): the next click on the timeline");
         const two = g_opt != null and s.sel_b != nil;
-        btnOn(k, t, "history.compare", .compare, "Compare", s.cmp != null, 68, two);
-        btnOn(k, t, "history.merge", .merge, "Merge", s.plan != null and s.plan.?.mode == .merge, 56, two);
-        btnOn(k, t, "history.pick", .pick, "Pick", s.plan != null and s.plan.?.mode == .pick, 44, two);
+        btnOn(k, t, "history.compare", .compare, if (narrow) "Diff" else "Compare", s.cmp != null, if (narrow) 38 else 62, two);
+        btnOn(k, t, "history.merge", .merge, "Merge", s.plan != null and s.plan.?.mode == .merge, if (narrow) 46 else 52, two);
+        btnOn(k, t, "history.pick", .pick, "Pick", s.plan != null and s.plan.?.mode == .pick, if (narrow) 36 else 42, two);
         btn(k, t, "history.zoom_out", .zoom_out, "−", false, 22, "Zoom out");
         btn(k, t, "history.zoom_in", .zoom_in, "+", false, 22, "Zoom in");
-        btn(k, t, "history.fit", .fit, "Fit", false, 34, "Show the whole history");
+        btn(k, t, "history.fit", .fit, "Fit", false, 30, "Show the whole history");
         k.end();
         if (editing) editRow(v, k, t);
         // branch chips
@@ -629,14 +734,12 @@ pub fn draw_(v: *View, e: *draw.Emitter, b: Rect) void {
 
 // ------------------------------------------------------------------ R27 H4 panes
 
-const green = tk.rgba(98, 210, 111, 255);
-
 fn changeColor(t: *const tk.Tokens, c: ?M.Change) tk.Rgba {
     const ch = c orelse return t.text_dim;
     return switch (ch) {
-        .added => green,
+        .added => okGreen(t),
         .removed => t.state_record,
-        .changed => t.state_warn,
+        .changed => warnInk(t),
     };
 }
 
@@ -817,19 +920,20 @@ fn drawMini(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip_in: Rect) vo
             continue;
         };
         switch (ch) {
-            .added => e.rect(rb, green, 2, box_clip),
+            .added => e.rect(rb, okGreen(t), 2, box_clip),
             .removed => outline(e, ra, t.state_record, box_clip),
             .changed => {
-                if (b.a_len > 0 and (b.a_start != b.b_start or b.a_len != b.b_len)) e.rect(ra, tk.withAlpha(t.state_warn, 60), 2, box_clip);
-                e.rect(rb, t.state_warn, 2, box_clip);
+                const wc = warnInk(t);
+                if (b.a_len > 0 and (b.a_start != b.b_start or b.a_len != b.b_len)) e.rect(ra, tk.withAlpha(wc, 60), 2, box_clip);
+                e.rect(rb, wc, 2, box_clip);
             },
         }
     }
 }
 
 fn btn(k: *vw.LK, t: *const tk.Tokens, id: []const u8, b: Btn, label: []const u8, on: bool, w: f32, tip: []const u8) void {
-    _ = tip;
-    wg.button(k, t, vw.LK.Opts{ .id = id, .tag = .{ .hist_btn = @intFromEnum(b) }, .role = "button", .name = label, .states = k.fmt(",\"checked\":{}", .{on}), .actions = "[\"click\"]", .w = .fixed, .wv = w, .h = .fixed, .hv = 18 }, label, on, t.accent);
+    const nm = if (tip.len > 0) tip else label;
+    wg.button(k, t, vw.LK.Opts{ .id = id, .tag = .{ .hist_btn = @intFromEnum(b) }, .role = "button", .name = nm, .states = k.fmt(",\"checked\":{}", .{on}), .actions = "[\"click\"]", .w = .fixed, .wv = w, .h = .fixed, .hv = 18 }, label, on, t.accent);
 }
 
 /// A button that only acts when `enabled` (else drawn dim, reported disabled).
@@ -955,9 +1059,14 @@ fn nodeHit(k: *vw.LK, g: *const G.Graph, id: u32, x: f32, y: f32, d: f32) void {
 
 // ------------------------------------------------------------------ input
 
-pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8, mods: T.Mods) void {
+pub fn pointerDown(v: *View, target: vw.Target, x: f32, y: f32, clicks: u8, mods: T.Mods) void {
     const s = st(v);
-    const g = s.graph orelse return;
+    const g = s.graph orelse {
+        if (target == .hist_btn and @as(Btn, @enumFromInt(target.hist_btn)) == .save_now) {
+            v.req(.{ .file_action = .save });
+        }
+        return;
+    };
     switch (target) {
         .hist_node => |id| {
             if (id >= g.nodes.len) return;
@@ -1002,6 +1111,21 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8, mods: T.Mods
             .zoom_out => zoomAt(s, (s.canvas_w - pad_r) / 2, 1.0 / 1.6),
             .back => v.req(.{ .history = .{ .op = .chrono_back } }),
             .fwd => v.req(.{ .history = .{ .op = .chrono_fwd } }),
+            .prev_save => {
+                const ss = saveStats(g);
+                if (ss.prev_save != nil) {
+                    s.sel = ss.prev_save;
+                    v.req(.{ .history = .{ .op = .jump, .node = ss.prev_save } });
+                }
+            },
+            .next_save => {
+                const ss = saveStats(g);
+                if (ss.next_save != nil) {
+                    s.sel = ss.next_save;
+                    v.req(.{ .history = .{ .op = .jump, .node = ss.next_save } });
+                }
+            },
+            .save_now => v.req(.{ .file_action = .save }),
             .fork => if (s.edit == .fork) cancelEdit(s) else startEdit(v, .fork, target_node(s, g), nil, ""),
             .name => if (s.edit == .name) cancelEdit(s) else {
                 const id = target_node(s, g);
@@ -1040,10 +1164,20 @@ pub fn pointerDown(v: *View, target: vw.Target, x: f32, clicks: u8, mods: T.Mods
             .rows_up => s.conf_top -|= 1,
             .rows_down => s.conf_top +|= 1,
         },
-        .hist_canvas => s.sel = nil,
+        .hist_canvas => {
+            s.sel = nil;
+            v.drag = .{ .hist_pan = .{ .x0 = x, .y0 = y, .sx0 = s.scroll_x, .sy0 = s.scroll_y } };
+        },
         else => {},
     }
-    _ = x;
+}
+
+pub fn pointerDrag(v: *View, x0: f32, y0: f32, sx0: f32, sy0: f32, x: f32, y: f32) void {
+    const s = st(v);
+    if (s.graph == null) return;
+    s.scroll_x = sx0 - (x - x0);
+    s.scroll_y = sy0 - (y - y0);
+    clampScroll(s);
 }
 
 /// What Pick takes for step `b`: a milestone that ends a segment of actions → that segment

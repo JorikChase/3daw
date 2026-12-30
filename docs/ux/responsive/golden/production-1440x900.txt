@@ -41,3 +41,5 @@ transport.layouts 1144 1 30 24
 transport.help 1178 1 30 24
 transport.file 84 1 44 24
 transport.edit 132 1 44 24
+transport.track 180 1 46 24
+transport.view 230 1 42 24

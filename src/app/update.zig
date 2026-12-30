@@ -27,6 +27,8 @@ const Ed25519 = std.crypto.sign.Ed25519;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const default_manifest_url = "https://github.com/JorikChase/3daw/releases/latest/download/update.json";
+/// D199: fast live tester channel hosted on 3die.fr (thin overlay + full fallback, 30 s check).
+pub const live_manifest_url = "https://3die.fr/3daw/updates/update.json";
 pub const bundle_id = "org.3daw.dev"; // kept from scripts/package.sh: testers' privacy grants stay
 pub const max_manifest_bytes = 64 * 1024;
 pub const max_zip_bytes: u64 = 1 << 30;
@@ -43,6 +45,12 @@ pub const Manifest = struct {
     size: u64 = 0,
     min_macos: []const u8 = "",
     notes: []const u8 = "",
+    /// D199 schema 2: optional thin overlay zip (only changed binary/resources when bundled
+    /// `.dylib`s match `deps_hash`), applied over an APFS clone of the running bundle.
+    overlay_url: []const u8 = "",
+    overlay_sha256: []const u8 = "",
+    overlay_size: u64 = 0,
+    deps_hash: []const u8 = "",
     sig: []const u8 = "",
 };
 
@@ -64,11 +72,15 @@ pub const Error = error{
     TooOld,
 };
 
-/// Parses a manifest (unknown fields ignored). Free with `.deinit()`.
+/// Parses a manifest (schema 1 or 2; unknown fields ignored). Free with `.deinit()`.
 pub fn parse(gpa: std.mem.Allocator, json: []const u8) Error!std.json.Parsed(Manifest) {
     const p = std.json.parseFromSlice(Manifest, gpa, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return error.BadManifest;
     const m = p.value;
-    if (m.schema != 1 or m.version.len == 0 or m.url.len == 0 or m.sha256.len != 64) {
+    if ((m.schema != 1 and m.schema != 2) or m.version.len == 0 or m.url.len == 0 or m.sha256.len != 64) {
+        p.deinit();
+        return error.BadManifest;
+    }
+    if (m.overlay_url.len > 0 and m.overlay_sha256.len != 64) {
         p.deinit();
         return error.BadManifest;
     }
@@ -77,6 +89,9 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) Error!std.json.Parsed(Man
 
 /// The bytes the release key signs: every field the install depends on, one per line.
 pub fn signedPayload(buf: []u8, m: Manifest) ![]const u8 {
+    if (m.schema == 2) {
+        return std.fmt.bufPrint(buf, "3daw-update-v2\n{s}\n{d}\n{s}\n{s}\n{d}\n{s}\n{s}\n{s}\n{d}\n{s}\n", .{ m.version, m.build, m.url, m.sha256, m.size, m.min_macos, m.overlay_url, m.overlay_sha256, m.overlay_size, m.deps_hash });
+    }
     return std.fmt.bufPrint(buf, "3daw-update-v1\n{s}\n{d}\n{s}\n{s}\n{d}\n{s}\n", .{ m.version, m.build, m.url, m.sha256, m.size, m.min_macos });
 }
 
@@ -239,24 +254,44 @@ pub const Policy = struct {
     codesign: bool = true,
 };
 
+/// Reads `Contents/Resources/deps.sha256` from a bundle (trimmed), or null if absent.
+pub fn bundleDepsHash(io: Io, app_path: []const u8, buf: []u8) ?[]const u8 {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&pb, "{s}/Contents/Resources/deps.sha256", .{app_path}) catch return null;
+    var f = Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer f.close(io);
+    const n = f.readPositional(io, &.{buf}, 0) catch return null;
+    const s = std.mem.trim(u8, buf[0..n], " \r\n\t");
+    return if (s.len > 0) s else null;
+}
+
 /// Downloads, checks, unpacks and swaps `m` into place of the bundle at `app_path`. `cache`
 /// (absolute) holds the download. On success the old bundle is `<parent>/.3DAW-old-<n>.app`.
+/// When `m` provides a thin overlay whose `deps_hash` matches the running bundle's `.dylib`s,
+/// only the overlay is downloaded and applied on top of an APFS clone of `app_path` (D199).
 pub fn install(gpa: std.mem.Allocator, io: Io, m: Manifest, app_path: []const u8, cache: []const u8, pol: Policy) !void {
     const cwd = Io.Dir.cwd();
     const parent = std.fs.path.dirname(app_path) orelse return error.NotABundle;
     cwd.access(io, parent, .{ .write = true }) catch return error.NotWritable;
 
+    var dhb: [128]u8 = undefined;
+    const use_overlay = m.overlay_url.len > 0 and m.overlay_sha256.len == 64 and m.deps_hash.len > 0 and
+        if (bundleDepsHash(io, app_path, &dhb)) |cur| std.ascii.eqlIgnoreCase(cur, m.deps_hash) else false;
+    const dl_url = if (use_overlay) m.overlay_url else m.url;
+    const dl_sha = if (use_overlay) m.overlay_sha256 else m.sha256;
+    const dl_size = if (use_overlay) m.overlay_size else m.size;
+
     // 1. download + checksum
     cwd.createDirPath(io, cache) catch return error.NotWritable;
     var pb: [std.fs.max_path_bytes]u8 = undefined;
-    const zip = try std.fmt.bufPrint(&pb, "{s}/3DAW-{d}.zip", .{ cache, m.build });
+    const zip = try std.fmt.bufPrint(&pb, "{s}/3DAW-{d}{s}.zip", .{ cache, m.build, if (use_overlay) "-overlay" else "" });
     cwd.deleteFile(io, zip) catch {};
-    try download(gpa, io, m.url, zip);
+    try download(gpa, io, dl_url, zip);
     defer cwd.deleteFile(io, zip) catch {};
     var hex: [64]u8 = undefined;
     const size = hashFile(io, zip, &hex) catch return error.FetchFailed;
-    if (m.size != 0 and size != m.size) return error.SizeMismatch;
-    if (!std.ascii.eqlIgnoreCase(&hex, m.sha256)) return error.ChecksumMismatch;
+    if (dl_size != 0 and size != dl_size) return error.SizeMismatch;
+    if (!std.ascii.eqlIgnoreCase(&hex, dl_sha)) return error.ChecksumMismatch;
 
     // 2. unpack next to the running app (same volume: the swap is two renames)
     var sb: [std.fs.max_path_bytes]u8 = undefined;
@@ -264,9 +299,29 @@ pub fn install(gpa: std.mem.Allocator, io: Io, m: Manifest, app_path: []const u8
     cwd.deleteTree(io, stage) catch {};
     cwd.createDirPath(io, stage) catch return error.NotWritable;
     defer cwd.deleteTree(io, stage) catch {};
-    try runOk(gpa, io, &.{ "/usr/bin/ditto", "-x", "-k", zip, stage }, error.UnpackFailed);
     var nb: [std.fs.max_path_bytes]u8 = undefined;
-    const new_app = try findApp(io, stage, &nb);
+    const new_app = if (use_overlay) blk: {
+        // APFS copy-on-write clone of the running bundle (keeps unchanged dylibs/fonts), then
+        // unpack the thin overlay on top and re-seal the ad-hoc signature.
+        const cloned = try std.fmt.bufPrint(&nb, "{s}/3DAW.app", .{stage});
+        runOk(gpa, io, &.{ "/bin/cp", "-cR", app_path, cloned }, error.UnpackFailed) catch
+            try runOk(gpa, io, &.{ "/bin/cp", "-R", app_path, cloned }, error.UnpackFailed);
+        try runOk(gpa, io, &.{ "/usr/bin/ditto", "-x", "-k", zip, stage }, error.UnpackFailed);
+        if (pol.codesign) {
+            var eb: [std.fs.max_path_bytes]u8 = undefined;
+            const ent = try std.fmt.bufPrint(&eb, "{s}/Contents/Resources/3DAW.entitlements", .{cloned});
+            const has_ent = if (cwd.access(io, ent, .{})) |_| true else |_| false;
+            if (has_ent) {
+                try runOk(gpa, io, &.{ "/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--options", "runtime", "--entitlements", ent, cloned }, error.CodesignFailed);
+            } else {
+                try runOk(gpa, io, &.{ "/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", cloned }, error.CodesignFailed);
+            }
+        }
+        break :blk cloned;
+    } else blk: {
+        try runOk(gpa, io, &.{ "/usr/bin/ditto", "-x", "-k", zip, stage }, error.UnpackFailed);
+        break :blk try findApp(io, stage, &nb);
+    };
 
     // 3. is it what the manifest says?
     try checkBundle(gpa, io, new_app, pol.bundle_id, m.build);
@@ -343,7 +398,7 @@ pub fn relaunchAfterExit(gpa: std.mem.Allocator, io: Io, app_path: []const u8, p
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     var b: [24]u8 = undefined;
-    try argv.appendSlice(gpa, &.{ "/bin/sh", "-c", "pid=$1; shift; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open -n \"$@\"", "3daw-relaunch", try std.fmt.bufPrint(&b, "{d}", .{pid}) });
+    try argv.appendSlice(gpa, &.{ "/bin/sh", "-c", "pid=$1; shift; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.05; done; exec /usr/bin/open -n \"$@\"", "3daw-relaunch", try std.fmt.bufPrint(&b, "{d}", .{pid}) });
     for (env) |e| try argv.appendSlice(gpa, &.{ "--env", e });
     try argv.append(gpa, app_path);
     if (args.len > 0) {
@@ -741,4 +796,76 @@ test "updater: refuses a tampered zip, a wrong bundle, a bad signature; the app 
     try testing.expectEqual(@as(u32, 100), try readVersion(io, installed));
     // f) no stage or old copy left behind
     try testing.expectEqual(@as(usize, 0), cleanup(io, installed));
+}
+
+test "D199 updater: schema 2 thin overlay updates matching deps_hash and keeps unchanged dylibs" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const base = try tmpPath(io, &tmp, &bb);
+    const cwd = Io.Dir.cwd();
+
+    // Installed build 100 with an untouched resource + matching deps.sha256
+    var jb: [2048]u8 = undefined;
+    _ = try fakeRelease(io, base, 100, bundle_id, false, &jb);
+    var ib: [std.fs.max_path_bytes]u8 = undefined;
+    const installed = try std.fmt.bufPrint(&ib, "{s}/rel100/3DAW.app", .{base});
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    try cwd.createDirPath(io, try std.fmt.bufPrint(&pb, "{s}/Contents/Resources/fonts", .{installed}));
+    try cwd.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&pb, "{s}/Contents/Resources/fonts/unchanged.ttf", .{installed}), .data = "unchanged-asset-bytes" });
+    try cwd.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&pb, "{s}/Contents/Resources/deps.sha256", .{installed}), .data = "deadbeef1234\n" });
+
+    // Thin overlay zip for build 101 containing ONLY Info.plist + updated 3daw (no libfake.dylib!)
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const odir = try std.fmt.bufPrint(&ob, "{s}/overlay101", .{base});
+    try cwd.createDirPath(io, try std.fmt.bufPrint(&pb, "{s}/3DAW.app/Contents/MacOS", .{odir}));
+    try cwd.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&pb, "{s}/3DAW.app/Contents/Info.plist", .{odir}), .data =
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<plist version="1.0"><dict>
+        \\  <key>CFBundleIdentifier</key><string>org.3daw.dev</string>
+        \\  <key>CFBundleExecutable</key><string>3daw</string>
+        \\  <key>CFBundlePackageType</key><string>APPL</string>
+        \\  <key>CFBundleVersion</key><string>101</string>
+        \\</dict></plist>
+        \\
+    });
+    const new_exe = try std.fmt.bufPrint(&pb, "{s}/3DAW.app/Contents/MacOS/3daw", .{odir});
+    try cwd.writeFile(io, .{ .sub_path = new_exe, .data = "#!/bin/sh\necho 3daw-101\n" });
+    try runOk(gpa, io, &.{ "/bin/chmod", "+x", new_exe }, error.UnpackFailed);
+    var ozb: [std.fs.max_path_bytes]u8 = undefined;
+    const ozip = try std.fmt.bufPrint(&ozb, "{s}/overlay101.zip", .{base});
+    var oapp: [std.fs.max_path_bytes]u8 = undefined;
+    try runOk(gpa, io, &.{ "/usr/bin/ditto", "-c", "-k", "--keepParent", try std.fmt.bufPrint(&oapp, "{s}/3DAW.app", .{odir}), ozip }, error.UnpackFailed);
+
+    var ohex: [64]u8 = undefined;
+    const osize = try hashFile(io, ozip, &ohex);
+    var m: Manifest = .{
+        .schema = 2,
+        .version = "0.1.101",
+        .build = 101,
+        .url = "/nonexistent/full.zip", // proves overlay path was taken, not full zip!
+        .sha256 = "b" ** 64,
+        .size = 999,
+        .overlay_url = ozip,
+        .overlay_sha256 = &ohex,
+        .overlay_size = osize,
+        .deps_hash = "deadbeef1234",
+    };
+    var sig: [128]u8 = undefined;
+    try sign(m, test_secret, &sig);
+    m.sig = &sig;
+    try verify(m, test_public);
+
+    var cb: [std.fs.max_path_bytes]u8 = undefined;
+    const cache = try std.fmt.bufPrint(&cb, "{s}/cache", .{base});
+    try install(gpa, io, m, installed, cache, .{ .codesign = true });
+    try testing.expectEqual(@as(u32, 101), try readVersion(io, installed));
+    // Unchanged assets survived from the APFS clone!
+    const kept = try cwd.readFileAlloc(io, try std.fmt.bufPrint(&pb, "{s}/Contents/Resources/fonts/unchanged.ttf", .{installed}), gpa, .limited(1024));
+    defer gpa.free(kept);
+    try testing.expectEqualStrings("unchanged-asset-bytes", kept);
+    try testing.expectEqual(@as(usize, 1), cleanup(io, installed));
 }

@@ -25,7 +25,7 @@ const Rect = draw.Rect;
 
 pub const Panel = T.DtPanel;
 
-pub const Field = enum(u8) { none, cmd, log_search, note_inspector, note_cmd, note_log, token, report };
+pub const Field = enum(u8) { none, cmd, log_search, note_inspector, note_cmd, note_log, token, report, report_key };
 
 pub const Btn = enum(u8) {
     pick,
@@ -60,6 +60,8 @@ pub const Btn = enum(u8) {
     rep_shot,
     rep_send,
     rep_cancel,
+    rep_key_toggle,
+    rep_key_save,
 };
 
 pub fn Buf(comptime n: usize) type {
@@ -223,6 +225,10 @@ pub fn text(v: *View, str: []const u8) void {
         .note_log => s.share[2].note.append(str),
         .token => s.tok_edit.append(str),
         .report => s.report.note.append(str),
+        .report_key => for (str) |ch| {
+            if (ch <= 0x20 or ch == 0x7f) continue; // keys have no whitespace; pasted newlines drop
+            s.report.key_input.append(&.{ch});
+        },
     }
 }
 
@@ -230,6 +236,11 @@ pub fn text(v: *View, str: []const u8) void {
 pub fn key(v: *View, k: T.Key, mods: T.Mods) bool {
     const s = st(v);
     if (k == .escape) {
+        if (s.focus == .report_key) {
+            s.report.key_open = false;
+            s.focus = .report;
+            return true;
+        }
         if (s.focus == .report) report.close(v); // D157: Esc cancels the report
         s.focus = .none;
         if (s.picking) s.picking = false;
@@ -256,6 +267,11 @@ pub fn key(v: *View, k: T.Key, mods: T.Mods) bool {
         .report => switch (k) {
             .enter => if (mods.cmd) report.send(v) else text(v, "\n"),
             .backspace, .delete => s.report.note.back(mods.cmd),
+            else => {},
+        },
+        .report_key => switch (k) {
+            .enter => report.saveKey(v),
+            .backspace, .delete => s.report.key_input.back(mods.cmd or mods.alt),
             else => {},
         },
         else => switch (k) {
@@ -513,7 +529,7 @@ pub fn pointerDown(v: *View, target: vw.Target) void {
             .cat_dropout => s.filter_cat = .dropout,
             .cat_timing => s.filter_cat = .timing,
             .cat_plugin => s.filter_cat = .plugin,
-            .rep_panel, .rep_window, .rep_shot, .rep_send, .rep_cancel => |rb| report.button(v, rb),
+            .rep_panel, .rep_window, .rep_shot, .rep_send, .rep_cancel, .rep_key_toggle, .rep_key_save => |rb| report.button(v, rb),
         },
         else => {},
     }
@@ -647,6 +663,7 @@ fn fieldText(v: *const View, f: Field) []const u8 {
         .note_log => s.share[2].note.s(),
         .token => s.tok_edit.s(),
         .report => s.report.note.s(),
+        .report_key => s.report.key_input.s(),
     };
 }
 

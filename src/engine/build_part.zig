@@ -3,10 +3,27 @@ const std = @import("std");
 const Ctx = @import("../../buildcfg/ctx.zig").Ctx;
 
 pub fn add(b: *std.Build, c: *Ctx) void {
+    // Production engine module: no test-plugin build dependency during `zig build` / `zig build app` (D199).
+    const empty_opts = b.addOptions();
+    empty_opts.addOption([]const u8, "testplug", "");
+    const mod = engineModule(b, c, empty_opts);
+    c.engine = mod;
+
+    // Test-only engine module with WS-P's CLAP test plugin (64-sample delay × gain) for PDC tests.
+    const tp_mod = b.createModule(.{ .root_source_file = b.path("src/plugins/testplug.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
+    const tp = b.addLibrary(.{ .name = "tdaw_testplug_engine", .linkage = .dynamic, .root_module = tp_mod });
+    const test_opts = b.addOptions();
+    test_opts.addOptionPath("testplug", tp.getEmittedBin());
+    const tmod = engineModule(b, c, test_opts);
+    c.addTests(b, "engine", tmod);
+    addPerf(b, c, tmod);
+}
+
+fn engineModule(b: *std.Build, c: *Ctx, test_opts: *std.Build.Step.Options) *std.Build.Module {
     const mod = b.createModule(.{
         .root_source_file = b.path("src/engine/root.zig"),
         .target = c.target,
-        .optimize = c.optimize,
+        .optimize = c.audio_optimize,
         .link_libc = true,
     });
     mod.addImport("core", c.core);
@@ -16,21 +33,14 @@ pub fn add(b: *std.Build, c: *Ctx) void {
     mod.addImport("synth", c.synth); // D194
     mod.addImport("link", c.link); // D139: Ableton Link on the audio thread
     mod.addImport("platform", c.platform); // Linux / Windows audio + MIDI devices
-    // WS-P's CLAP test plugin (64-sample delay × gain) for the PDC golden test
-    const tp_mod = b.createModule(.{ .root_source_file = b.path("src/plugins/testplug.zig"), .target = c.target, .optimize = c.optimize, .link_libc = true });
-    const tp = b.addLibrary(.{ .name = "tdaw_testplug_engine", .linkage = .dynamic, .root_module = tp_mod });
-    const opts = b.addOptions();
-    opts.addOptionPath("testplug", tp.getEmittedBin());
-    mod.addOptions("engine_test", opts);
+    mod.addOptions("engine_test", test_opts);
     if (c.target.result.os.tag == .macos) {
         mod.linkFramework("CoreAudio", .{});
         mod.linkFramework("CoreMIDI", .{}); // M4: MIDI input
         mod.linkFramework("CoreFoundation", .{});
     }
     // Linux / Windows devices are dlopen'd or system DLLs (docs/ports/README.md): no SDK here.
-    c.engine = mod;
-    c.addTests(b, "engine", mod);
-    addPerf(b, c, mod);
+    return mod;
 }
 
 /// docs/perf/2026-12.md: the realtime tripwire (librtcheck.dylib), `zig build bench` and

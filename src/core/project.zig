@@ -16,6 +16,9 @@ pub const render_cmd = @import("render_cmd.zig");
 /// D192: tools as rows of blocks on the timeline.
 pub const blocks = @import("blocks.zig");
 pub const Block = blocks.Block;
+/// D201: Effect Layer system (track-owned FX chain + timeline Effect Regions + fast tagging).
+pub const fx_layer = @import("fx_layer.zig");
+pub const FxClip = fx_layer.FxClip;
 /// D198: segment types, sources (LFO, envelope, random) and edits of curves.
 pub const curves = @import("curves.zig");
 pub const station_curves = @import("station_curves.zig");
@@ -156,6 +159,15 @@ pub fn fxKind(k: DeviceKind) ?fx.Kind {
         .multiband => .multiband,
         .tune => .tune,
         .reverb => .reverb,
+        .utility => .utility,
+        .modfx => .modfx,
+        .autofilter => .autofilter,
+        .deesser => .deesser,
+        .gate_trans => .gate_trans,
+        .lofi => .lofi,
+        .arpeggiator => .arpeggiator,
+        .chord => .chord,
+        .scale_lock => .scale_lock,
         .scope => .scope,
         .correlation => .correlation,
         .spectrum => .spectrum,
@@ -184,6 +196,17 @@ pub const DeviceKind = enum {
     tune,
     // ---- Reverb (D61): params in `fx` (`fx.reverb`)
     reverb,
+    // ---- Wave 3 SOTA Native FX (R37 §3)
+    utility,
+    modfx,
+    autofilter,
+    deesser,
+    gate_trans,
+    lofi,
+    // ---- Wave 3 Native MIDI FX (R37 §3 Priority 6)
+    arpeggiator,
+    chord,
+    scale_lock,
     // ---- D79 analysis devices (vectorscope, phase correlation, spectrum + spectrogram,
     // loudness, stereo width): audio passes through, params in `fx`
     scope,
@@ -581,6 +604,10 @@ pub const TrackRole = enum {
     /// it, through its devices and fader, to the output. It cannot be removed, re-roled, grouped
     /// or send.
     main,
+    /// D201 Effect Layer: owns a device chain and timeline Effect Regions (`fx_clips`),
+    /// processing targeted tracks (below-in-group, all, or tagged via `fx_tags`) with dry/wet mix
+    /// and phase-aligned PDC. Appended at the end for R32 compatibility.
+    fx_layer,
 };
 
 /// Index of the main track, if the project has one.
@@ -718,11 +745,20 @@ pub const Track = struct {
     pads: std.ArrayList(Pad) = .empty,
     /// Freeze (docs/export.md): plays this rendered audio instead of the clips and devices.
     freeze: render_cmd.Freeze = .{},
+    /// D200 cross-version audio proxy stem: rendered by a newer peer over iroh-blobs and played
+    /// automatically ONLY by older peers that have foreign/unknown devices or roles on this track.
+    compat_proxy: render_cmd.Freeze = .{},
     /// Tune graph notes (D82 graph path): per-note edits of this track's Tune devices.
     tune_notes: std.ArrayList(TuneNote) = .empty,
     /// Live's crossfader assign (A / none / B): an assigned track's output follows the
     /// crossfader on Main (`Project.crossfader`).
     xfade: XfadeSide = .none,
+    /// D201 Effect Layer configuration (used when `role == .fx_layer`).
+    fx_layer: fx_layer.Config = .{},
+    /// D201 Effect Layer tag bitmask: bit `b` set means this track is targeted by layers with `tag_bit == b`.
+    fx_tags: u32 = 0,
+    /// D201 timeline Effect Regions (on `.fx_layer` tracks).
+    fx_clips: std.ArrayList(FxClip) = .empty,
 
     pub fn deinitLists(t: *Track, gpa: std.mem.Allocator) void {
         t.clips.deinit(gpa);
@@ -742,6 +778,7 @@ pub const Track = struct {
         t.zones.deinit(gpa);
         t.pads.deinit(gpa);
         t.tune_notes.deinit(gpa);
+        t.fx_clips.deinit(gpa);
     }
 
     /// Deep copy of every list.
@@ -764,6 +801,7 @@ pub const Track = struct {
         n.zones = .empty;
         n.pads = .empty;
         n.tune_notes = .empty;
+        n.fx_clips = .empty;
         errdefer n.deinitLists(gpa);
         n.clips = try t.clips.clone(gpa);
         n.devices = try t.devices.clone(gpa);
@@ -782,6 +820,7 @@ pub const Track = struct {
         n.zones = try t.zones.clone(gpa);
         n.pads = try t.pads.clone(gpa);
         n.tune_notes = try t.tune_notes.clone(gpa);
+        n.fx_clips = try t.fx_clips.clone(gpa);
         return n;
     }
 };
@@ -1044,6 +1083,17 @@ pub const Command = union(enum) {
     unfreeze_track: render_cmd.cmd.UnfreezeTrack,
     flatten_track: render_cmd.cmd.FlattenTrack,
     apply_bounce: render_cmd.cmd.ApplyBounce,
+    /// D200: publish or clear a cross-version audio proxy stem without freezing for newer peers.
+    set_compat_proxy: struct { track: Id, proxy: render_cmd.Freeze },
+    // ---- D201 Effect Layer system (fx_layer.zig)
+    add_fx_layer: fx_layer.cmd.AddFxLayer,
+    set_fx_layer_cfg: fx_layer.cmd.SetFxLayerCfg,
+    toggle_track_fx_tag: fx_layer.cmd.ToggleTrackFxTag,
+    add_fx_clip: fx_layer.cmd.AddFxClip,
+    set_fx_clip: fx_layer.cmd.SetFxClip,
+    split_fx_clip: fx_layer.cmd.SplitFxClip,
+    duplicate_fx_clip: fx_layer.cmd.DuplicateFxClip,
+    remove_fx_clip: fx_layer.cmd.RemoveFxClip,
 };
 
 /// `Foreign`: the edit would change something a newer 3DAW made that this build does not
@@ -1066,6 +1116,8 @@ pub const Compat = struct {
     /// project.json object path -> the object as read, when it had keys or values this build does
     /// not know (`placeholder` = it is restored whole on save, except where it was moved).
     json: std.StringHashMapUnmanaged(JsonExtra) = .empty,
+    /// D200: unknown entity kinds (`"<kind>:<id>"` -> flat JSON) kept across project.json saves.
+    extra_ents: std.StringHashMapUnmanaged([]const u8) = .empty,
 
     pub const JsonExtra = struct { text: []const u8, placeholder: bool };
 
@@ -1096,7 +1148,7 @@ pub const Compat = struct {
     }
 
     pub fn isEmpty(c: *const Compat) bool {
-        return c.foreign.count() == 0 and c.flat.count() == 0 and c.json.count() == 0;
+        return c.foreign.count() == 0 and c.flat.count() == 0 and c.json.count() == 0 and c.extra_ents.count() == 0;
     }
 };
 
@@ -1136,6 +1188,17 @@ pub const Project = struct {
     pub fn isForeign(p: *const Project, id: Id) bool {
         const c = p.compat orelse return false;
         return c.foreign.contains(id);
+    }
+
+    /// D200: true when this track itself or any device/clip on it is a foreign placeholder, so
+    /// an older build should play `Track.compat_proxy` if a newer peer supplied one.
+    pub fn hasForeignTrackContent(p: *const Project, t: *const Track) bool {
+        const c = p.compat orelse return false;
+        if (c.foreign.contains(t.id)) return true;
+        for (t.devices.items) |d| if (c.foreign.contains(d.id)) return true;
+        for (t.clips.items) |cl| if (c.foreign.contains(cl.id)) return true;
+        for (t.midi_clips.items) |mc| if (c.foreign.contains(mc.id)) return true;
+        return false;
     }
 
     /// What a placeholder needs (e.g. an unknown device kind), for the UI.
@@ -1188,7 +1251,7 @@ pub const Project = struct {
         return c;
     }
 
-    fn newId(p: *Project) Id {
+    pub fn newId(p: *Project) Id {
         defer p.next_id += 1;
         return p.next_id;
     }
@@ -1967,6 +2030,12 @@ pub const Project = struct {
             .add_scene, .remove_scene, .set_scene, .duplicate_scene, .add_session_clip, .set_clip_slot, .set_clip_launch, .set_launch_quant, .capture_session => out = try session.apply(p, gpa, cmd),
             .add_zone, .edit_zone, .remove_zone, .add_pad, .set_pad, .set_pad_param, .remove_pad, .swap_pads, .clear_pad, .specimen_slot => out = try applyInst(p, gpa, cmd),
             .set_track_freeze, .unfreeze_track, .flatten_track, .apply_bounce => out = try render_cmd.apply(p, gpa, cmd),
+            .set_compat_proxy => |a| {
+                const t = p.findTrack(a.track) orelse return error.NotFound;
+                if (a.proxy.media != 0 and p.findMedia(a.proxy.media) == null) return error.NotFound;
+                t.compat_proxy = a.proxy;
+            },
+            .add_fx_layer, .set_fx_layer_cfg, .toggle_track_fx_tag, .add_fx_clip, .set_fx_clip, .split_fx_clip, .duplicate_fx_clip, .remove_fx_clip => out = try fx_layer.apply(p, gpa, cmd),
             .add_tune_note, .set_tune_note, .remove_tune_note, .split_tune_note, .clear_tune_notes => out = try applyTune(p, gpa, cmd),
             .duplicate_clip, .make_clip_unique, .add_playlist, .remove_playlist, .rename_playlist, .rate_playlist, .swap_playlist, .comp_playlist, .set_clip_lane, .set_track_lanes_shown, .add_gain_point, .move_gain_point, .remove_gain_point, .clear_gain_points, .add_transient, .move_transient, .remove_transient => out = try applyLinks(p, gpa, cmd),
             .add_block, .set_block, .set_block_shape, .set_block_on, .split_block, .duplicate_block, .remove_block, .loop_blocks, .blocks_range => out = try blocks.apply(p, gpa, cmd),
@@ -4265,10 +4334,10 @@ test "M5 FX: add with defaults, set params (clamped), sidechain, goodizer is one
     try testing.expectEqual(@as(f32, -18), d.fx[fx.comp.threshold]);
     _ = try h.do(gpa, &p, .{ .set_fx_param = .{ .device = c, .param = fx.comp.ratio, .value = 1000 } }, 0);
     try testing.expectEqual(@as(f32, 100), p.tracks.items[0].devices.items[0].fx[fx.comp.ratio]);
-    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = 9, .value = 0 } }));
+    try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = @intCast(fx.specs(.compressor).len), .value = 0 } }));
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_fx_param = .{ .device = c, .param = 0, .value = std.math.nan(f32) } }));
     try testing.expect(p.paramExists(.{ .owner = c, .param = fx.comp.mix }));
-    try testing.expect(!p.paramExists(.{ .owner = c, .param = 9 }));
+    try testing.expect(!p.paramExists(.{ .owner = c, .param = @intCast(fx.specs(.compressor).len) }));
     _ = try h.do(gpa, &p, .{ .set_sidechain = .{ .device = c, .track = t2 } }, 0);
     try testing.expectError(error.BadValue, p.apply(gpa, .{ .set_sidechain = .{ .device = c, .track = t1 } }));
     _ = try h.do(gpa, &p, .{ .remove_track = .{ .track = t2 } }, 0);

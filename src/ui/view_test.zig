@@ -2003,14 +2003,21 @@ test "M4 arrangement: drag a MIDI clip to another track; left trim keeps notes; 
     try f.click(.add_midi_track, .{});
     gpa.free(try f.frame(.{}));
     try testing.expectEqual(core.TrackKind.midi, f.p.tracks.items[4].kind);
-    // D177 J8: a double-click on an empty MIDI lane does nothing (as in Live)
+    // D203: double-click & drag on an empty MIDI lane creates a clip of the dragged length and opens the piano roll
     gpa.free(try f.frame(.{}));
     const row4 = f.v.trackRow(L, 4);
-    const x = f.v.tickToX(L, 9 * tpq);
-    try f.ev(.{ .pointer_down = .{ .x = x, .y = row4.y + row4.h / 2, .clicks = 2 } });
-    try f.ev(.{ .pointer_up = .{ .x = x, .y = row4.y + row4.h / 2 } });
+    const x0 = f.v.tickToX(L, 8 * tpq);
+    const x1 = f.v.tickToX(L, 16 * tpq); // 2 bars
+    try f.ev(.{ .pointer_down = .{ .x = x0, .y = row4.y + row4.h / 2, .clicks = 2 } });
+    try f.ev(.{ .pointer_move = .{ .x = x1, .y = row4.y + row4.h / 2 } });
+    try f.ev(.{ .pointer_up = .{ .x = x1, .y = row4.y + row4.h / 2 } });
     gpa.free(try f.frame(.{}));
-    try testing.expectEqual(@as(usize, 0), f.p.tracks.items[4].midi_clips.items.len);
+    try testing.expectEqual(@as(usize, 1), f.p.tracks.items[4].midi_clips.items.len);
+    try testing.expectEqual(@as(core.Tick, 8 * tpq), f.p.tracks.items[4].midi_clips.items[0].start);
+    try testing.expectEqual(@as(core.Tick, 8 * tpq), f.p.tracks.items[4].midi_clips.items[0].length);
+    gpa.free(try f.frame(.{}));
+    try testing.expectEqual(view.Bottom.piano, f.v.bottom);
+    try testing.expectEqual(@as(?core.Id, f.p.tracks.items[4].midi_clips.items[0].id), f.v.pr.clip);
 }
 
 test "D109: in 3die the Warp glass switch acts on release; a click flips it, a drag ends at the nearer end; held it is glass" {

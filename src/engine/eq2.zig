@@ -125,6 +125,8 @@ pub const EqBox = struct {
     solo: std.atomic.Value(u32) = .init(0),
     /// Current dynamic gain change per band (dB, f32 bits).
     dyn_db: [nb]std.atomic.Value(u32) = @splat(.init(0)),
+    /// Current dynamic detector level per band (dBFS, f32 bits).
+    dyn_env_db: [nb]std.atomic.Value(u32) = @splat(.init(@bitCast(@as(f32, -120)))),
     /// Output peak since the UI last took it (f32 bits), per channel.
     peak: [2]std.atomic.Value(u32) = @splat(.init(0)),
     pre: *Ring,
@@ -196,6 +198,10 @@ pub const EqBox = struct {
 
     pub fn dynDb(b: *const EqBox, i: usize) f32 {
         return @bitCast(b.dyn_db[i].load(.monotonic));
+    }
+
+    pub fn dynEnvDb(b: *const EqBox, i: usize) f32 {
+        return @bitCast(b.dyn_env_db[i].load(.monotonic));
     }
 
     /// Output peak (linear) since the last call, per channel.
@@ -393,8 +399,23 @@ pub const EqBox = struct {
         }
         b.post.write(bl, br);
         const e = b.eng.eq();
+        const floor_bits: u32 = @bitCast(@as(f32, -120));
         if (e.any_dyn) {
-            for (&b.dyn_db, e.bands[0..nb]) |*a, *x| a.store(@bitCast(@as(f32, @floatCast(x.dyn.delta))), .monotonic);
+            for (&b.dyn_db, &b.dyn_env_db, 0..) |*a, *ev, bi| {
+                const x = &e.bands[bi];
+                if (x.band.enabled and x.band.dyn.on) {
+                    a.store(@bitCast(@as(f32, @floatCast(x.dyn.delta))), .monotonic);
+                    ev.store(@bitCast(@as(f32, @floatCast(e.dynEnvDb(bi)))), .monotonic);
+                } else {
+                    if (a.load(.monotonic) != 0) a.store(0, .monotonic);
+                    if (ev.load(.monotonic) != floor_bits) ev.store(floor_bits, .monotonic);
+                }
+            }
+        } else {
+            for (&b.dyn_db, &b.dyn_env_db) |*a, *ev| {
+                if (a.load(.monotonic) != 0) a.store(0, .monotonic);
+                if (ev.load(.monotonic) != floor_bits) ev.store(floor_bits, .monotonic);
+            }
         }
     }
 

@@ -43,7 +43,7 @@ pub fn deviceName(d: *const core.Device) []const u8 {
         .eq => "EQ",
         .shaper => "Shaper",
         .plugin => if (d.plugin.name.len > 0) d.plugin.name.slice() else d.plugin.uid.slice(),
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxui.kindName(d.kind),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxui.kindName(d.kind),
     };
 }
 
@@ -107,7 +107,7 @@ pub fn defaultWidth(v: *const View, d: *const core.Device) f32 {
         .eq => @floatFromInt(d.eq_cfg.width), // EQ v2: wide (D61), "expand" fills the rack
         .shaper => 540, // D62/D63 Lane Stack: chips, curve / input, depth, phase
         .plugin => if (hasPanel(v, d)) 560 else 520,
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune => 24 + 2 * fxui.col_w,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock => 24 + 2 * fxui.col_w,
         .reverb => 900, // ---- Reverb: knob strip + display (Pro-R proportions)
         // D79 analysis devices: a square-ish display + a knob column
         .scope, .width => 420,
@@ -129,7 +129,7 @@ pub fn minWidth(d: *const core.Device) f32 {
         .eq => 560,
         .shaper => 440,
         .plugin => 360,
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune => 260,
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock => 260,
         .reverb => 820,
         .scope, .correlation, .width => 300,
         .spectrum, .loudness => 360,
@@ -161,7 +161,7 @@ pub fn rackRect(v: *const View, L: Layout, p: *const core.Project) Rect {
 /// parameters were unreachable). A width the user dragged is still only held to `minWidth`.
 pub fn autoMinWidth(v: *const View, L: Layout, p: *const core.Project, d: *const core.Device) f32 {
     const kind = switch (d.kind) {
-        .compressor, .delay, .saturator, .limiter, .multiband, .tune => core.project.fxKind(d.kind) orelse return minWidth(d),
+        .compressor, .delay, .saturator, .limiter, .multiband, .tune, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock => core.project.fxKind(d.kind) orelse return minWidth(d),
         else => return minWidth(d),
     };
     return @max(minWidth(d), fxui.fitWidth(kind, rackRect(v, L, p).h + Layout.panel_title_h));
@@ -390,7 +390,7 @@ fn rackBody(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track) 
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
         }
     }
 }
@@ -436,7 +436,7 @@ pub fn emitTool(v: *View, e: *draw.Emitter, L: Layout, p: *const core.Project, r
             .eq => eqBody(v, DL, p, tr, d, box),
             .shaper => shaperBody(v, DL, p, tr, d, box),
             .plugin => pluginBody(v, DL, tr, d, box),
-            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
+            .compressor, .delay, .saturator, .limiter, .multiband, .tune, .reverb, .utility, .modfx, .autofilter, .deesser, .gate_trans, .lofi, .arpeggiator, .chord, .scale_lock, .scope, .correlation, .spectrum, .loudness, .width, .sampler, .drums, .specimen, .fm, .station => fxBody(v, DL, p, tr, d, box),
         }
     }
     k.finish();
@@ -880,7 +880,11 @@ fn foreignBody(v: *View, p: *const core.Project, tr: *const core.Track, dev: *co
     k.box(.{ .id = k.fmt("{s}.newer", .{did}), .role = "status", .name = foreign_label, .value = k.fmt("{{\"needs\":\"{s}\"}}", .{what}), .w = .grow, .h = .fit, .dir = .column, .gap = 6, .pad = .{ .l = 10, .r = 10, .t = 10, .b = 10 }, .bg = t.surface_raised, .radius = t.radius_sm });
     defer k.end();
     k.text(k.fmt("Made with a newer 3DAW ({s})", .{what}), .{ .face = .sm, .color = t.state_warn });
-    k.text(if (dev.instrument) "It is silent here." else "Audio passes through it unchanged here.", .{ .face = .micro, .color = t.text_secondary });
+    if (tr.compat_proxy.media != 0) {
+        k.text("Playing audio proxy from a newer 3DAW.", .{ .face = .micro, .color = t.accent });
+    } else {
+        k.text(if (dev.instrument) "It is silent here." else "Audio passes through it unchanged here.", .{ .face = .micro, .color = t.text_secondary });
+    }
     k.text("You can move or delete it. Its settings are kept for everyone; update 3DAW to edit it.", .{ .face = .micro, .color = t.text_secondary });
 }
 

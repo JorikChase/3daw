@@ -18,6 +18,7 @@
 //! the sample peak can never pass the ceiling and the gain has no step.
 const std = @import("std");
 const fastm = @import("fastm.zig");
+const Svf = @import("delay.zig").Svf;
 
 pub const ratio_inf: f32 = 100;
 pub const max_up_db: f32 = 24;
@@ -61,6 +62,10 @@ pub const CompParams = struct {
     lookahead_ms: f32 = 0,
     makeup_db: f32 = 0,
     mix: f32 = 1,
+    /// Internal sidechain HPF cutoff (Hz; ≤ 20.5 = off).
+    sc_hpf_hz: f32 = 20,
+    /// Program-dependent dual-stage release (fast transient + slow body envelope).
+    auto_release: bool = false,
 };
 
 /// Stereo-linked compressor state (one per device or per multiband band).
@@ -68,15 +73,23 @@ pub const Comp = struct {
     fs: f64,
     ms: f64 = 0,
     gs: f64 = 0,
+    gs_slow: f64 = 0,
     a_att: f64 = 0,
     a_rel: f64 = 0,
+    a_rel_fast: f64 = 0,
+    a_rel_slow: f64 = 0,
     a_rms: f64 = 0,
     a_sm: f64 = 0,
     last_att: f32 = -1,
     last_rel: f32 = -1,
-    /// smoothed makeup (dB) and mix
+    /// smoothed threshold, ratio, knee, makeup (dB), mix, and sidechain HPF
+    th: f64 = -18,
+    rat: f64 = 4,
+    kn: f64 = 6,
     mk: f64 = 0,
     mx: f64 = 1,
+    sc_hp: [2]Svf = .{ .{}, .{} },
+    sc_g: f64 = 0,
     primed: bool = false,
     /// lookahead line (power of two), shared by both channels
     ring: [2][]f32 = .{ &.{}, &.{} },
@@ -125,28 +138,57 @@ pub const Comp = struct {
         }
         if (p.release_ms != c.last_rel) {
             c.a_rel = coef(p.release_ms, c.fs);
+            c.a_rel_fast = coef(p.release_ms * 0.28, c.fs);
+            c.a_rel_slow = coef(p.release_ms * 2.4, c.fs);
             c.last_rel = p.release_ms;
         }
         if (!c.primed) {
+            c.th = p.threshold_db;
+            c.rat = p.ratio;
+            c.kn = p.knee_db;
             c.mk = p.makeup_db;
             c.mx = p.mix;
+            c.sc_g = @tan(std.math.pi * std.math.clamp(@as(f64, p.sc_hpf_hz), 5.0, 0.45 * c.fs) / c.fs);
+            for (&c.sc_hp) |*f| f.setGK(c.sc_g, std.math.sqrt2);
             c.primed = true;
         }
     }
 
     /// Gain (dB, smoothed, without makeup) for one key frame. Advances the detector.
-    pub inline fn detect(c: *Comp, p: *const CompParams, kl: f32, kr: f32) f64 {
+    pub inline fn detect(c: *Comp, p: *const CompParams, kl_in: f32, kr_in: f32) f64 {
+        c.th = c.a_sm * c.th + (1 - c.a_sm) * p.threshold_db;
+        c.rat = c.a_sm * c.rat + (1 - c.a_sm) * p.ratio;
+        c.kn = c.a_sm * c.kn + (1 - c.a_sm) * p.knee_db;
+        var kl: f64 = kl_in;
+        var kr: f64 = kr_in;
+        if (p.sc_hpf_hz > 20.5) {
+            const g_t = @tan(std.math.pi * std.math.clamp(@as(f64, p.sc_hpf_hz), 20.0, 0.45 * c.fs) / c.fs);
+            c.sc_g = c.a_sm * c.sc_g + (1 - c.a_sm) * g_t;
+            c.sc_hp[0].setGK(c.sc_g, std.math.sqrt2);
+            c.sc_hp[1].setGK(c.sc_g, std.math.sqrt2);
+            kl = c.sc_hp[0].tick(kl)[1];
+            kr = c.sc_hp[1].tick(kr)[1];
+        }
         const lvl = switch (p.detector) {
             .peak => toDb(@max(@abs(kl), @abs(kr))),
             .rms => blk: {
-                const e: f64 = 0.5 * (@as(f64, kl) * kl + @as(f64, kr) * kr);
+                const e: f64 = 0.5 * (kl * kl + kr * kr);
                 c.ms = c.a_rms * c.ms + (1 - c.a_rms) * e;
                 break :blk 10 * std.math.log10(@max(c.ms, 1e-20));
             },
         };
-        const gc = gainComputer(lvl, p.threshold_db, p.ratio, p.knee_db);
+        const gc = gainComputer(lvl, c.th, c.rat, c.kn);
+        if (p.auto_release) {
+            const a_f = if (@abs(gc) > @abs(c.gs)) c.a_att else c.a_rel_fast;
+            const a_s = if (@abs(gc) > @abs(c.gs_slow)) c.a_att else c.a_rel_slow;
+            c.gs = a_f * c.gs + (1 - a_f) * gc;
+            c.gs_slow = a_s * c.gs_slow + (1 - a_s) * gc;
+            // Blend: transient spikes recover swiftly via gs; sustained energy holds via gs_slow
+            return if (gc <= 0) @min(c.gs, 0.65 * c.gs_slow + 0.35 * c.gs) else @max(c.gs, 0.65 * c.gs_slow + 0.35 * c.gs);
+        }
         const a = if (@abs(gc) > @abs(c.gs)) c.a_att else c.a_rel;
         c.gs = a * c.gs + (1 - a) * gc;
+        c.gs_slow = c.gs;
         return c.gs;
     }
 
@@ -199,25 +241,32 @@ const tp_coef: [4][2 * tp_delay]f32 = blk: {
     break :blk h;
 };
 
-/// Streaming 4× true-peak-ish detector for one channel (8-sample history).
+/// Streaming 4× true-peak-ish detector for one channel (12-sample doubled ring, 4-wide SIMD).
 pub const TruePeak = struct {
-    hist: [2 * tp_delay]f32 = @splat(0),
+    hist: [4 * tp_delay]f32 = @splat(0),
     pos: usize = 0,
+
+    const V4 = @Vector(4, f32);
 
     /// Push one sample; returns the peak over base time n − tp_delay (+0, ¼, ½, ¾).
     pub inline fn push(t: *TruePeak, x: f32) f32 {
-        t.pos = (t.pos + 2 * tp_delay - 1) % (2 * tp_delay);
+        const n = 2 * tp_delay;
+        t.pos = if (t.pos == 0) n - 1 else t.pos - 1;
         t.hist[t.pos] = x;
-        var m = @abs(t.at(tp_delay));
+        t.hist[t.pos + n] = x;
+        const w = t.hist[t.pos..][0..n];
+        const w0: V4 = w[0..4].*;
+        const w1: V4 = w[4..8].*;
+        const w2: V4 = w[8..12].*;
+        var m = @abs(w[tp_delay]);
         inline for (1..4) |p| {
-            var s: f32 = 0;
-            inline for (0..2 * tp_delay) |j| s += tp_coef[p][j] * t.at(j);
+            const c0: V4 = tp_coef[p][0..4].*;
+            const c1: V4 = tp_coef[p][4..8].*;
+            const c2: V4 = tp_coef[p][8..12].*;
+            const s = @reduce(.Add, w0 * c0 + w1 * c1 + w2 * c2);
             m = @max(m, @abs(s));
         }
         return m;
-    }
-    inline fn at(t: *const TruePeak, j: usize) f32 {
-        return t.hist[(t.pos + j) % (2 * tp_delay)];
     }
 };
 
@@ -228,6 +277,8 @@ pub const LimParams = struct {
     ceiling_db: f32 = -1,
     release_ms: f32 = 80,
     lookahead_ms: f32 = 1.5,
+    /// True-peak (4× oversampled BS.1770-class) detection + ceiling guard.
+    true_peak: bool = true,
 };
 
 pub const max_limiter_lookahead_ms: f32 = 10;
@@ -246,11 +297,14 @@ pub const Limiter = struct {
     bpos: usize = 0,
     sum: f64 = 0,
     env: f64 = 1,
+    env_slow: f64 = 1,
     n: u64 = 0,
     tp: [2]TruePeak = .{ .{}, .{} },
     a_rel: f64 = 0,
+    a_rel_fast: f64 = 0,
     last_rel: f32 = -1,
     in_g: f64 = 1,
+    ceil_g: f64 = 1,
     a_sm: f64,
     primed: bool = false,
     gr_db: f32 = 0,
@@ -294,13 +348,15 @@ pub const Limiter = struct {
     }
 
     fn reset(m: *Limiter, len: usize) void {
+        const keep = if (m.primed) m.env else 1.0;
         m.len = len;
         m.dq_h = 0;
         m.dq_n = 0;
-        @memset(m.box, 1);
+        @memset(m.box, keep);
         m.bpos = 0;
-        m.sum = @floatFromInt(len);
-        m.env = 1;
+        m.sum = keep * @as(f64, @floatFromInt(len));
+        m.env = keep;
+        m.env_slow = keep;
     }
 
     pub fn process(m: *Limiter, p: *const LimParams, l: []f32, r: []f32) void {
@@ -308,24 +364,32 @@ pub const Limiter = struct {
         if (len != m.len) m.reset(len);
         if (p.release_ms != m.last_rel) {
             m.a_rel = coef(p.release_ms, m.fs);
+            m.a_rel_fast = coef(p.release_ms * 0.35, m.fs);
             m.last_rel = p.release_ms;
         }
+        const ceil_t: f64 = fromDb(p.ceiling_db) * (1.0 - 1e-6);
+        const in_t = fromDb(p.input_db);
         if (!m.primed) {
-            m.in_g = fromDb(p.input_db);
+            m.in_g = in_t;
+            m.ceil_g = ceil_t;
             m.primed = true;
         }
-        const ceil: f64 = fromDb(p.ceiling_db) * (1 - 1e-6);
-        const in_t = fromDb(p.input_db);
         const dmask = m.dl[0].len - 1;
         const delay = len - 1 + tp_delay;
         const cap = m.dq_v.len;
         var deepest: f64 = 1;
         for (l, r) |*x, *y| {
             m.in_g = m.a_sm * m.in_g + (1 - m.a_sm) * in_t;
+            m.ceil_g = m.a_sm * m.ceil_g + (1 - m.a_sm) * ceil_t;
             const xl: f32 = @floatCast(x.* * m.in_g);
             const xr: f32 = @floatCast(y.* * m.in_g);
-            const pk = @max(m.tp[0].push(xl), m.tp[1].push(xr));
-            const need: f32 = if (pk > ceil) @floatCast(ceil / pk) else 1;
+            const tp_l = m.tp[0].push(xl);
+            const tp_r = m.tp[1].push(xr);
+            const pk = if (p.true_peak)
+                @max(tp_l, tp_r)
+            else
+                @max(@abs(m.tp[0].hist[m.tp[0].pos + tp_delay]), @abs(m.tp[1].hist[m.tp[1].pos + tp_delay]));
+            const need: f32 = if (pk > m.ceil_g) @floatCast(m.ceil_g / pk) else 1;
             // sliding minimum over the last `len` required gains
             while (m.dq_n > 0 and m.dq_v[(m.dq_h + m.dq_n - 1) % cap] >= need) m.dq_n -= 1;
             m.dq_v[(m.dq_h + m.dq_n) % cap] = need;
@@ -336,7 +400,11 @@ pub const Limiter = struct {
                 m.dq_n -= 1;
             }
             const held: f64 = m.dq_v[m.dq_h];
-            m.env = if (held < m.env) held else held + (m.env - held) * m.a_rel;
+            // Dual-stage adaptive release: quick recovery on short spikes, smooth program release on sustained density,
+            // strictly <= held at all times so brickwall compliance is preserved.
+            const fast = if (held < m.env) held else held + (m.env - held) * m.a_rel_fast;
+            m.env_slow = if (held < m.env_slow) held else held + (m.env_slow - held) * m.a_rel;
+            m.env = @min(held, 0.55 * fast + 0.45 * m.env_slow);
             m.sum += m.env - m.box[m.bpos];
             m.box[m.bpos] = m.env;
             m.bpos = if (m.bpos + 1 == len) 0 else m.bpos + 1;
@@ -345,8 +413,14 @@ pub const Limiter = struct {
             m.dl[0][m.dpos] = xl;
             m.dl[1][m.dpos] = xr;
             const rp = (m.dpos + m.dl[0].len - delay) & dmask;
-            x.* = @floatCast(m.dl[0][rp] * g);
-            y.* = @floatCast(m.dl[1][rp] * g);
+            var yl = m.dl[0][rp] * g;
+            var yr = m.dl[1][rp] * g;
+            // Brickwall safety clamp in case ceiling_db is automated downward mid-window
+            const lim_c = m.ceil_g;
+            if (@abs(yl) > lim_c) yl = std.math.sign(yl) * lim_c;
+            if (@abs(yr) > lim_c) yr = std.math.sign(yr) * lim_c;
+            x.* = @floatCast(yl);
+            y.* = @floatCast(yr);
             m.dpos = (m.dpos + 1) & dmask;
             m.n += 1;
         }

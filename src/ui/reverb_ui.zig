@@ -34,25 +34,93 @@ const Id = core.Id;
 const F = core.fx;
 const R = core.fx.reverb;
 
-// Pro-R-style palette (D61). TODO(theming, D59): move into tokens once the EQ v2 work lands.
-const col = struct {
-    const panel = tk.rgba(24, 32, 45, 255);
-    const display = tk.rgba(14, 20, 31, 255);
-    const grid = tk.rgba(255, 255, 255, 16);
-    const grid_strong = tk.rgba(255, 255, 255, 34);
-    const decay = tk.rgba(70, 160, 255, 255);
-    const decay_dim = tk.rgba(70, 160, 255, 110);
-    const post = tk.rgba(255, 210, 70, 255);
-    const trail = tk.rgba(255, 205, 90, 40);
-    const spectrum = tk.rgba(236, 241, 250, 210);
-    const knob_face = tk.rgba(44, 56, 74, 255);
-    const knob_face_hot = tk.rgba(56, 71, 94, 255);
-    const knob_track = tk.rgba(255, 255, 255, 34);
-    const label = tk.rgba(170, 184, 204, 255);
-    const value = tk.rgba(226, 232, 242, 255);
-    const time = tk.rgba(255, 210, 70, 255);
-    const freeze = tk.rgba(110, 200, 255, 255);
+const skin = @import("skin.zig");
+
+/// Theme-adaptive Pro-R-style palette: preserves the signature Pro-R 2 slate/blue/gold look on
+/// dark themes while adapting cleanly to light themes (Studio Light, Win 3.11, Warm Paper,
+/// Swiss Grid) with ≥ 4.5:1 contrast on every label, curve, and readout.
+const Palette = struct {
+    panel: tk.Rgba,
+    display: tk.Rgba,
+    border: tk.Rgba,
+    grid: tk.Rgba,
+    grid_strong: tk.Rgba,
+    decay: tk.Rgba,
+    decay_dim: tk.Rgba,
+    post: tk.Rgba,
+    trail: tk.Rgba,
+    spectrum: tk.Rgba,
+    knob_face: tk.Rgba,
+    knob_face_hot: tk.Rgba,
+    knob_track: tk.Rgba,
+    knob_ring_bg: tk.Rgba,
+    label: tk.Rgba,
+    value: tk.Rgba,
+    time: tk.Rgba,
+    freeze: tk.Rgba,
+    tooltip_bg: tk.Rgba,
+    tooltip_fg: tk.Rgba,
 };
+
+pub fn paletteOf(t: *const tk.Tokens) Palette {
+    if (t.look.light) {
+        const panel = t.surface_panel;
+        const display = t.surface_inset;
+        const decay = skin.legibleAt(t, tk.rgba(22, 102, 210, 255), display, 4.5);
+        const post = skin.legibleAt(t, tk.rgba(168, 96, 0, 255), display, 4.5);
+        const time = skin.legibleAt(t, tk.rgba(155, 86, 0, 255), panel, 4.5);
+        const freeze = skin.legibleAt(t, tk.rgba(12, 118, 168, 255), panel, 4.5);
+        return .{
+            .panel = panel,
+            .display = display,
+            .border = t.line_grid,
+            .grid = tk.withAlpha(t.text_primary, 24),
+            .grid_strong = tk.withAlpha(t.text_primary, 58),
+            .decay = decay,
+            .decay_dim = tk.withAlpha(decay, 145),
+            .post = post,
+            .trail = tk.withAlpha(post, 54),
+            .spectrum = tk.withAlpha(t.text_primary, 215),
+            .knob_face = t.surface_raised,
+            .knob_face_hot = t.surface_hover,
+            .knob_track = tk.withAlpha(t.text_primary, 42),
+            .knob_ring_bg = tk.withAlpha(t.text_primary, 36),
+            .label = skin.legibleAt(t, t.text_secondary, panel, 4.5),
+            .value = skin.legibleAt(t, t.text_primary, panel, 4.5),
+            .time = time,
+            .freeze = freeze,
+            .tooltip_bg = tk.withAlpha(t.surface_raised, 242),
+            .tooltip_fg = skin.legibleAt(t, t.text_primary, t.surface_raised, 4.5),
+        };
+    }
+    // Dark themes: Pro-R 2 slate/blue/gold look, softly harmonized with the active dark surface
+    const panel = tk.mix(tk.rgba(24, 32, 45, 255), t.surface_panel, 0.25);
+    const display = tk.mix(tk.rgba(14, 20, 31, 255), t.surface_inset, 0.25);
+    const decay = skin.legibleAt(t, tk.rgba(70, 160, 255, 255), display, 4.5);
+    const post = skin.legibleAt(t, tk.rgba(255, 210, 70, 255), display, 4.5);
+    return .{
+        .panel = panel,
+        .display = display,
+        .border = tk.rgba(255, 255, 255, 24),
+        .grid = tk.rgba(255, 255, 255, 18),
+        .grid_strong = tk.rgba(255, 255, 255, 42),
+        .decay = decay,
+        .decay_dim = tk.withAlpha(decay, 120),
+        .post = post,
+        .trail = tk.rgba(255, 205, 90, 52),
+        .spectrum = tk.rgba(236, 241, 250, 215),
+        .knob_face = tk.rgba(44, 56, 74, 255),
+        .knob_face_hot = tk.rgba(56, 71, 94, 255),
+        .knob_track = tk.rgba(255, 255, 255, 38),
+        .knob_ring_bg = tk.rgba(0, 0, 0, 90),
+        .label = skin.legibleAt(t, tk.rgba(170, 184, 204, 255), panel, 4.5),
+        .value = tk.rgba(226, 232, 242, 255),
+        .time = skin.legibleAt(t, tk.rgba(255, 210, 70, 255), panel, 4.5),
+        .freeze = skin.legibleAt(t, tk.rgba(110, 200, 255, 255), panel, 4.5),
+        .tooltip_bg = tk.rgba(10, 14, 22, 225),
+        .tooltip_fg = tk.rgba(236, 241, 250, 255),
+    };
+}
 
 pub const knob_row_h: f32 = 96;
 /// A short device panel (the default rack height) gets a compact strip so the display keeps
@@ -121,16 +189,19 @@ const KnobCtx = struct {
 };
 
 /// Pro-R-style rotary: round face, a 270° track of dots with the value arc lit, a pointer.
+/// Honours all StyleOverride knob styles (.dial, .wedge, .disc, .field, .slider) when set.
 fn drawKnob(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const KnobCtx = @ptrCast(@alignCast(ctx));
-    if (c.t) |t| if (t.look.control.knob == .dial) return drawDial(t, c, e, r, clip);
+    const t = c.t orelse &tk.defaults();
+    if (t.look.control.knob != .ring) return drawDial(t, c, e, r, clip);
+    const pal = paletteOf(t);
     const d = @min(r.w, r.h);
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;
     const face = Rect{ .x = cx - d * 0.36, .y = cy - d * 0.36, .w = d * 0.72, .h = d * 0.72 };
-    e.rect(face.inset(-2), tk.rgba(0, 0, 0, 90), d * 0.38, clip);
-    e.rect(face, if (c.hot or c.pressed) col.knob_face_hot else col.knob_face, d * 0.36, clip);
-    const arc = if (c.bypass) tk.withAlpha(col.decay, 90) else if (c.pressed) col.value else col.decay;
+    e.rect(face.inset(-2), pal.knob_ring_bg, d * 0.38, clip);
+    e.rect(face, if (c.hot or c.pressed) pal.knob_face_hot else pal.knob_face, d * 0.36, clip);
+    const arc = if (c.bypass) tk.withAlpha(pal.decay, 90) else if (c.pressed) pal.value else pal.decay;
     const n: usize = if (c.big) 44 else 28;
     const rad = d * 0.45;
     const dot: f32 = if (c.big) 3.2 else 2.6;
@@ -143,7 +214,7 @@ fn drawKnob(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
         const x = cx + @sin(a) * rad;
         const y = cy - @cos(a) * rad;
         const lit = ui >= lo - 0.5 / @as(f32, @floatFromInt(n)) and ui <= hi + 0.5 / @as(f32, @floatFromInt(n));
-        e.rect(.{ .x = x - dot / 2, .y = y - dot / 2, .w = dot, .h = dot }, if (lit) arc else col.knob_track, dot / 2, clip);
+        e.rect(.{ .x = x - dot / 2, .y = y - dot / 2, .w = dot, .h = dot }, if (lit) arc else pal.knob_track, dot / 2, clip);
     }
     // pointer
     const a = (-0.75 + 1.5 * std.math.clamp(c.u, 0, 1)) * std.math.pi;
@@ -151,51 +222,50 @@ fn drawKnob(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void 
     while (k <= 0.32) : (k += 0.04) {
         const x = cx + @sin(a) * d * k;
         const y = cy - @cos(a) * d * k;
-        e.rect(.{ .x = x - 1.5, .y = y - 1.5, .w = 3, .h = 3 }, col.value, 1.5, clip);
+        e.rect(.{ .x = x - 1.5, .y = y - 1.5, .w = 3, .h = 3 }, pal.value, 1.5, clip);
     }
     if (c.value.len > 0 and (c.hot or c.pressed)) {
         const w = e.measure(.micro, c.value);
-        e.rect(.{ .x = cx - w / 2 - 3, .y = cy - 6, .w = w + 6, .h = 12 }, tk.rgba(0, 0, 0, 200), 2, clip);
-        e.text(.micro, c.value, cx - w / 2, cy + 3.5, col.value, clip);
+        e.rect(.{ .x = cx - w / 2 - 3, .y = cy - 6, .w = w + 6, .h = 12 }, pal.tooltip_bg, 2, clip);
+        e.text(.micro, c.value, cx - w / 2, cy + 3.5, pal.tooltip_fg, clip);
     }
     if (c.time.len > 0) {
         const w = e.measure(.xs_medium, c.time);
-        e.text(.xs_medium, c.time, cx - w / 2, cy + d * 0.2, col.time, clip);
+        e.text(.xs_medium, c.time, cx - w / 2, cy + d * 0.2, pal.time, clip);
         if (c.sub.len > 0) {
             const w2 = e.measure(.micro, c.sub);
-            e.text(.micro, c.sub, cx - w2 / 2, cy + d * 0.2 + 11, col.label, clip);
+            e.text(.micro, c.sub, cx - w2 / 2, cy + d * 0.2 + 11, pal.label, clip);
         }
     }
 }
 
-/// D76 Console: the theme's dial in Reverb's neon; Space keeps its decay time inside.
+/// D76 Console / StyleOverride knob: delegates to `skin.dial` (handles .dial, .field, .slider, .wedge, .disc).
 fn drawDial(t: *const tk.Tokens, c: *const KnobCtx, e: *draw.Emitter, r: Rect, clip: Rect) void {
-    const skin = @import("skin.zig");
+    const pal = paletteOf(t);
     const d = @min(r.w, r.h);
-    const neon = t.look.neon(.reverb);
+    const neon = if (t.look.skinned()) t.look.neon(.reverb) else pal.decay;
     skin.dial(e, t, r, c.u, neon, .{ .bipolar = c.bipolar, .hot = c.hot, .pressed = c.pressed, .disabled = c.bypass }, clip);
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;
     if (c.value.len > 0 and (c.hot or c.pressed)) {
         const w = e.measure(.micro, c.value);
-        e.rect(.{ .x = cx - w / 2 - 3, .y = cy - 6, .w = w + 6, .h = 12 }, t.look.display_well, 0, clip);
-        e.text(.micro, c.value, cx - w / 2, cy + 3.5, t.text_primary, clip);
+        e.rect(.{ .x = cx - w / 2 - 3, .y = cy - 6, .w = w + 6, .h = 12 }, pal.tooltip_bg, 2, clip);
+        e.text(.micro, c.value, cx - w / 2, cy + 3.5, pal.tooltip_fg, clip);
     }
     if (c.time.len > 0) {
         const h = @max(8, d * 0.13);
         const w = skin.readoutWidth(t, e, h, c.time);
-        _ = skin.readout(e, t, cx - w / 2, cy + d * 0.08, h, c.time, neon, clip);
+        _ = skin.readout(e, t, cx - w / 2, cy + d * 0.08, h, c.time, if (t.look.skinned()) neon else pal.time, clip);
         if (c.sub.len > 0) {
             const w2 = e.measure(.micro, c.sub);
-            e.text(.micro, c.sub, cx - w2 / 2, cy + d * 0.08 + h + 10, t.text_dim, clip);
+            e.text(.micro, c.sub, cx - w2 / 2, cy + d * 0.08 + h + 10, pal.label, clip);
         }
     }
 }
 
 fn knob(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: []const u8, size_full: f32, extra: struct { time: []const u8 = "", sub: []const u8 = "" }) void {
     const size = if (v.rv_compact) @round(size_full * 0.66) else size_full;
-    const t = &v.tok;
-    _ = t;
+    const pal = paletteOf(&v.tok);
     const k = &v.lk;
     const s = F.specs(.reverb)[param];
     const x = dev.fx[param];
@@ -209,7 +279,7 @@ fn knob(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: [
     const big = size_full > 60;
     k.box(.{ .w = .fixed, .wv = @max(size + 8, 52), .h = .grow, .dir = .column, .cross = .center, .gap = 1 });
     defer k.end();
-    k.text(label, .{ .face = .micro, .color = if (hot) col.value else col.label });
+    k.text(label, .{ .face = .micro, .color = if (hot) pal.value else pal.label });
     k.leaf(.{
         .id = k.fmt("{s}.knob.{s}", .{ did, knobId(param) }),
         .tag = target,
@@ -224,7 +294,7 @@ fn knob(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: [
         .custom = drawKnob,
         .custom_ctx = k.keep(KnobCtx, .{ .t = &v.tok, .u = u, .bipolar = s.min < 0, .big = big, .hot = hot, .pressed = pressed, .bypass = dev.bypass, .time = extra.time, .sub = if (v.rv_compact) "" else extra.sub, .value = if (v.rv_compact and !big) k.fmt("{s}", .{disp}) else "" }),
     });
-    if (!big and !v.rv_compact) k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = if (hot or pressed) col.value else col.label }, .{ .value_of = target });
+    if (!big and !v.rv_compact) k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = if (hot or pressed) pal.value else pal.label }, .{ .value_of = target });
 }
 
 fn knobId(param: u32) []const u8 {
@@ -307,57 +377,67 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) vo
     const c: *const DispCtx = @ptrCast(@alignCast(ctx));
     const v = c.v;
     if (v.tok.look.skinned()) return drawDisplayConsole(c, e, g, clip);
+    const pal = paletteOf(&v.tok);
     const sc = 1 / v.scale;
-    e.rect(g, col.display, 3, clip);
+    e.rect(g, pal.display, 3, clip);
+    // Crisp 1 px frame around the display well (essential on light themes)
+    if (g.w > 2 and g.h > 2) {
+        e.rect(.{ .x = g.x, .y = g.y, .w = g.w, .h = sc }, pal.border, 0, clip);
+        e.rect(.{ .x = g.x, .y = g.y + g.h - sc, .w = g.w, .h = sc }, pal.border, 0, clip);
+        e.rect(.{ .x = g.x, .y = g.y, .w = sc, .h = g.h }, pal.border, 0, clip);
+        e.rect(.{ .x = g.x + g.w - sc, .y = g.y, .w = sc, .h = g.h }, pal.border, 0, clip);
+    }
     var buf: [16]u8 = undefined;
     // frequency grid
     const freqs = [_]f64{ 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
     const labels = [_][]const u8{ "50", "100", "200", "500", "1k", "2k", "5k", "10k" };
+    const grid_lab = skin.legibleAt(&v.tok, pal.label, pal.display, 4.5);
     for (freqs, labels) |f, lab| {
         const x = vw.graphX(g, f);
-        e.rect(.{ .x = x, .y = g.y, .w = sc, .h = g.h }, col.grid, 0, g);
-        e.text(.micro, lab, x + 3, g.y + g.h - 4, tk.withAlpha(col.label, 150), g);
+        e.rect(.{ .x = x, .y = g.y, .w = sc, .h = g.h }, pal.grid, 0, g);
+        e.text(.micro, lab, x + 3, g.y + g.h - 4, grid_lab, g);
     }
-    // left: decay-rate scale (blue %), right: post-EQ scale (yellow dB)
+    // left: decay-rate scale (blue %), right: post-EQ scale (gold/amber dB)
     const rates = [_]f32{ 0.125, 0.25, 0.5, 1, 2, 4 };
     const roomy = g.h > 120; // a short display labels only every other line
     for (rates, 0..) |r, ri| {
         const y = rateY(g, r);
-        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = sc }, if (r == 1) col.grid_strong else col.grid, 0, g);
+        e.rect(.{ .x = g.x, .y = y, .w = g.w, .h = sc }, if (r == 1) pal.grid_strong else pal.grid, 0, g);
         if (!roomy and ri % 2 == 0) continue;
         const lab = if (r < 0.2) "12.5%" else std.fmt.bufPrint(&buf, "{d:.0}%", .{r * 100}) catch "";
-        e.text(.micro, lab, g.x + 3, y + (if (ri == rates.len - 1) @as(f32, 10) else -2), tk.withAlpha(col.decay, 200), clip);
+        e.text(.micro, lab, g.x + 3, y + (if (ri == rates.len - 1) @as(f32, 10) else -2), pal.decay, clip);
     }
     var db: f32 = -post_range;
     while (db <= post_range) : (db += if (roomy) 6 else 12) {
         const y = postY(g, db);
         const s = std.fmt.bufPrint(&buf, "{d:.0}", .{db}) catch "";
-        e.text(.micro, s, g.x + g.w - e.measure(.micro, s) - 3, y + 3, tk.withAlpha(col.post, 190), clip);
+        e.text(.micro, s, g.x + g.w - e.measure(.micro, s) - 3, y + 3, pal.post, clip);
     }
     const rv = c.rv orelse return;
     const n = T.reverb_bins;
     var xs: [n]f32 = undefined;
     for (&xs, 0..) |*x, i| x.* = g.x + g.w * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n - 1));
     var ys: [n]f32 = undefined;
-    // decay trails (soft yellow, filled) and the live spectrum (thin white)
+    // decay trails (warm shaded area + crisp crest) and the live spectrum
     if (rv.live) {
         for (&ys, 0..) |*y, i| y.* = specY(g, rv.trail_db[i]);
-        fill(e, g, &xs, &ys, g.y + g.h, col.trail);
+        fill(e, g, &xs, &ys, g.y + g.h, pal.trail);
+        line(e, g, &xs, &ys, tk.withAlpha(pal.post, if (v.tok.look.light) 115 else 90), 1.0);
         for (&ys, 0..) |*y, i| y.* = specY(g, rv.spec_db[i]);
-        line(e, g, &xs, &ys, col.spectrum, 1.2);
+        line(e, g, &xs, &ys, pal.spectrum, 1.3);
     }
     const dim = c.dev.bypass;
     // effective decay (room + Brightness + EQ), thin
     for (&ys, 0..) |*y, i| y.* = rateY(g, rv.decay_eff[i]);
-    line(e, g, &xs, &ys, col.decay_dim, 1.2);
-    // post-EQ (yellow)
+    line(e, g, &xs, &ys, pal.decay_dim, 1.3);
+    // post-EQ (gold / rich amber)
     for (&ys, 0..) |*y, i| y.* = postY(g, rv.post_db[i]);
-    line(e, g, &xs, &ys, if (dim) tk.withAlpha(col.post, 90) else col.post, 2);
+    line(e, g, &xs, &ys, if (dim) tk.withAlpha(pal.post, 90) else pal.post, 2.0);
     // decay-rate EQ (blue) with a fill to 100 %
     const y100 = rateY(g, 1);
     for (&ys, 0..) |*y, i| y.* = rateY(g, rv.decay_eq[i]);
-    fill(e, g, &xs, &ys, y100, tk.withAlpha(col.decay, 34));
-    line(e, g, &xs, &ys, if (dim) tk.withAlpha(col.decay, 90) else col.decay, 2.2);
+    fill(e, g, &xs, &ys, y100, tk.withAlpha(pal.decay, if (v.tok.look.light) 42 else 38));
+    line(e, g, &xs, &ys, if (dim) tk.withAlpha(pal.decay, 90) else pal.decay, 2.2);
 }
 
 /// D76 Console: the same display as an instrument well — the live spectrum as LED cells, the
@@ -365,7 +445,6 @@ fn drawDisplay(ctx: ?*const anyopaque, e: *draw.Emitter, g: Rect, clip: Rect) vo
 /// fill to 100 %, the post-EQ as a thin white line.
 fn drawDisplayConsole(c: *const DispCtx, e: *draw.Emitter, g: Rect, clip: Rect) void {
     const prim = @import("prim.zig");
-    const skin = @import("skin.zig");
     const v = c.v;
     const t = &v.tok;
     const l = &t.look;
@@ -442,7 +521,7 @@ fn handlePos(dev: *const core.Device, h: Handle) [2]f32 {
     };
 }
 
-const HCtx = struct { color: tk.Rgba, hot: bool, pressed: bool, label: []const u8 };
+const HCtx = struct { color: tk.Rgba, bg: tk.Rgba, fg: tk.Rgba, hot: bool, pressed: bool, label: []const u8 };
 
 fn drawHandle(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) void {
     const c: *const HCtx = @ptrCast(@alignCast(ctx));
@@ -450,8 +529,12 @@ fn drawHandle(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) voi
     const hr = Rect{ .x = r.x + (r.w - s) / 2, .y = r.y + (r.h - s) / 2, .w = s, .h = s };
     if (c.hot or c.pressed) e.rect(hr.inset(-3), tk.withAlpha(c.color, 70), s / 2 + 3, clip);
     e.rect(hr, c.color, s / 2, clip);
-    e.rect(hr.inset(2.5), tk.withAlpha(tk.rgba(0, 0, 0, 255), if (c.pressed) 40 else 110), s / 2 - 2.5, clip);
-    if (c.hot or c.pressed) e.text(.micro, c.label, hr.x + s + 4, hr.y + s / 2 + 3.5, col.value, clip);
+    e.rect(hr.inset(2.5), tk.withAlpha(c.bg, if (c.pressed) 80 else 180), s / 2 - 2.5, clip);
+    if (c.hot or c.pressed) {
+        const lw = e.measure(.micro, c.label);
+        e.rect(.{ .x = hr.x + s + 2, .y = hr.y + s / 2 - 6.5, .w = lw + 6, .h = 13 }, c.bg, 2, clip);
+        e.text(.micro, c.label, hr.x + s + 5, hr.y + s / 2 + 3.5, c.fg, clip);
+    }
 }
 
 // ------------------------------------------------------------------ body
@@ -459,6 +542,7 @@ fn drawHandle(ctx: ?*const anyopaque, e: *draw.Emitter, r: Rect, clip: Rect) voi
 pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, dev: *const core.Device, did: []const u8) void {
     _ = tr;
     const t = &v.tok;
+    const pal = paletteOf(t);
     const k = &v.lk;
     const x = &dev.fx;
     const rv = viewOf(v, dev.id);
@@ -467,14 +551,14 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     const row_h = if (v.rv_compact) knob_row_compact_h else knob_row_h;
     // ---- top strip: style · knobs (Space big, centre) · mix · buttons
     {
-        k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 2, .cross = .center, .bg = if (t.look.skinned()) t.look.display_well else col.panel, .radius = 3, .pad = .{ .l = 6, .r = 6 } });
+        k.box(.{ .w = .grow, .h = .fixed, .hv = row_h, .gap = 2, .cross = .center, .bg = if (t.look.skinned()) t.look.display_well else pal.panel, .radius = 3, .pad = .{ .l = 6, .r = 6 } });
         defer k.end();
         {
             k.box(.{ .w = .fixed, .wv = 62, .h = .grow, .dir = .column, .gap = 2, .main = .center });
             defer k.end();
-            if (!v.rv_compact) k.text("Style", .{ .face = .micro, .color = col.label });
+            if (!v.rv_compact) k.text("Style", .{ .face = .micro, .color = pal.label });
             const style: usize = @intFromFloat(@round(x[R.style]));
-            for (F.reverb_styles, 0..) |name, i| chipBtn(v, did, k.fmt("style.{d}", .{i}), name, .{ .rv_set = .{ .dev = dev.id, .param = R.style, .value = @floatFromInt(i) } }, name, style == i, col.decay, 58);
+            for (F.reverb_styles, 0..) |name, i| chipBtn(v, did, k.fmt("style.{d}", .{i}), name, .{ .rv_set = .{ .dev = dev.id, .param = R.style, .value = @floatFromInt(i) } }, name, style == i, pal.decay, 58);
         }
         knob(v, dev, did, R.decay_rate, "Decay Rate", 40, .{});
         knob(v, dev, did, R.character, "Character", 40, .{});
@@ -506,18 +590,18 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                 .wv = 44,
                 .h = .fixed,
                 .hv = 13,
-            }, if (sync == 0) "Sync" else F.predelay_syncs[sync], sync != 0, col.decay);
+            }, if (sync == 0) "Sync" else F.predelay_syncs[sync], sync != 0, pal.decay);
         }
         knob(v, dev, did, R.mix, "Mix", 44, .{});
         {
             k.box(.{ .w = .fixed, .wv = 66, .h = .grow, .dir = .column, .gap = 2, .main = .center });
             defer k.end();
             const fz = x[R.freeze] >= 0.5;
-            chipBtn(v, did, "freeze", "Freeze", .{ .rv_set = .{ .dev = dev.id, .param = R.freeze, .value = if (fz) 0 else 1 } }, "Freeze", fz, col.freeze, 62);
+            chipBtn(v, did, "freeze", "Freeze", .{ .rv_set = .{ .dev = dev.id, .param = R.freeze, .value = if (fz) 0 else 1 } }, "Freeze", fz, pal.freeze, 62);
             const gt = x[R.gate] >= 0.5;
-            chipBtn(v, did, "gate", "Auto Gate", .{ .rv_set = .{ .dev = dev.id, .param = R.gate, .value = if (gt) 0 else 1 } }, "Auto Gate", gt, col.post, 62);
+            chipBtn(v, did, "gate", "Auto Gate", .{ .rv_set = .{ .dev = dev.id, .param = R.gate, .value = if (gt) 0 else 1 } }, "Auto Gate", gt, pal.post, 62);
             const wo = x[R.wet_only] >= 0.5;
-            chipBtn(v, did, "wet_only", "Wet Only", .{ .rv_set = .{ .dev = dev.id, .param = R.wet_only, .value = if (wo) 0 else 1 } }, "Wet Only", wo, col.decay, 62);
+            chipBtn(v, did, "wet_only", "Wet Only", .{ .rv_set = .{ .dev = dev.id, .param = R.wet_only, .value = if (wo) 0 else 1 } }, "Wet Only", wo, pal.decay, 62);
         }
     }
     // ---- display
@@ -562,7 +646,7 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
                 .hv = 18,
                 .floating = .{ .parent_anchor = .{ std.math.clamp(pos[0], 0, 1), std.math.clamp(pos[1], 0.02, 0.98) }, .self_anchor = .{ 0.5, 0.5 }, .z = 2 },
                 .custom = drawHandle,
-                .custom_ctx = k.keep(HCtx, .{ .color = if (is_decay) col.decay else col.post, .hot = hot, .pressed = pressed, .label = k.fmt("{s}", .{lab}) }),
+                .custom_ctx = k.keep(HCtx, .{ .color = if (is_decay) pal.decay else pal.post, .bg = pal.tooltip_bg, .fg = pal.tooltip_fg, .hot = hot, .pressed = pressed, .label = k.fmt("{s}", .{lab}) }),
             });
         }
     }
@@ -570,12 +654,12 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
     {
         k.box(.{ .w = .grow, .h = .fixed, .hv = bottom_h, .gap = 10, .cross = .center, .pad = .{ .l = 4 } });
         defer k.end();
-        if (rv) |r| k.text(k.fmt("T60 @1 kHz {d:.2} s", .{r.t60_1k}), .{ .face = .micro, .color = col.time });
+        if (rv) |r| k.text(k.fmt("T60 @1 kHz {d:.2} s", .{r.t60_1k}), .{ .face = .micro, .color = pal.time });
         k.leaf(.{ .id = k.fmt("{s}.wet_meter", .{did}), .role = "meter", .name = "Wet level", .value = k.fmt("{{\"db\":{d:.1},\"duck_db\":{d:.1},\"gate_db\":{d:.1}}}", .{ gr[0], gr[1], gr[2] }), .w = .fixed, .wv = 0 });
         const ran = gr[0] != 0 or gr[1] != 0; // the box has processed audio
-        k.text(if (ran and gr[0] > -99) k.fmt("Wet {d:.0} dB", .{gr[0]}) else "Wet -inf", .{ .face = .micro, .color = col.label });
-        if (x[R.ducking] > 0) k.text(k.fmt("Duck {d:.1} dB", .{gr[1]}), .{ .face = .micro, .color = col.label });
-        if (x[R.gate] >= 0.5) k.text(if (gr[2] > -1) "Gate open" else "Gate closed", .{ .face = .micro, .color = col.label });
+        k.text(if (ran and gr[0] > -99) k.fmt("Wet {d:.0} dB", .{gr[0]}) else "Wet -inf", .{ .face = .micro, .color = pal.label });
+        if (x[R.ducking] > 0) k.text(k.fmt("Duck {d:.1} dB", .{gr[1]}), .{ .face = .micro, .color = pal.label });
+        if (x[R.gate] >= 0.5) k.text(if (gr[2] > -1) "Gate open" else "Gate closed", .{ .face = .micro, .color = pal.label });
         k.leaf(.{ .w = .grow });
         smallParam(v, dev, did, R.gate_hold, "Hold");
         smallParam(v, dev, did, R.eq_mid_q, "Mid Q");
@@ -592,13 +676,14 @@ fn peakOf(a: *const [T.reverb_bins]f32) f32 {
 /// Compact "name · bar · value" (the generic FX bar target).
 fn smallParam(v: *View, dev: *const core.Device, did: []const u8, param: u32, label: []const u8) void {
     const t = &v.tok;
+    const pal = paletteOf(t);
     const k = &v.lk;
     const s = F.specs(.reverb)[param];
     const x = dev.fx[param];
     const u = if (pui.live(v, .{ .owner = dev.id, .param = param })) |lv| lv.value else F.toNorm(s, x);
     var buf: [32]u8 = undefined;
     const disp = F.format(.reverb, param, x, &buf);
-    k.text(label, .{ .face = .micro, .color = col.label });
+    k.text(label, .{ .face = .micro, .color = pal.label });
     k.leaf(.{
         .id = k.fmt("{s}.param.{d}", .{ did, param }),
         .tag = .{ .fx_param = .{ .dev = dev.id, .param = param } },
@@ -613,7 +698,7 @@ fn smallParam(v: *View, dev: *const core.Device, did: []const u8, param: u32, la
         .custom = wg.drawBar,
         .custom_ctx = k.keep(wg.BarCtx, .{ .t = t, .u = u }),
     });
-    k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = col.value }, .{ .value_of = .{ .fx_param = .{ .dev = dev.id, .param = param } } });
+    k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = pal.value }, .{ .value_of = .{ .fx_param = .{ .dev = dev.id, .param = param } } });
 }
 
 fn handleLabel(dev: *const core.Device, h: Handle, buf: []u8) []const u8 {

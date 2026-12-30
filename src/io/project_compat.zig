@@ -100,7 +100,7 @@ fn unknownKey(comptime T: type, v: Value) bool {
         },
         .@"struct" => if (v == .object) {
             var it = v.object.iterator();
-            while (it.next()) |e| if (!std.mem.eql(u8, e.key_ptr.*, "loro") and !hasKey(T, e.key_ptr.*)) return true;
+            while (it.next()) |e| if (!std.mem.eql(u8, e.key_ptr.*, "loro") and !std.mem.eql(u8, e.key_ptr.*, "extra_entities") and !hasKey(T, e.key_ptr.*)) return true;
             inline for (std.meta.fields(T)) |f| {
                 if (comptime hasId(T) and isEntityList(f.type)) continue;
                 if (v.object.get(f.name)) |x| if (unknownKey(f.type, x)) return true;
@@ -172,7 +172,7 @@ fn shallowUnknown(a: Allocator, comptime T: type, v: Value) !Value {
     var it = v.object.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
-        if (std.mem.eql(u8, k, "loro")) continue;
+        if (std.mem.eql(u8, k, "loro") or std.mem.eql(u8, k, "extra_entities")) continue;
         var known = false;
         var bad_enum = false;
         inline for (std.meta.fields(T)) |f| if (std.mem.eql(u8, f.name, k)) {
@@ -206,6 +206,15 @@ fn prepareAt(gpa: Allocator, scratch: Allocator, comptime Root: type, comptime T
                     if (what) |w| if (T != Root) try c.foreign.put(ca, id, try ca.dupe(u8, w));
                 }
                 if (v.object.get("loro")) |lv| if (lv == .object) try l.loro.append(scratch, .{ .id = id, .obj = lv.object });
+                // D200: preserve unknown entity kinds saved on root under "extra_entities".
+                if (T == Root) if (v.object.get("extra_entities")) |ev| if (ev == .object) {
+                    const c = try ensure(gpa, l);
+                    const ca = c.alloc();
+                    var eit = ev.object.iterator();
+                    while (eit.next()) |ee| {
+                        try c.extra_ents.put(ca, try ca.dupe(u8, ee.key_ptr.*), try stringify(ca, ee.value_ptr.*));
+                    }
+                };
                 // own fields (patched), then child entities (each its own record)
                 inline for (std.meta.fields(T)) |f| if (v.object.getPtr(f.name)) |x| {
                     if (comptime isEntityList(f.type)) {
@@ -368,6 +377,14 @@ fn mergeAt(a: Allocator, comptime Root: type, comptime T: type, v: *Value, path:
             }
             const id = if (T == Root) P.none else idOf(v.*) orelse return;
             if (c.flat.get(id)) |f| try v.object.put(a, "loro", try std.json.parseFromSliceLeaky(Value, a, f, .{}));
+            if (T == Root and c.extra_ents.count() > 0) {
+                var eo: std.json.ObjectMap = .empty;
+                var eit = c.extra_ents.iterator();
+                while (eit.next()) |ee| {
+                    try eo.put(a, ee.key_ptr.*, try std.json.parseFromSliceLeaky(Value, a, ee.value_ptr.*, .{}));
+                }
+                try v.object.put(a, "extra_entities", .{ .object = eo });
+            }
             inline for (std.meta.fields(T)) |f| if (comptime isEntityList(f.type)) {
                 if (v.object.getPtr(f.name)) |x| try mergeAt(a, Root, f.type, x, try childPath(a, path, f.name), c);
             };

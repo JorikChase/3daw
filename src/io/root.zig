@@ -24,6 +24,8 @@ pub const media_search = @import("media_search.zig");
 /// Read-only plug-in check for Live sets (docs/plugcheck.md).
 pub const plugcheck = @import("plugcheck.zig");
 pub const plugcheck_cli = @import("plugcheck_cli.zig");
+/// D181: Open .dawproject 1.0 XML/ZIP interchange reader & writer.
+pub const dawproject = @import("dawproject.zig");
 
 pub const MediaStore = media.MediaStore;
 pub const Buffer = media.Buffer;
@@ -50,4 +52,5 @@ test {
     _ = mp3;
     _ = plugcheck;
     _ = plugcheck_cli;
+    _ = dawproject;
 }

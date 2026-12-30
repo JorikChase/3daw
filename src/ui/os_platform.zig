@@ -18,6 +18,10 @@ pub const CGRect = extern struct { origin: CGPoint, size: CGSize };
 pub var queue: std.ArrayList(T.Event) = .empty;
 pub var queue_gpa: std.mem.Allocator = undefined;
 pub var should_close: bool = false;
+pub var topbar_hit_empty: ?*const fn (ctx: *anyopaque, x: f32, y: f32) bool = null;
+pub var topbar_hit_ctx: ?*anyopaque = null;
+pub var live_resize_cb: ?*const fn (ctx: *anyopaque) void = null;
+pub var live_resize_ctx: ?*anyopaque = null;
 var text_buf: [4096]u8 = undefined;
 var text_len: usize = 0;
 var events: std.ArrayList(pw.Event) = .empty;
@@ -172,6 +176,7 @@ pub const Window = struct {
         return .{ .view = r, .content = r, .layer = r };
     }
     pub fn setContentSize(_: *Window, _: f64, _: f64) void {} // TODO: XResizeWindow / xdg min/max
+    pub fn snap(_: *Window, _: T.WindowSnap) void {}
     pub fn visible(_: *const Window) bool {
         return !should_close;
     }

@@ -33,7 +33,7 @@ pub const Area = enum { tracks, returns, main };
 
 pub fn area(role: P.TrackRole) Area {
     return switch (role) {
-        .normal, .group => .tracks,
+        .normal, .group, .fx_layer => .tracks,
         .ret => .returns,
         .main => .main,
     };
@@ -60,7 +60,7 @@ pub fn areaRange(p: *const Project, a: Area) [2]usize {
     };
     if (lo > hi) { // empty area: where it would start
         const first_ret = for (p.tracks.items, 0..) |t, i| {
-            if (t.role != .normal and t.role != .group) break i;
+            if (area(t.role) != .tracks) break i;
         } else p.tracks.items.len;
         const m = P.mainIndex(p) orelse p.tracks.items.len;
         return switch (a) {

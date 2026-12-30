@@ -898,11 +898,13 @@ fn editorBody(v: *View, e: *draw.Emitter, p: *const core.Project, cr: ClipRef, m
     const full = G.editor;
     const col = skin.trackColor(t, c.color);
     const spec = isSpectral(&v.cv, c.id);
+    const mode = v.clipMode(p, cr.tr, c);
+    const eff_spec = spec or mode == .spectrogram;
     // strips
     e.rect(G.loopbar, t.surface_raised, 0, full);
     e.rect(G.ruler, t.area_header, 0, full);
     e.rect(G.strip, t.surface_inset, 0, full);
-    e.rect(G.body, if (spec) t.waveform_body else tk.mix(col, t.waveform_body, 0.8), 0, full);
+    e.rect(G.body, if (eff_spec) t.waveform_body else tk.mix(col, t.waveform_body, 0.8), 0, full);
     v.node(hit(.body, c.id), G.body, full);
     v.node(hit(.ruler, c.id), G.ruler, full);
     v.node(hit(.strip, c.id), G.strip, full);
@@ -917,9 +919,9 @@ fn editorBody(v: *View, e: *draw.Emitter, p: *const core.Project, cr: ClipRef, m
     if (xb < G.body.x + G.body.w) e.rect(.{ .x = xb, .y = G.body.y, .w = G.body.x + G.body.w - xb, .h = G.body.h }, shade, 0, G.body);
     rulerLines(v, e, p, m, G);
     // the audio, piecewise between warp markers (the map is linear between them)
-    waveform(v, e, c, m, G, col, spec);
+    waveform(v, e, c, m, G, col, spec, mode);
     // centre line
-    if (!spec) e.rect(.{ .x = @max(G.body.x, xa), .y = G.body.y + G.body.h / 2, .w = @max(0, @min(xb, G.body.x + G.body.w) - @max(G.body.x, xa)), .h = 1 / v.scale }, tk.withAlpha(col, 80), 0, G.body);
+    if (!eff_spec) e.rect(.{ .x = @max(G.body.x, xa), .y = G.body.y + G.body.h / 2, .w = @max(0, @min(xb, G.body.x + G.body.w) - @max(G.body.x, xa)), .h = 1 / v.scale }, tk.withAlpha(col, 80), 0, G.body);
     loopBar(v, e, p, c, m, G);
     transientStrip(v, e, p, c, m, G);
     if (m.warped) markers(v, e, c, m, G);
@@ -934,7 +936,7 @@ fn editorBody(v: *View, e: *draw.Emitter, p: *const core.Project, cr: ClipRef, m
     }
 }
 
-fn waveform(v: *View, e: *draw.Emitter, c: *const core.Clip, m: Map, G: Parts, col: tk.Rgba, spec: bool) void {
+fn waveform(v: *View, e: *draw.Emitter, c: *const core.Clip, m: Map, G: Parts, col: tk.Rgba, spec: bool, mode: core.ViewMode) void {
     const t = &v.tok;
     const ml = v.media orelse return;
     const mg = ml.get(ml.ctx, c.media) orelse return;
@@ -957,7 +959,13 @@ fn waveform(v: *View, e: *draw.Emitter, c: *const core.Clip, m: Map, G: Parts, c
     bf[n] = @max(1, m.frames);
     n += 1;
     const g = std.math.pow(f32, 10, c.gain_db / 20);
-    const kind: draw.Kind = if (spec) .audio_spectrogram else .audio_clip;
+    const kind: draw.Kind = if (spec) .audio_spectrogram else switch (mode) {
+        .clip_colour => .audio_clip,
+        .rainbow => .audio_rainbow,
+        .three_band => .audio_band3,
+        .spectrogram => .audio_spectrogram,
+    };
+    const is_spec = kind == .audio_spectrogram;
     for (0..n - 1) |i| {
         const x0 = xOf(v, G.track, bu[i]);
         const x1 = xOf(v, G.track, bu[i + 1]);
@@ -971,7 +979,7 @@ fn waveform(v: *View, e: *draw.Emitter, c: *const core.Clip, m: Map, G: Parts, c
         const r = Rect{ .x = x0, .y = G.body.y + 2, .w = x1 - x0, .h = G.body.h - 4 };
         const before = e.n;
         e.audio(r, prm, G.body, col, kind, t.waveform_alpha);
-        if (!spec and g != 1) { // clip gain scales the drawn amplitude (as on the arrangement)
+        if (!is_spec and g != 1) { // clip gain scales the drawn amplitude (as on the arrangement)
             const units: u32 = @intFromFloat(std.math.clamp(g * 4096, 0, 65535));
             for (e.out[before..e.n]) |*inst| inst.kind |= (1 << 9) | (units << 16);
         }

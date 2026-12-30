@@ -39,6 +39,8 @@ pub const Action = enum(u32) {
     open_als,
     /// D71: write the project as an Ableton Live set.
     export_als,
+    export_dawproject,
+    open_dawproject,
     /// A55: AAF exchange (Pro Tools and other editors).
     open_aaf,
     export_aaf,
@@ -156,6 +158,8 @@ pub const Action = enum(u32) {
             .open_path => "Open project",
             .open_als => "Import Ableton set (.als)",
             .export_als => "Export Ableton set (.als)",
+            .export_dawproject => "Export DAWproject (.dawproject)",
+            .open_dawproject => "Import DAWproject (.dawproject)",
             .open_aaf => "Import AAF (Pro Tools, .aaf)",
             .export_aaf => "Export AAF with audio (Pro Tools, .aaf)",
             .export_aaf_linked => "Export AAF linked to media (.aaf)",
@@ -226,6 +230,8 @@ pub const Action = enum(u32) {
             .open_path => "type: open /path/Song.3daw",
             .open_als => "type: als /path/Set.als",
             .export_als => "type: export /path/Set.als",
+            .export_dawproject => "type: export /path/Song.dawproject",
+            .open_dawproject => "type: open /path/Song.dawproject",
             .open_aaf => "type: aaf /path/Session.aaf",
             .export_aaf => "type: export /path/Song.aaf",
             .export_aaf_linked => "type: export linked /path/Song.aaf",
@@ -257,10 +263,10 @@ pub const Action = enum(u32) {
         };
     }
 
-    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .add_station, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .specimen_classic, .specimen_observatory, .specimen_greenhouse, .specimen_athanor, .specimen_scene, .specimen_counter, .specimen_cycle, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job, .show_history, .history_back, .history_fwd, .save_copy };
+    const fixed = [_]Action{ .play, .stop, .record, .toggle_loop, .punch_in, .punch_out, .tap_tempo, .capture_midi, .undo, .redo, .add_track, .remove_track, .mute_track, .solo_track, .arm_track, .add_lane, .save, .new_project, .render, .reveal_logs, .auto_record, .open_path, .open_als, .export_als, .open_dawproject, .export_dawproject, .open_aaf, .export_aaf, .export_aaf_linked, .import_audio, .save_as, .render_to, .set_tempo, .add_midi_track, .add_midi_clip, .open_piano_roll, .next_scale, .next_chord, .toggle_mpe, .import_midi, .export_midi, .export_midi_clip, .quantize_notes, .quantize_notes_half, .legato_notes, .duplicate_notes, .select_all_notes, .humanize_notes, .glue_notes, .split_notes, .strum_notes, .arpeggiate_notes, .quantize_swing, .fold_rows, .next_lane, .step_seq, .add_sampler, .add_drum_rack, .add_specimen, .add_station, .set_midi_input, .set_midi_channel, .make_clip_unique, .duplicate_clip_linked, .duplicate_clip_copy, .toggle_take_lanes, .new_playlist, .duplicate_playlist, .toggle_look, .specimen_classic, .specimen_observatory, .specimen_greenhouse, .specimen_athanor, .specimen_scene, .specimen_counter, .specimen_cycle, .share_project, .join_project, .export_mixdown, .export_stems, .freeze_track, .unfreeze_track, .flatten_track, .bounce_track, .bounce_clip, .cancel_job, .show_history, .history_back, .history_fwd, .save_copy };
 };
 
-pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15, sampler_rack = 16 };
+pub const Device = enum(u32) { eq = 1, shaper = 2, compressor = 3, delay = 4, saturator = 5, limiter = 6, multiband = 7, goodizer = 8, tune = 9, reverb = 10, scope = 11, correlation = 12, spectrum = 13, loudness = 14, width = 15, sampler_rack = 16, utility = 17, modfx = 18, autofilter = 19, deesser = 20, gate_trans = 21, lofi = 22, arpeggiator = 23, chord = 24, scale_lock = 25 };
 
 /// M5 FX entries for ⌘K: tag, title, detail, haystack.
 const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
@@ -271,7 +277,18 @@ const fx_devices = [_]struct { Device, []const u8, []const u8, []const u8 }{
     .{ .multiband, "Multiband", "3-band compressor (Linkwitz-Riley)", "Multiband device compressor 3 band crossover" },
     .{ .tune, "Tune", "hard-tune pitch correction: key, scale, retune speed, formant", "Tune device pitch correction autotune hard-tune tuner vocal key scale" },
     // ---- Reverb (D61)
-    .{ .reverb, "Reverb", "algorithmic reverb: space, decay-rate EQ, distance, character, freeze", "Reverb device room hall plate vintage space decay ambience freeze tail send return verb" },
+    .{ .reverb, "Reverb", "algorithmic reverb: space, decay-rate EQ, shimmer, freeze", "Reverb device room hall plate vintage shimmer space decay ambience freeze tail send return verb" },
+    // ---- Wave 3 SOTA Native FX (R37 §3)
+    .{ .utility, "Utility", "gain, pan, M/S width, bass mono, phase invert, DC filter", "Utility device gain trim pan width stereo mono bass phase invert swap dc filter mute" },
+    .{ .modfx, "Modulation", "chorus, flanger & phaser with BBD warmth and tempo sync", "Modulation device chorus flanger phaser bbd stereo ensemble sweep" },
+    .{ .autofilter, "Auto-Filter", "SVF 12/24 & 2x Moog Ladder with envelope follower & LFO", "Auto-Filter filter cutoff resonance ladder moog svf morph lfo envelope wah sweep" },
+    .{ .deesser, "De-Esser", "split-band & wideband sibilance control with listen", "De-Esser deesser sibilance vocal ess harshness split band listen" },
+    .{ .gate_trans, "Gate / Transient", "hysteresis noise gate + SPL-style attack/sustain shaper", "Gate Transient noise gate expander punch attack sustain drums shaper" },
+    .{ .lofi, "Lo-Fi", "bitcrusher, fractional downsampler, wow/flutter & vinyl", "Lo-Fi bitcrusher redux crush downsample sample rate wow flutter tape vinyl noise retro" },
+    // ---- Wave 3 Native MIDI FX
+    .{ .arpeggiator, "Arpeggiator", "MIDI FX: synced note patterns, octaves, gate, swing & hold", "Arpeggiator arp midi fx pattern sequence up down chord hold swing gate" },
+    .{ .chord, "Chord", "MIDI FX: up to 6 harmonic shifts with velocity & strum", "Chord midi fx harmony triad intervals strum poly" },
+    .{ .scale_lock, "Scale Lock", "MIDI FX: snap, fold or filter MIDI notes into any key & scale", "Scale Lock midi fx key snap quantize pitch major minor pentatonic blues" },
     // ---- D79 analysis devices (pass-through meters; full editor areas)
     .{ .scope, "Vectorscope", "goniometer: Lissajous dots, polar, phosphor trail", "Vectorscope goniometer scope lissajous polar phosphor stereo image analysis meter" },
     .{ .correlation, "Correlation", "phase correlation meter with history", "Correlation phase meter mono compatibility stereo analysis" },
@@ -759,6 +776,15 @@ pub const Palette = struct {
                 .multiband => .multiband,
                 .tune => .tune,
                 .reverb => .reverb,
+                .utility => .utility,
+                .modfx => .modfx,
+                .autofilter => .autofilter,
+                .deesser => .deesser,
+                .gate_trans => .gate_trans,
+                .lofi => .lofi,
+                .arpeggiator => .arpeggiator,
+                .chord => .chord,
+                .scale_lock => .scale_lock,
                 .scope => .scope,
                 .correlation => .correlation,
                 .spectrum => .spectrum,
@@ -983,6 +1009,18 @@ pub const Palette = struct {
                 const r = try app.exportAls(path, ar.allocator());
                 app.say("Wrote {s}: {d} tracks, {d} clips, {d} plug-ins; {d} things not exported (see log)", .{ std.fs.path.basename(path), r.tracks, r.audio_clips + r.midi_clips, r.plugins, r.lines.len });
             },
+            .export_dawproject => {
+                const path = try p.needPath(text, act);
+                var ar = std.heap.ArenaAllocator.init(app.gpa);
+                defer ar.deinit();
+                const n_tracks = try app.exportDawproject(path, ar.allocator());
+                app.say("Wrote {s}: {d} tracks (DAWproject 1.0)", .{ std.fs.path.basename(path), n_tracks });
+            },
+            .open_dawproject => {
+                const path = try p.needPath(text, act);
+                const n_tracks = try app.importDawproject(path);
+                app.say("Imported {s}: {d} track(s) (DAWproject 1.0)", .{ std.fs.path.basename(path), n_tracks });
+            },
             .open_aaf => try app.startUiLong(.{ .open_aaf = .{ .path = try p.needPath(text, act) } }),
             .export_aaf, .export_aaf_linked => {
                 const path = try p.needPath(text, act);
@@ -1173,6 +1211,8 @@ fn askPathFor(p: *Palette, act: Action) ![]const u8 {
         .save_as => try app.saveFile(a, .{ .kind = .project, .title = "Save project as", .name = nm(a, name, "3daw"), .ext = "3daw" }),
         .save_copy => try app.saveFile(a, .{ .kind = .project, .title = "Save a copy", .name = nm(a, name, "copy.3daw"), .ext = "3daw" }),
         .export_als => try app.saveFile(a, .{ .kind = .interchange, .title = "Export Ableton set", .name = nm(a, name, "als"), .ext = "als" }),
+        .export_dawproject => try app.saveFile(a, .{ .kind = .interchange, .title = "Export DAWproject", .name = nm(a, name, "dawproject"), .ext = "dawproject" }),
+        .open_dawproject => firstPath(try app.openFiles(a, .{ .kind = .interchange, .title = "Import DAWproject", .exts = &.{"dawproject"} })),
         .export_aaf, .export_aaf_linked => try app.saveFile(a, .{ .kind = .interchange, .title = "Export AAF", .name = nm(a, name, "aaf"), .ext = "aaf" }),
         .render_to, .export_mixdown => try app.saveFile(a, .{ .kind = .export_audio, .title = "Render to", .name = nm(a, name, "wav"), .ext = "wav" }),
         .export_midi, .export_midi_clip => try app.saveFile(a, .{ .kind = .midi, .title = "Export MIDI file", .name = nm(a, name, "mid"), .ext = "mid" }),

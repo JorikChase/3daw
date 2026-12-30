@@ -143,6 +143,33 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
             });
             k.textOpts(k.fmt("{s}", .{disp}), .{ .face = .micro, .color = t.text_dim }, .{ .value_of = .{ .fx_param = .{ .dev = dev.id, .param = @intCast(i) } } });
         }
+        // D178 Loudness Assistant: 1-click True-Peak-safe Apply Gain button
+        if (dev.kind == .loudness) {
+            const target_lufs = dev.fx[F.loud.target];
+            const i_val = if (av) |a| a.integrated else -std.math.inf(f32);
+            const tp_max = if (av) |a| @max(a.true_peak[0], a.true_peak[1]) else -std.math.inf(f32);
+            const ready = av != null and av.?.live and finite(i_val);
+            const raw_delta = if (ready) target_lufs - i_val else 0;
+            const safe_delta = if (ready and finite(tp_max)) @min(raw_delta, -1.0 - tp_max) else raw_delta;
+            const lbl = if (!ready)
+                "Apply Gain (no signal)"
+            else if (@abs(safe_delta) < 0.25)
+                "On Target"
+            else
+                k.fmt("Apply {s}{d:.1} dB", .{ if (safe_delta >= 0) "+" else "", safe_delta });
+            k.leaf(.{ .w = .fixed, .wv = 1, .h = .fixed, .hv = 4 });
+            wg.button(k, t, vw.LK.Opts{
+                .id = k.fmt("{s}.apply_gain", .{did}),
+                .tag = .{ .loud_apply = dev.id },
+                .role = "button",
+                .name = "Apply Gain",
+                .value = lbl,
+                .actions = "[\"click\"]",
+                .w = .grow,
+                .h = .fixed,
+                .hv = 20,
+            }, lbl, ready and @abs(safe_delta) >= 0.25, neon);
+        }
     }
     var c: Ctx = .{ .t = t, .kind = dev.kind, .av = av, .fx = undefined, .neon = neon, .bypass = dev.bypass };
     for (&c.fx, 0..) |*f, i| f.* = dev.fx[i];
@@ -156,6 +183,22 @@ pub fn body(v: *View, L: Layout, p: *const core.Project, tr: *const core.Track, 
         .custom = drawDisplay,
         .custom_ctx = k.keep(Ctx, c),
     });
+}
+
+pub fn applyLoudnessGain(v: *View, p: *const core.Project, dev_id: core.Id) void {
+    const loc = p.findDevice(dev_id) orelse return;
+    const tr = &p.tracks.items[loc.track];
+    const dev = &tr.devices.items[loc.device];
+    if (dev.kind != .loudness) return;
+    const av = viewOf(v, dev_id) orelse return;
+    if (!av.live or !finite(av.integrated)) return;
+    const target_lufs = dev.fx[F.loud.target];
+    const tp_max = @max(av.true_peak[0], av.true_peak[1]);
+    const raw_delta = target_lufs - av.integrated;
+    const safe_delta = if (finite(tp_max)) @min(raw_delta, -1.0 - tp_max) else raw_delta;
+    if (!finite(safe_delta) or @abs(safe_delta) < 0.05) return;
+    const next_db = std.math.clamp(tr.gain_db + safe_delta, -60.0, 12.0);
+    v.edit(.{ .set_track_gain = .{ .track = tr.id, .db = next_db } }, 0);
 }
 
 // ------------------------------------------------------------------ drawing
@@ -260,13 +303,17 @@ fn scope(c: *const Ctx, e: *Emitter, r_in: Rect, W: skin.Well, clip: Rect) void 
     e.text(.micro, "R", cx + rad * 0.74 + 2, cy - rad * 0.74, W.label, clip);
     e.text(.micro, "M", cx + 3, (if (polar) cy - rad else sq.y) + 9, W.label, clip);
     if (!polar) e.text(.micro, "S", sq.x + 2, cy - 3, W.label, clip);
-    // the points
+    // the points (Persistence 20..2000 ms shapes both DSP retention and phosphor alpha curve)
     if (c.av) |a| if (a.live and !c.bypass) {
         const n: usize = a.n_pts;
         const gl = t.look.glowOf(3);
+        const pers_ms = std.math.clamp(c.fx[F.scope.persistence], 20, 2000);
+        const pers_norm = @log(pers_ms / 20.0) / @log(100.0); // 0 at 20 ms, 1 at 2000 ms
+        const fade_exp: f32 = 2.6 - 2.0 * pers_norm; // steeper fade at short persistence, rich glow at long
         var prev: ?[2]f32 = null;
         for (0..n) |k| {
             const age = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(@max(1, n)));
+            const w_age = std.math.pow(f32, age, fade_exp);
             const l = a.pts_l[k];
             const r = a.pts_r[k];
             const p = if (polar) polarPt(l, r) else lissajous(l, r);
@@ -280,12 +327,12 @@ fn scope(c: *const Ctx, e: *Emitter, r_in: Rect, W: skin.Well, clip: Rect) void 
                         const steps: usize = @intFromFloat(std.math.clamp(@sqrt(dx * dx + dy * dy) / 1.5, 1, 12));
                         for (0..steps) |s| {
                             const f = @as(f32, @floatFromInt(s)) / @as(f32, @floatFromInt(steps));
-                            dot(e, q[0] + dx * f, q[1] + dy * f, 1.4, tk.withAlpha(W.data, @intFromFloat(30 + 200 * age * age)), if (k + 8 > n) gl else 0, clip);
+                            dot(e, q[0] + dx * f, q[1] + dy * f, 1.4, tk.withAlpha(W.data, @intFromFloat(25 + 210 * w_age)), if (k + 8 > n) gl else 0, clip);
                         }
                     }
                     prev = .{ x, y };
                 },
-                else => dot(e, x, y, 1.8, tk.withAlpha(W.data, @intFromFloat(70 + 170 * age)), if (k + 24 > n) gl else 0, clip),
+                else => dot(e, x, y, 1.8, tk.withAlpha(W.data, @intFromFloat(45 + 200 * w_age)), if (k + 24 > n) gl else 0, clip),
             }
         }
     };
@@ -440,7 +487,22 @@ fn loudness(c: *const Ctx, e: *Emitter, r: Rect, W: skin.Well, clip: Rect) void 
     const big = std.math.clamp(r.h * 0.2, 14, 44);
     var b: [16]u8 = undefined;
     const i_val = if (a) |x| x.integrated else -std.math.inf(f32);
+    const tp_max = if (a) |x| @max(x.true_peak[0], x.true_peak[1]) else -std.math.inf(f32);
     e.text(.micro, "INTEGRATED  LUFS", rx, r.y + 9, W.label, clip);
+    if (finite(i_val) and rw >= 140) {
+        const raw_delta = target - i_val;
+        const safe_delta = if (finite(tp_max)) @min(raw_delta, -1.0 - tp_max) else raw_delta;
+        var ab: [40]u8 = undefined;
+        const assist_txt = if (@abs(raw_delta) < 0.4)
+            "ON TARGET"
+        else if (finite(tp_max) and raw_delta > safe_delta + 0.3)
+            std.fmt.bufPrint(&ab, "TARGET {s}{d:.1} dB (TP {s}{d:.1})", .{ if (raw_delta >= 0) "+" else "", raw_delta, if (safe_delta >= 0) "+" else "", safe_delta }) catch ""
+        else
+            std.fmt.bufPrint(&ab, "TARGET {s}{d:.1} dB", .{ if (raw_delta >= 0) "+" else "", raw_delta }) catch "";
+        const ax = rx + rw - e.measure(.micro, assist_txt);
+        const acol = if (@abs(raw_delta) < 0.4) c.neon else if (finite(tp_max) and raw_delta > safe_delta + 0.3) t.state_warn else t.accent;
+        if (ax > rx + 92) e.text(.micro, assist_txt, ax, r.y + 9, acol, clip);
+    }
     _ = bigNumber(t, e, rx, r.y + 14, big, fmtDb(&b, i_val, 1), if (finite(i_val) and i_val > target + 1) t.look.die.hot else W.curve, clip);
     const row_y = r.y + 14 + big + 10;
     const small = std.math.clamp(big * 0.45, 10, 20);

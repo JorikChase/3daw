@@ -215,25 +215,116 @@ fn aeroMaterial(in: VOut, mat: u32, m: f32, d: f32, hs: vec2f, base: vec3f, alph
     let low = smoothstep(0.80, 1.0, q) * 0.25 * m; // sky inner glow at the bottom
     col = mix(col, vec3f(0.62, 0.86, 1.0), low);
   } else if (mat == 6u) {
-    col = mix(col * (1.0 - 0.28 * m), min(col * 1.25 + vec3f(0.25), white), (1.0 - q) * m);
-    let hx = abs(in.local.x) / max(hs.x - hs.y * 0.35, 1.0);
-    let hl = (1.0 - smoothstep(0.30, 0.48, q)) * smoothstep(0.02, 0.10, q) * (1.0 - smoothstep(0.92, 1.0, hx)) * 0.75 * m;
+    // Realistic Frutiger Aero glossy gel capsule: curved-dome light, upper meniscus, caustic bounce, subtle iridescence
+    let r2 = min(hs.x, hs.y);
+    let edge_d = clamp(inside / max(r2, 1.0), 0.0, 1.0);
+    let rim = pow(1.0 - edge_d, 2.0);
+    let fres = 0.04 + 0.96 * pow(rim, 2.8);
+    let irid = 0.5 + 0.5 * sin(rim * 11.0 + q * 3.8 + vec3f(0.0, 2.094, 4.188));
+    col = mix(col * (1.0 - 0.22 * m), min(col * 1.24 + vec3f(0.18), white), (1.0 - q) * 0.85 * m);
+    let hx = abs(in.local.x) / max(hs.x - hs.y * 0.32, 1.0);
+    let hl = (1.0 - smoothstep(0.28, 0.46, q)) * smoothstep(0.03, 0.12, q) * (1.0 - smoothstep(0.88, 1.0, hx)) * 0.68 * m;
     col = mix(col, white, hl);
-    col = mix(col, min(col * 1.3 + vec3f(0.15), white), smoothstep(0.75, 1.0, q) * 0.45 * m);
-    col = mix(col, col * 0.75, exp(-inside / 1.2) * 0.5);
+    // Warm sunlit bottom caustic focus
+    let caust = smoothstep(0.68, 0.98, q) * (1.0 - smoothstep(0.85, 1.0, hx)) * 0.48 * m;
+    col = mix(col, min(col * 1.38 + vec3f(0.12, 0.26, 0.34), white), caust);
+    // Fresnel grazing rim + soap-bubble thin-film edge shimmer
+    let rim_glow = exp(-inside / 1.8) * m;
+    col = mix(col, mix(white, irid, 0.42), rim_glow * (0.45 + 0.35 * fres));
   } else {
+    // Realistic 3D refractive soap/water bubble: Fresnel shell, dual speculars, thin-film iridescence, bottom caustic
     let p = in.local / max(hs, vec2f(1.0));
     let rr = length(p);
-    let spec = exp(-dot(p - vec2f(-0.36, -0.42), p - vec2f(-0.36, -0.42)) * 14.0) * 0.95 * m;
-    let rim = smoothstep(0.62, 1.0, rr);
-    alpha = alpha0 * mix(0.28, 1.0, rim);
-    col = mix(col, white, rim * rim * 0.55 * m);
-    col = mix(col, white, spec);
-    alpha = min(1.0, alpha + spec * 0.6 * (alpha0 / max(in.color.a, 1e-3)));
-    let caus = exp(-pow((p.y - 0.68) / 0.08, 2.0)) * (1.0 - smoothstep(0.25, 0.45, abs(p.x))) * 0.35 * m;
-    col = mix(col, white, caus);
+    let nz = sqrt(max(0.02, 1.0 - min(rr * rr, 0.99)));
+    let fres = 0.04 + 0.96 * pow(1.0 - nz, 3.2);
+    let irid = 0.5 + 0.5 * sin(rr * 10.5 - p.y * 3.2 + vec3f(0.0, 2.094, 4.188));
+    let spec1 = exp(-dot(p - vec2f(-0.34, -0.38), p - vec2f(-0.34, -0.38)) * 18.0) * 0.98 * m;
+    let spec2 = exp(-dot(p - vec2f(0.30, 0.36), p - vec2f(0.30, 0.36)) * 28.0) * 0.45 * m;
+    let rim = smoothstep(0.55, 1.0, rr);
+    alpha = alpha0 * mix(0.16, 1.0, max(rim * 0.85, fres));
+    col = mix(col, mix(col * 1.15 + vec3f(0.08, 0.22, 0.28), irid, 0.58), rim * m);
+    col = mix(col, white, fres * 0.65 * m);
+    col = mix(col, white, spec1 + spec2);
+    alpha = min(1.0, alpha + (spec1 * 0.78 + spec2 * 0.35) * (alpha0 / max(in.color.a, 1e-3)));
+    let caus = exp(-pow((p.y - 0.66) / 0.11, 2.0)) * (1.0 - smoothstep(0.22, 0.52, abs(p.x))) * 0.48 * m;
+    col = mix(col, mix(white, irid, 0.3), caus);
   }
   return vec4f(col * alpha, alpha);
+}
+
+// Alien Studio Frutiger Aero curved-dome bubble rect (Kind.rect | 0x10000u).
+// True 3D capsule normal field, Schlick Fresnel, curved meniscus specular, Beer-Lambert depth,
+// bottom caustic focus, and subtle thin-film iridescence — keeping center text crisp >= 4.5:1.
+fn aeroBubbleRect(in: VOut) -> vec4f {
+  let hs = in.halfsz;
+  let r = min(in.radius, min(hs.x, hs.y));
+  let p = in.local;
+  let q = abs(p) - hs + vec2f(r);
+  let qo = max(q, vec2f(0.0));
+  let outside = length(qo);
+  let d = outside + min(max(q.x, q.y), 0.0) - r;
+  let cov = clamp(0.5 - d, 0.0, 1.0);
+  if (cov <= 0.0) { return vec4f(0.0); }
+
+  let is_panel = (in.kind & 0x20000u) != 0u;
+  // Outward 2D normal along the capsule contour
+  var n2 = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), q.x > q.y);
+  if (outside > 0.0001) { n2 = qo / outside; }
+  n2 *= vec2f(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+
+  let min_hs = max(min(hs.x, hs.y), 1.0);
+  let inside_px = max(-d, 0.0);
+  let depth = clamp(inside_px / min_hs, 0.0, 1.0);
+  let rim = pow(1.0 - depth, select(1.75, 2.6, is_panel));
+  let nz = sqrt(max(0.04, 1.0 - rim * rim * 0.90));
+  let N = normalize(vec3f(n2 * rim * 0.88, nz));
+
+  // Sunlit Frutiger Aero upper-left sky light
+  let L = normalize(vec3f(-0.28, -0.78, 0.56));
+  let H = normalize(L + vec3f(0.0, 0.0, 1.0));
+  let fres = 0.04 + 0.96 * pow(1.0 - clamp(N.z, 0.0, 1.0), 3.4);
+  let spec_dome = pow(max(dot(N, H), 0.0), 32.0);
+  let qy = clamp(p.y / (hs.y * 2.0) + 0.5, 0.0, 1.0);
+
+  // Subtle soap-bubble thin-film spectral iridescence along the grazing edge
+  let irid = 0.5 + 0.5 * sin(rim * 11.5 + qy * 3.2 + vec3f(0.0, 2.094, 4.188));
+  let white = vec3f(1.0);
+  var col = in.color.rgb;
+  var alpha = in.color.a;
+
+  if (!is_panel) {
+    // Rich Beer-Lambert internal depth: sunlit upper curve -> deep clear center -> luminous caustic belly
+    let lum_shift = mix(1.14, 0.88, smoothstep(0.08, 0.62, qy));
+    col = min(col * lum_shift, white);
+    // Curved upper meniscus highlight (concentrated near top edge so center text stays super readable)
+    let meniscus = smoothstep(0.02, 0.11, qy) * (1.0 - smoothstep(0.20, 0.38, qy)) * smoothstep(0.0, 2.2, inside_px);
+    col = mix(col, white, meniscus * 0.30);
+    // Off-axis water-droplet specular pin
+    col = mix(col, white, spec_dome * 0.36);
+    // Luminous colorful bottom caustic bounce
+    let caust = smoothstep(0.68, 0.98, qy) * smoothstep(0.0, 0.45, rim + 0.18) * 0.34;
+    let caust_c = min(col * 1.42 + vec3f(0.08, 0.24, 0.32), white);
+    col = mix(col, caust_c, caust);
+    // Crisp glass Fresnel rim + thin-film soap shimmer on the outer 2 px
+    let edge_ring = exp(-inside_px / 1.9);
+    let top_lit = 0.45 + 0.55 * clamp(-n2.y, 0.0, 1.0);
+    let rim_col = mix(white, irid, 0.38);
+    col = mix(col, rim_col, edge_ring * (0.34 + 0.42 * fres) * top_lit);
+    // Gentle lower contact shade for tactile 3D lift
+    col = col * (1.0 - 0.18 * clamp(n2.y, 0.0, 1.0) * exp(-inside_px / 2.2));
+    alpha = min(1.0, alpha + edge_ring * 0.16 * in.color.a + spec_dome * 0.12 * in.color.a);
+  } else {
+    // Larger acrylic/glass bubble container: gentle curved top sheen + clean iridescent glass rim
+    let edge_ring = exp(-inside_px / 2.4);
+    let top_arc = (1.0 - smoothstep(0.0, 0.18, qy)) * 0.10;
+    col = mix(col, white, top_arc);
+    col = mix(col, mix(white, irid, 0.32), edge_ring * (0.24 + 0.26 * fres));
+    let low_bounce = smoothstep(0.86, 1.0, qy) * 0.10;
+    col = mix(col, vec3f(0.55, 0.92, 1.0), low_bounce);
+  }
+
+  let a = alpha * cov;
+  return vec4f(clamp(col, vec3f(0.0), white) * a, a);
 }
 
 fn orbFrag(in: VOut) -> vec4f {
@@ -1082,6 +1173,7 @@ fn glassFrag(in: VOut) -> vec4f {
     return vec4f(in.color.rgb * a, a);
   }
   if (kd >= 2u) { return audioBody(in); }
+  if (kd == 0u && (in.kind & 0x10000u) != 0u) { return aeroBubbleRect(in); }
   var a: f32;
   if (in.kind == 1u) {
     a = textureSampleLevel(atlas, samp, in.uv, 0.0).r;

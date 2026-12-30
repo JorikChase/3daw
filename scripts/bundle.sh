@@ -35,7 +35,9 @@ rm -rf "$TMP"
 mkdir -p "$TMP/Contents/MacOS" "$TMP/Contents/Resources/design/presets" "$TMP/Contents/Resources/src/ui/deps"
 cp "$BIN/3daw" "$TMP/Contents/MacOS/"
 [ -f "$BIN/3daw-plughost" ] && cp "$BIN/3daw-plughost" "$TMP/Contents/MacOS/"
-[ -f "$BIN/libtdaw_pluginhost.dylib" ] && cp "$BIN/libtdaw_pluginhost.dylib" "$TMP/Contents/MacOS/"
+for dylib in "$BIN"/lib*.dylib; do
+  [ -f "$dylib" ] && cp "$dylib" "$TMP/Contents/MacOS/"
+done
 cp "$REPO/design/tokens.json" "$TMP/Contents/Resources/design/"
 # licences (THIRD_PARTY_NOTICES.md): 3DAW's, the notices, and the Link SDK's when it is built in
 mkdir -p "$TMP/Contents/Resources/licenses"
@@ -99,8 +101,19 @@ PLIST
 plutil -lint "$TMP/Contents/Info.plist" >/dev/null
 
 ENT="$REPO/buildcfg/3DAW.entitlements"
+# D199: keep entitlements + dylib fingerprint in Resources so thin overlay updates can verify
+# ABI compatibility and re-seal the ad-hoc signature without downloading unchanged dylibs.
+cp "$ENT" "$TMP/Contents/Resources/3DAW.entitlements"
+(
+  cd "$TMP/Contents/MacOS"
+  for dylib in lib*.dylib; do
+    [ -f "$dylib" ] && shasum -a 256 "$dylib"
+  done | LC_ALL=C sort | shasum -a 256 | awk '{print $1}'
+) > "$TMP/Contents/Resources/deps.sha256"
 # inside out: libraries and helpers, then the main executable and the bundle (seals Resources)
-[ -f "$TMP/Contents/MacOS/libtdaw_pluginhost.dylib" ] && codesign --force --sign "$IDENTITY" --timestamp=none "$TMP/Contents/MacOS/libtdaw_pluginhost.dylib"
+for dylib in "$TMP"/Contents/MacOS/lib*.dylib; do
+  [ -f "$dylib" ] && codesign --force --sign "$IDENTITY" --timestamp=none "$dylib"
+done
 [ -f "$TMP/Contents/MacOS/3daw-plughost" ] && codesign --force --sign "$IDENTITY" --timestamp=none --options runtime --entitlements "$ENT" "$TMP/Contents/MacOS/3daw-plughost"
 codesign --force --sign "$IDENTITY" --timestamp=none --options runtime --entitlements "$ENT" "$TMP"
 codesign --verify --deep --strict "$TMP"
